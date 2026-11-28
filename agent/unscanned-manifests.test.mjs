@@ -85,6 +85,10 @@ test("a pyproject.toml is covered by a requirements*.txt, which osv-scanner read
   assert.deepEqual(unscanned({ "pyproject.toml": py, "requirements-lock.txt": "requests==2.19.0\n" }), []);
   assert.deepEqual(unscanned({ "pyproject.toml": py, "requirements.txt": "requests==2.19.0\n" }), []);
   assert.deepEqual(unscanned({ "pyproject.toml": py, "requirements.lock": "requests==2.19.0\n" }), ["pyproject.toml"]);
+  // Only the one beside it: a requirements file in a directory above lists that directory's.
+  assert.deepEqual(unscanned({ "requirements.txt": "flask==3.0.0\n", "tools/pyproject.toml": py }), ["tools/pyproject.toml"]);
+  assert.deepEqual(unscanned({ "tools/requirements.txt": "flask==3.0.0\n", "tools/sub/pyproject.toml": py }), ["tools/sub/pyproject.toml"]);
+  assert.deepEqual(unscanned({ "tools/requirements.txt": "flask==3.0.0\n", "tools/pyproject.toml": py }), []);
 });
 
 test("a workspace lockfile at the root covers its members", () => {
@@ -108,7 +112,9 @@ test("a lockfile above a manifest covers it only where that directory names it a
   assert.deepEqual(unscanned({ "package-lock.json": "x", "tools/package.json": NPM }), ["tools/package.json"], "no root package.json");
   assert.deepEqual(unscanned({ "package.json": ws(["web"]), "package-lock.json": "x", "tools/package.json": NPM }), ["tools/package.json"], "a workspace that names another directory");
   assert.deepEqual(unscanned({ "package.json": ws(["*", "!tools"]), "package-lock.json": "x", "tools/package.json": NPM, "web/package.json": NPM }), ["tools/package.json"], "a member a ! pattern takes out");
-  assert.deepEqual(unscanned({ "package.json": ws(["+(tools|web)"]), "package-lock.json": "x", "tools/package.json": NPM }), [], "a pattern this does not read is taken to name it, as before");
+  // npm 11.17.0 reads `+(nothing)` as naming nothing (`npm install --package-lock-only` writes no
+  // entry for tools/), so a pattern this does not read names nothing and the manifest is reported.
+  for (const p of ["+(nothing)", "+(tools|web)", "@(tools)"]) assert.deepEqual(unscanned({ "package.json": ws([p]), "package-lock.json": "x", "tools/package.json": NPM }), ["tools/package.json"], p);
   assert.deepEqual(unscanned({ "package.json": ws(), "package-lock.json": "x", "tools/package.json": NPM, "tools/package-lock.json": "x" }), [], "its own lockfile");
   assert.deepEqual(unscanned({ "package.json": ws(["apps/*"]), "package-lock.json": "x", "apps/a/package.json": ws(), "apps/a/tools/package.json": NPM }), ["apps/a/tools/package.json"], "a member's own subdirectory is not a member");
 });
@@ -120,7 +126,7 @@ test("a uv.lock above a pyproject.toml covers it only as a member of the root's 
   assert.deepEqual(unscanned({ "pyproject.toml": root('\n[tool.uv.workspace]\nmembers = ["tools"]\n'), "uv.lock": "x", "tools/pyproject.toml": PROJ }), []);
   assert.deepEqual(unscanned({ "pyproject.toml": root('\n[tool.uv.workspace]\nmembers = ["libs/*"]\nexclude = ["libs/x"]\n'), "uv.lock": "x", "libs/x/pyproject.toml": PROJ, "libs/y/pyproject.toml": PROJ }), ["libs/x/pyproject.toml"]);
   for (const lock of ["poetry.lock", "pdm.lock", "Pipfile.lock", "pylock.toml"]) assert.deepEqual(unscanned({ "pyproject.toml": root(), [lock]: "x", "tools/pyproject.toml": PROJ }), ["tools/pyproject.toml"], lock);
-  assert.deepEqual(unscanned({ "pyproject.toml": root(), "requirements.txt": "idna==3.7\n", "tools/pyproject.toml": PROJ }), [], "a requirements file above still covers it, as before");
+  assert.deepEqual(unscanned({ "pyproject.toml": root(), "requirements.txt": "idna==3.7\n", "tools/pyproject.toml": PROJ }), ["tools/pyproject.toml"], "a requirements file above lists the root's, not tools'");
   assert.deepEqual(unscanned({ "pyproject.toml": "not toml [", "uv.lock": "x", "tools/pyproject.toml": PROJ }), ["tools/pyproject.toml"], "a root pyproject.toml this cannot read names no member");
 });
 

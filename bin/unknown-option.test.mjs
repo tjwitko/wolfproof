@@ -67,6 +67,12 @@ test("the gate: a third positional argument is exit 2 with a usage line, and not
       assert.doesNotMatch(r.stdout, /BLOCKING|"findings"/);
       if (args.includes("--json")) assert.equal(JSON.parse(r.stdout).exitCode, 2);
     }
+    // An option that takes a value, given it as the next word, is told so, as before this count.
+    for (const [args, said] of [[["--factory", "--base", "HEAD"], /^wolfproof: --base takes a value: --base=<ref>$/m], [["--reviewed", "reviewed.json"], /^wolfproof: --reviewed takes a file: --reviewed=<file>$/m]]) {
+      const r = wolfproof([p.dir, path.join(p.dir, "task.txt"), ...args], p.dir);
+      assert.equal(r.status, 2, args.join(" "));
+      assert.match(r.stderr, said, args.join(" "));
+    }
     // Two are what the gate takes, and the run goes ahead.
     assert.equal(wolfproof([p.dir, path.join(p.dir, "task.txt"), "--json"], p.dir).status !== 2, true);
   } finally {

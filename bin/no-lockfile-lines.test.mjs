@@ -80,3 +80,22 @@ test("a nested manifest that no lockfile covers is reported as one at the root i
   const pyMember = run({ "pyproject.toml": uvRoot('\n[tool.uv.workspace]\nmembers = ["tools"]\n'), "uv.lock": uvLock, "tools/pyproject.toml": PROJ });
   assert.deepEqual(pyMember.lines.filter((m) => /tools\/pyproject\.toml/.test(m)), [], pyMember.lines.join(" / "));
 });
+
+test("a workspace pattern the check cannot read names nothing, and a requirements file covers only the pyproject.toml beside it", () => {
+  const git = { lib: "git+https://github.com/corp/lib.git#v1.0.0" };
+  const tools = J({ name: "tools", version: "1.0.0", private: true, dependencies: git });
+  // npm 11.17.0 reads "+(nothing)" as naming no directory: the root's lockfile holds nothing of tools/.
+  const lock = J({ name: "p", lockfileVersion: 3, requires: true, packages: { "": { name: "p", version: "1.0.0", workspaces: ["+(nothing)"] } } });
+  const ext = run({ "package.json": J({ name: "p", version: "1.0.0", workspaces: ["+(nothing)"] }), "package-lock.json": lock, "tools/package.json": tools });
+  assert.equal(ext.code, 1, ext.out.slice(0, 400));
+  assert.match(ext.lines.join("\n"), /^check_dependencies: 1 package\.json file\(s\) declare dependencies and have no lockfile[^\n]*\n {2}- tools\/package\.json/m);
+  const PROJ = '[project]\nname = "t"\nversion = "1.0.0"\ndependencies = ["idna==3.7"]\n';
+  for (const [files, manifest] of [[{ "requirements.txt": "idna==3.7\n", "tools/pyproject.toml": PROJ }, "tools/pyproject.toml"], [{ "tools/requirements.txt": "idna==3.7\n", "tools/sub/pyproject.toml": PROJ }, "tools/sub/pyproject.toml"]]) {
+    const r = run(files);
+    assert.equal(r.code, 1, `${manifest}: ${r.out.slice(0, 400)}`);
+    assert.match(r.lines.join("\n"), new RegExp(`no scanner read[^\\n]*\\n {2}- ${manifest.replace(/[./]/g, "\\$&")} \\(PyPI\\)`), manifest);
+  }
+  // Beside it, a requirements file still covers it.
+  const beside = run({ "tools/requirements.txt": "idna==3.7\n", "tools/pyproject.toml": PROJ });
+  assert.deepEqual(beside.lines.filter((m) => /pyproject\.toml/.test(m)), [], beside.lines.join(" / "));
+});

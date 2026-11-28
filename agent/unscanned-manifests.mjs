@@ -203,7 +203,8 @@ function gradleDeclares(text) {
 // Whether the directory `root`, which holds a lockfile, names `dir` as a member of its workspace, so
 // that the lockfile holds what dir's manifest declares. A lockfile above a manifest that is not its
 // workspace's member holds nothing of it: npm, yarn, pnpm and bun run in that directory use its own
-// lockfile, or none. A pattern this cannot read (an extglob) is taken to name it, as it was before.
+// lockfile, or none. A pattern this cannot read (an extglob) names nothing, so the manifest is
+// reported.
 function npmMember(root, dir) {
   const rel = path.relative(root, dir).split(path.sep).join("/");
   const patterns = [];
@@ -223,7 +224,7 @@ function npmMember(root, dir) {
   }
   const named = patterns.filter((w) => !w.startsWith("!") || w.startsWith("!(")).map((w) => workspaceMatches(w, rel));
   const excluded = patterns.filter((w) => w.startsWith("!") && !w.startsWith("!(")).some((w) => workspaceMatches(w.slice(1), rel) === true);
-  return !excluded && named.some((m) => m !== false);
+  return !excluded && named.some((m) => m === true);
 }
 
 // The same for uv: a uv.lock holds the projects its root's [tool.uv.workspace] names as members
@@ -250,7 +251,8 @@ function uvMember(root, dir, lock) {
  * above it, up to the project root, that holds what the manifest declares (workspaces, npm and Cargo,
  * keep one lockfile at the root for every member), as a path; or null when there is none. Where the
  * ecosystem says which directories a lockfile above holds (`member`), one it does not name is not
- * covered by it. Whatever decides a manifest is covered must
+ * covered by it, and a file that is not a lockfile (`coveredBy`) covers only the manifest beside
+ * it. Whatever decides a manifest is covered must
  * find the lockfile the same way: the relock step in lib/gate-core.mjs looked only in the manifest's
  * own directory, so a member's entry went stale and was dropped without its lockfile being scanned.
  */
@@ -259,7 +261,9 @@ export function coveringLockfile(projectDir, dir, rule) {
     const locks = rule.locks.filter((l) => existsSync(path.join(d, l)));
     const lock = d === dir || !rule.member ? locks[0] : locks.find((l) => rule.member(d, dir, l));
     if (lock) return path.join(d, lock);
-    if (rule.coveredBy) {
+    // A requirements*.txt is read by osv-scanner for what it lists, which is that directory's; one
+    // above a manifest holds nothing of the manifest's, so it covers only the one beside it.
+    if (rule.coveredBy && d === dir) {
       try {
         const other = readdirSync(d).find(rule.coveredBy);
         if (other) return path.join(d, other);

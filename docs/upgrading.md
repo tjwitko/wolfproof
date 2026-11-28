@@ -1216,24 +1216,29 @@ each against an empty base, have the same 1,918 findings.
 **After v1.19.1: a manifest under a lockfile that does not hold it is a manifest with no lockfile.**
 A lockfile in a directory above a manifest covered it, whatever that lockfile held. Now it covers it
 only where that directory names the manifest's as a workspace member (`workspaces` or
-`pnpm-workspace.yaml` for npm, yarn, pnpm and bun; `[tool.uv.workspace]` for `uv.lock`), and a
-`poetry.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` covers only its own directory. Can turn
+`pnpm-workspace.yaml` for npm, yarn, pnpm and bun; `[tool.uv.workspace]` for `uv.lock`), a
+workspace pattern the check does not read (an extglob such as `+(tools)`) names no directory, and a
+`poetry.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml` or `requirements*.txt` covers only its own
+directory. Can turn
 a passing run red, **exit 1**, in both modes. Measured through the CLI:
 
 | The change | v1.19.1 | now |
 |---|---|---|
 | `tools/package.json` declares `lodash` 4.17.4, not a member of the root's workspace; only the root has a `package-lock.json` | 0 | **1**, the missing lockfile and lodash's four high findings |
 | the same `package.json` at the root of a project with no lockfile (control) | 1 | 1 |
+| `tools/package.json` as in the first row, with the root's `workspaces` holding only `+(nothing)`, which npm reads as naming no directory | 0 | **1** |
 | `tools/` named in the root's `workspaces`, or in `pnpm-workspace.yaml`, or with a lockfile of its own (controls) | 0 | 0 |
 | `tools/pyproject.toml` declares `jinja2==2.4.1` under a root `uv.lock` whose `pyproject.toml` names no workspace | 0 | **1** |
 | the same under a root `poetry.lock` | 0 | **1** |
-| `tools/` a member of the root's `[tool.uv.workspace]` (control) | 0 | 0 |
+| `tools/pyproject.toml` declares `jinja2==2.4.1` under a root `requirements.txt`, and no lockfile | 0 | **1** |
+| `tools/sub/pyproject.toml` under `tools/requirements.txt` | 0 | **1** |
+| `tools/` a member of the root's `[tool.uv.workspace]`, or `tools/pyproject.toml` beside `tools/requirements.txt` (controls) | 0 | 0 |
 
-A nested `requirements.txt` is unchanged: osv-scanner reads one wherever it is, so its pins are
-scanned without a lockfile. Of the 34 calibration checkouts, the four controls and wolfproof, one
+A nested `requirements.txt` is unchanged: osv-scanner reads one wherever it is. Of the 34 calibration checkouts, the four controls and wolfproof, one
 project gains a finding: flask's `examples/javascript` and `examples/tutorial`, whose
 `pyproject.toml` files declare dependencies the root's `uv.lock` does not hold. flask's verdict was
-exit 1 already. Commit a lockfile beside the manifest, or name its directory in the root's workspace.
+exit 1 already. Commit a lockfile beside the manifest, or name its directory in the root's workspace
+without an extglob.
 
 **After v1.19.1: the specs a `package.json` with no lockfile could not be checked at are printed
 without credentials.** The line that lists them printed each as written, so a git URL with a token
@@ -1243,7 +1248,9 @@ password, token and query are left out now. The verdict is the same, exit 1 at b
 **After v1.19.1: a third positional argument is a usage error.** `wolfproof <project> task.txt
 extra` ran as if `extra` were not there and reported on the project, exit 0 or 1 as it stood. It is
 **exit 2** now, with a usage line, as an option the gate does not define has been since v1.17.0.
-`wolfproof init`, `known` and `review` refused one too many already.
+An option that takes a value given it as the next word (`--factory --base HEAD`) is still told that
+it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof init`, `known` and
+`review` refused one too many already.
 
 ## Keeping current
 
