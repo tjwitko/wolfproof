@@ -382,8 +382,12 @@ function missingPart(r) {
   if (!py || !py.missing.length) return null;
   const failedLines = py.lines.filter((l) => l.kind === "FAILED");
   const missingFailed = py.missing.filter((l) => l.kind === "FAILED");
+  // And the ERROR lines are every error pytest counted: one it counted and printed no line for, or
+  // printed in a way not read, is not accounted for.
+  const errorLines = py.lines.filter((l) => l.kind === "ERROR").length;
   const whole =
     py.missing.length === py.lines.length &&
+    errorLines === (py.errors ?? 0) &&
     (r.counts ? missingFailed.length === r.counts.failed && failedLines.length === r.counts.failed : py.interrupted);
   const packages = [...new Set(py.missing.flatMap((l) => l.packages))].sort();
   const manifests = [...new Set(py.missing.flatMap((l) => l.manifests))].sort();

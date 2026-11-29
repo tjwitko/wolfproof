@@ -127,8 +127,13 @@ export function pytestSummary(output) {
   const text = output.replace(/\u001B\[[0-9;]*[A-Za-z]/g, "");
   const lines = [];
   const summary = text.lastIndexOf("short test summary info");
-  if (summary < 0) return { lines, interrupted: /Interrupted: \d+ errors? during collection/.test(text) };
-  for (const m of text.slice(summary).matchAll(/^(FAILED|ERROR) (\S+)(?: - (.*))?$/gm)) {
+  // The errors pytest counted, from its last line ("2 failed, 1 passed, 1 error in 0.06s"), so the
+  // ERROR lines read can be held to them.
+  const tail = [...text.matchAll(/^[^\n]*\b\d+ (?:failed|passed|errors?|skipped)\b[^\n]*$/gm)].pop()?.[0] ?? "";
+  const errors = Number(/(\d+) errors?\b/.exec(tail)?.[1] ?? 0);
+  if (summary < 0) return { lines, errors, interrupted: /Interrupted: \d+ errors? during collection/.test(text) };
+  // The id runs to " - " or the end of the line: a parametrized id holds spaces (`test_x[a b]`).
+  for (const m of text.slice(summary).matchAll(/^(FAILED|ERROR) (.+?)(?: - (.*))?$/gm)) {
     let module = null;
     const own = m[3] && NO_MODULE.exec(m[3]);
     if (own) module = own[1];
@@ -145,13 +150,15 @@ export function pytestSummary(output) {
     }
     lines.push({ kind: m[1], id: m[2], module });
   }
-  return { lines, interrupted: /Interrupted: \d+ errors? during collection/.test(text) };
+  return { lines, errors, interrupted: /Interrupted: \d+ errors? during collection/.test(text) };
 }
 
 /** The manifests that declare the package `module` is imported as, or null. */
 function declaringManifests(module, declared) {
   const top = module.split(".")[0];
-  const keys = [normalName("PyPI", top), ...(IMPORT_DISTRIBUTIONS[top] || [])];
+  // Own properties only: the name comes from the project's pytest output, and `constructor` is a
+  // property of every object.
+  const keys = [normalName("PyPI", top), ...(Object.hasOwn(IMPORT_DISTRIBUTIONS, top) ? IMPORT_DISTRIBUTIONS[top] : [])];
   const found = keys.filter((k) => declared.has(k));
   if (!found.length) return null;
   return { packages: found, manifests: [...new Set(found.flatMap((k) => [...declared.get(k)]))].sort() };
@@ -172,8 +179,8 @@ export function installStep(manifest) {
  * does not have, with `unmapped` the modules that were missing and are not one.
  */
 export function pytestMissingPackages(output, projectDir) {
-  const { lines, interrupted } = pytestSummary(output);
-  if (!lines.some((l) => l.module)) return { lines, interrupted, missing: [], unmapped: [] };
+  const { lines, errors, interrupted } = pytestSummary(output);
+  if (!lines.some((l) => l.module)) return { lines, errors, interrupted, missing: [], unmapped: [] };
   const { declared, own } = declaredPythonPackages(projectDir);
   const unmapped = new Set();
   for (const l of lines) {
@@ -187,5 +194,5 @@ export function pytestMissingPackages(output, projectDir) {
     if (d) Object.assign(l, { missing: true, packages: d.packages, manifests: d.manifests });
     else unmapped.add(top);
   }
-  return { lines, interrupted, missing: lines.filter((l) => l.missing), unmapped: [...unmapped].sort() };
+  return { lines, errors, interrupted, missing: lines.filter((l) => l.missing), unmapped: [...unmapped].sort() };
 }

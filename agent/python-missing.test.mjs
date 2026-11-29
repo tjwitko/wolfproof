@@ -69,7 +69,7 @@ test("pytest's summary: each failure and error, with the module it could not imp
     { kind: "FAILED", id: "tests/test_store.py::test_store_client", module: "boto3" },
   ]);
   // A collection error's line carries no message: its section does.
-  assert.deepEqual(pytestSummary(COLLECTION_RUN), { lines: [{ kind: "ERROR", id: "tests/test_store.py", module: "boto3" }], interrupted: true });
+  assert.deepEqual(pytestSummary(COLLECTION_RUN), { lines: [{ kind: "ERROR", id: "tests/test_store.py", module: "boto3" }], errors: 1, interrupted: true });
   // Another error is no module.
   const other = FAILED_RUN.replace("FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'", "FAILED tests/test_store.py::test_store_client - AssertionError: assert None is not None");
   assert.equal(pytestSummary(other).lines[1].module, null);
@@ -161,4 +161,34 @@ test("the install step for each kind of manifest", () => {
   assert.match(installStep("pyproject.toml"), /^`python3 -m pip install -e \.`/);
   assert.match(installStep("svc/setup.cfg"), /^`python3 -m pip install -e svc`/);
   assert.equal(installStep("Pipfile"), "`pipenv install --dev`");
+});
+
+// From the review of the change. A missing module is named by the project's own pytest output, so
+// it cannot be allowed to reach an Object.prototype member through the import-name table.
+test("a missing module named like an object's own property does not crash the check", () => {
+  inDir(STORE, (dir) => {
+    for (const mod of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      const r = pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", `'${mod}'`), dir);
+      assert.deepEqual([r.missing.length, r.unmapped], [0, [mod]], mod);
+    }
+  });
+});
+
+// A parametrized test id holds spaces (`test_x[a b]`). Read up to the first space, its FAILED or
+// ERROR line was dropped, so an error on such an id was not one of "every line pytest printed", and a
+// run with a real error could be called could-not-run.
+test("a test id with a space is read whole, and an error on it keeps the run blocking", () => {
+  inDir(STORE, (dir) => {
+    const spaced = FAILED_RUN
+      .replace("FAILED tests/test_store.py::test_store_bucket - ", "FAILED tests/test_store.py::test_store_bucket[a b] - ")
+      .replace("FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'", "FAILED tests/test_store.py::test_store_client[c d] - ModuleNotFoundError: No module named 'boto3'\nERROR tests/test_store.py::test_key_for[e f] - RuntimeError: fixture broke")
+      .replace("2 failed, 1 passed", "2 failed, 1 passed, 1 error");
+    assert.deepEqual(pytestSummary(spaced).lines.map((l) => l.id), ["tests/test_store.py::test_store_bucket[a b]", "tests/test_store.py::test_store_client[c d]", "tests/test_store.py::test_key_for[e f]"]);
+    const v = verdictFor(ran(dir, spaced, { failed: 2, passed: 1, total: 3 }));
+    assert.equal(v.couldNotRun, undefined);
+    assert.equal(v.failures.length, 1);
+    // An error pytest counted and did not print a line for is not accounted for either.
+    const unprinted = FAILED_RUN.replace("2 failed, 1 passed", "2 failed, 1 passed, 1 error");
+    assert.equal(verdictFor(ran(dir, unprinted, { failed: 2, passed: 1, total: 3 })).couldNotRun, undefined);
+  });
 });
