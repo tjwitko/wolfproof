@@ -90,6 +90,96 @@ test("an enabled DynamoDB TTL blocks, because the horizon is not in the configur
   );
 });
 
+// The TTL's horizon is in the code that writes the attribute, not in the Terraform. Every enabled
+// TTL on a record table used to block as one that "destroys records before" the period, which the
+// check did not know, and its advice could not clear it: removing the TTL was the only way through,
+// and then records the task said were deleted after a period were kept forever.
+const ORDERS_TF = `
+resource "aws_dynamodb_table" "orders" {
+  name     = "orders"
+  hash_key = "order_id"
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+  deletion_protection_enabled = true
+}
+`;
+const NINETY = {
+  "app/orders.py": 'import time\n\n\ndef item(order_id):\n    return {"order_id": order_id, "expires_at": int(time.time()) + 90 * 86400}\n',
+  "svc/OrderStore.cs": 'var item = new Dictionary<string, AttributeValue>\n{\n    ["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds().ToString() },\n};\n',
+  "src/orders.js": "export const item = (id) => ({ order_id: id, expires_at: Math.floor(Date.now() / 1000) + 90 * 24 * 60 * 60 });\n",
+  "store/orders.go": 'item := map[string]types.AttributeValue{\n\t"expires_at": &types.AttributeValueMemberN{Value: strconv.FormatInt(time.Now().Add(90 * 24 * time.Hour).Unix(), 10)},\n}\n',
+  "src/main/java/Orders.java": 'item.put("expires_at", AttributeValue.builder().n(String.valueOf(Instant.now().plus(90, ChronoUnit.DAYS).getEpochSecond())).build());\n',
+};
+const expiryLines = (r) => [...expiryFindings(r), ...r.advisories.filter((a) => /TTL/.test(a))];
+
+test("a DynamoDB TTL whose expiry the application writes as the period is kept for it and then deleted", () => {
+  for (const [file, code] of Object.entries(NINETY)) {
+    run({ "terraform/main.tf": ORDERS_TF, [file]: code }, (dir) => {
+      const r = retentionFailures(dir, { requiredDays: 90 });
+      assert.deepEqual(expiryFindings(r), [], file);
+      assert.match(r.advisories.join("\n"), /DynamoDB TTL on table "orders" \(90 day\(s\)\) — each at or beyond the 90 day\(s\) the task requires, so records are kept for the period and then deleted/, file);
+    });
+  }
+  // Both writers of the reproduction at once, and the period as a constant in the file.
+  run({ "terraform/main.tf": ORDERS_TF, "app/orders.py": NINETY["app/orders.py"], "svc/OrderStore.cs": NINETY["svc/OrderStore.cs"] }, (dir) => assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), []));
+  const constant = "import time\nRETENTION_DAYS = 90\n\n\ndef item(order_id):\n    expires_at = int(time.time()) + RETENTION_DAYS * 86400\n    return {\"order_id\": order_id, \"expires_at\": expires_at}\n";
+  run({ "terraform/main.tf": ORDERS_TF, "app/orders.py": constant }, (dir) => assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), []));
+  // A test that writes a short expiry on purpose is not the application, and a declaration is not a write.
+  run({ "terraform/main.tf": ORDERS_TF, "app/orders.py": NINETY["app/orders.py"], "tests/test_orders.py": 'ITEM = {"expires_at": int(time.time()) + 1}\n', "app/model.py": "class Order:\n    expires_at: int\n" }, (dir) =>
+    assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), [])
+  );
+});
+
+test("a TTL written shorter than the period blocks, saying how much shorter, and the shortest write counts", () => {
+  run({ "terraform/main.tf": ORDERS_TF, "app/orders.py": NINETY["app/orders.py"].replace("90 * 86400", "30 * 86400") }, (dir) => {
+    const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+    assert.equal(f.length, 1);
+    assert.match(f[0], /^retention: DynamoDB TTL on table "orders" destroys records before the 90 day\(s\) the task requires — items expire 30 day\(s\) after they are written, by `expires_at` as the application writes it \(app\/orders\.py:5\)/);
+  });
+  run({ "terraform/main.tf": ORDERS_TF, "app/orders.py": NINETY["app/orders.py"], "app/replay.py": 'from datetime import datetime, timedelta\nITEM = {"expires_at": int((datetime.now() + timedelta(hours=36)).timestamp())}\n' }, (dir) =>
+    assert.match(expiryFindings(retentionFailures(dir, { requiredDays: 90 }))[0], /items expire 1\.5 day\(s\) after they are written/)
+  );
+});
+
+test("nothing gets weaker for a store that must keep records for years", () => {
+  const audit = ORDERS_TF.replaceAll("orders", "audit_log");
+  // Computed as one day on a seven-year audit log: blocks.
+  run({ "terraform/main.tf": audit, "app/audit.py": 'from datetime import datetime, timedelta\nITEM = {"expires_at": int((datetime.now() + timedelta(days=1)).timestamp())}\n' }, (dir) => {
+    const f = expiryFindings(retentionFailures(dir, { requiredDays: SEVEN_YEARS }));
+    assert.equal(f.length, 1);
+    assert.match(f[0], /destroys records before the 7 year\(s\) the task requires — items expire 1 day\(s\)/);
+  });
+  // A horizon that cannot be found: blocks, saying so, never as records destroyed early.
+  for (const [files, why] of [
+    [{}, /nothing in the application source writes `expires_at`/],
+    [{ "app/audit.py": 'import time\nfrom settings import RETENTION\nITEM = {"expires_at": int(time.time()) + RETENTION}\n' }, /app\/audit\.py:3 writes `expires_at` as `int\(time\.time\(\)\) \+ RETENTION`, and no offset from the current time could be read from it/],
+  ]) {
+    run({ "terraform/main.tf": audit, ...files }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: SEVEN_YEARS }));
+      assert.equal(f.length, 1);
+      assert.match(f[0], /^retention: DynamoDB TTL on table "audit_log" deletes items on a horizon this check could not establish — /);
+      assert.match(f[0], why);
+      assert.doesNotMatch(f[0], /destroys records before/);
+    });
+  }
+});
+
+test("what the message says would clear the block does clear it", () => {
+  let message;
+  run({ "terraform/main.tf": ORDERS_TF }, (dir) => {
+    message = expiryFindings(retentionFailures(dir, { requiredDays: 90 }))[0];
+  });
+  const examples = [...message.matchAll(/`([^`]+)` \((Python|JavaScript|C#|Go|Java)\)/g)];
+  assert.equal(examples.length, 5, message);
+  const file = { Python: "app/orders.py", JavaScript: "src/orders.js", "C#": "svc/OrderStore.cs", Go: "store/orders.go", Java: "src/main/java/Orders.java" };
+  const write = { Python: (e) => `ITEM = {"expires_at": ${e}}\n`, JavaScript: (e) => `export const item = { expires_at: ${e} };\n`, "C#": (e) => `item["expires_at"] = new AttributeValue { N = ${e}.ToString() };\n`, Go: (e) => `item := map[string]any{"expires_at": ${e}}\n`, Java: (e) => `item.put("expires_at", AttributeValue.fromN(String.valueOf(${e})));\n` };
+  for (const [, expr, lang] of examples) {
+    run({ "terraform/main.tf": ORDERS_TF, [file[lang]]: write[lang](expr) }, (dir) => assert.deepEqual(expiryLines(retentionFailures(dir, { requiredDays: 90 })).filter((l) => !/at or beyond/.test(l)), [], `${lang}: ${expr}`));
+  }
+});
+
 test("a TTL that is present but disabled is not a finding", () => {
   run(
     {

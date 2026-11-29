@@ -335,6 +335,16 @@ phrasings that switch each one on.
 describes, or an expiry whose horizon cannot be read; a backup window offered as record retention;
 an immutability answer that cannot be determined when the task does not demand it.
 
+A DynamoDB TTL is judged as an S3 lifecycle rule is, on the horizon the application writes. The
+`ttl` block names the attribute; the check reads every place the application's source (not its
+tests) writes that attribute as a key, and the offset added to the current time there:
+`time.time() + N` or `timedelta(days=N)` in Python, `Date.now() / 1000 + N` in JavaScript,
+`.AddDays(N)` in C#, `.Add(N * time.Hour)` or `.AddDate(y, m, d)` in Go, `.plus(N, ChronoUnit.DAYS)` or
+`Duration.ofDays(N)` in Java, N a number or a constant in the same file. The shortest write counts.
+At or beyond the period, records are kept for it and then deleted; shorter blocks. A TTL whose
+horizon none of that gives — no write found, or one whose offset is not a number here — blocks,
+saying the horizon could not be established and in which form to write it.
+
 A test suite that cannot be started on this machine — no toolchain, dependencies not installed,
 killed at the time limit — is neither: the run exits 3. So is a run that exits 0 and names no test:
 `dotnet test` on a solution whose packages were never restored builds nothing, tests nothing and
