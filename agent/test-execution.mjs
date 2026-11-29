@@ -407,11 +407,17 @@ function missingPart(r) {
 /** A sentence naming modules that were missing and are no package the project declares. */
 function unmappedNote(r) {
   const u = r.python?.unmapped || [];
-  if (!u.length) return "";
+  const inst = r.python?.installed || [];
   return (
-    `\n  No module named ${u.map((m) => `'${m}'`).join(", ")}: not counted as a package this machine lacks, because ` +
-    `no requirements*.txt, pyproject.toml, Pipfile or setup.cfg here declares ${u.length === 1 ? "it" : "them"}, by that name ` +
-    `or a known import name.`
+    (u.length
+      ? `\n  No module named ${u.map((m) => `'${m}'`).join(", ")}: not counted as a package this machine lacks, because ` +
+        `no requirements*.txt, pyproject.toml, Pipfile or setup.cfg here declares ${u.length === 1 ? "it" : "them"}, by that name ` +
+        `or a known import name.`
+      : "") +
+    (inst.length
+      ? `\n  No module named ${inst.map((m) => `'${m}'`).join(", ")}: not counted as a package this machine lacks, because its ` +
+        `top-level package is installed here, so the name is a wrong import, not a missing package.`
+      : "")
   );
 }
 

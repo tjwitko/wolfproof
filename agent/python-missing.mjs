@@ -15,7 +15,10 @@
 // A missing module that is none of those is named in the finding as not mapped to a declared
 // package, so the reader can see why it still blocks.
 import path from "path";
+import { spawnSync } from "child_process";
+import { tmpdir } from "os";
 
+import { NO_BYTECODE } from "./python-bytecode.mjs";
 import { inventory, treeOf, normalName, pyRequirement } from "../lib/factory-deps.mjs";
 import { pythonFiles, readProjectFile } from "./python-requirements.mjs";
 
@@ -153,6 +156,21 @@ export function pytestSummary(output) {
   return { lines, errors, interrupted: /Interrupted: \d+ errors? during collection/.test(text) };
 }
 
+/**
+ * Whether this machine's python3 can find the top-level package `name`, asked of it from outside the
+ * project, so the project's own modules are not found. null when it cannot say. Nothing is imported:
+ * find_spec of a top-level name reads no code of the package.
+ */
+function topLevelFound(name) {
+  const r = spawnSync("python3", ["-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", name], {
+    cwd: tmpdir(),
+    encoding: "utf8",
+    timeout: 20_000,
+    env: { ...process.env, ...NO_BYTECODE },
+  });
+  return r.status === 0 ? true : r.status === 1 ? false : null;
+}
+
 /** The manifests that declare the package `module` is imported as, or null. */
 function declaringManifests(module, declared) {
   const top = module.split(".")[0];
@@ -176,13 +194,16 @@ export function installStep(manifest) {
 
 /**
  * The run's FAILED and ERROR lines, each marked `missing` when it is a declared package this Python
- * does not have, with `unmapped` the modules that were missing and are not one.
+ * does not have, with `unmapped` the modules that were missing and are no declared package, and
+ * `installed` those whose top-level package this python3 finds (a wrong import, not a missing package).
  */
 export function pytestMissingPackages(output, projectDir) {
   const { lines, errors, interrupted } = pytestSummary(output);
-  if (!lines.some((l) => l.module)) return { lines, errors, interrupted, missing: [], unmapped: [] };
+  if (!lines.some((l) => l.module)) return { lines, errors, interrupted, missing: [], unmapped: [], installed: [] };
   const { declared, own } = declaredPythonPackages(projectDir);
   const unmapped = new Set();
+  const installed = new Set();
+  const found = new Map();
   for (const l of lines) {
     if (!l.module) continue;
     const top = l.module.split(".")[0];
@@ -190,9 +211,19 @@ export function pytestMissingPackages(output, projectDir) {
       l.ownModule = true;
       continue;
     }
+    // Python names only the top level when the package is missing, so a dotted name means its parent
+    // was found: `numpy.nonexistent` is a wrong import in the project. (A namespace package such as
+    // `google` can be found while one of its distributions is not; that one blocks.)
+    if (l.module.includes(".")) {
+      if (!found.has(top)) found.set(top, topLevelFound(top));
+      if (found.get(top) !== false) {
+        installed.add(l.module);
+        continue;
+      }
+    }
     const d = declaringManifests(l.module, declared);
     if (d) Object.assign(l, { missing: true, packages: d.packages, manifests: d.manifests });
     else unmapped.add(top);
   }
-  return { lines, errors, interrupted, missing: lines.filter((l) => l.missing), unmapped: [...unmapped].sort() };
+  return { lines, errors, interrupted, missing: lines.filter((l) => l.missing), unmapped: [...unmapped].sort(), installed: [...installed].sort() };
 }

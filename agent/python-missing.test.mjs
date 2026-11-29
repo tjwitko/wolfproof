@@ -207,3 +207,19 @@ test("the tests listed as failed are the ones that failed, with spaced ids", () 
     assert.doesNotMatch(v.failures[0], /test_store_bucket/);
   });
 });
+
+// From the review of the third commit: a dotted name means its parent package was found, so
+// `numpy.nonexistent` is the project's own wrong import, not a package this machine lacks.
+test("a missing submodule of an installed package is not a missing package", () => {
+  // `json` is always importable: a requirement of that name stands in for any installed package's.
+  inDir({ ...STORE, "requirements.txt": "boto3\njson\n" }, (dir) => {
+    const own = pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", "'json.nonexistent'"), dir);
+    assert.deepEqual([own.missing.length, own.unmapped, own.installed], [0, [], ["json.nonexistent"]]);
+    const v = verdictFor(ran(dir, FAILED_RUN.replaceAll("'boto3'", "'json.nonexistent'"), { failed: 2, passed: 1, total: 3 }));
+    assert.match(v.failures[0], /No module named 'json\.nonexistent': not counted as a package this machine lacks, because its top-level package is installed here/);
+    assert.doesNotMatch(v.failures[0], /declares it/);
+    // A package that is not installed, dotted or not, still counts.
+    const absent = pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", "'boto3.session'"), dir);
+    assert.equal(absent.missing.length, 2);
+  });
+});
