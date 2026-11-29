@@ -1271,6 +1271,15 @@ blocked run green. Measured at `iamContractFailures`:
 | the same document indexed by `"other"`, pinning `default:other` | blocks (names neither) | blocks (names a ServiceAccount that does not exist) |
 | a data document with a Service principal, or a Federated one with plain `sts:AssumeRole`, or an `AWS` principal | blocks (names neither) | blocks, saying which |
 | `assume_role_policy` a module output, a variable or a `jsonencode` of a local | blocks (names neither) | advisory: the trust was not read; blocks in factory mode |
+| a role with `for_each = toset(["app"])`, its trust (inline or `trust[each.key]`) pinning `default:${each.key}`, annotated onto ServiceAccount `other` | inline: clean; document: blocks (names neither) | blocks: pins default:app, but the ServiceAccount is default:other |
+| the same `:sub` with `${var.sa_name}`, no default, or a `for_each` over a variable | clean | advisory: the trust was not read |
+
+A `:sub` condition built from a key is compared for each literal key, inline trusts and documents
+alike: a role with `for_each = toset(["app"])` whose trust pins
+`system:serviceaccount:default:${each.key}` now blocks for a ServiceAccount `default:other`, where it
+passed before with nothing said. A `:sub` whose interpolation cannot be resolved (a `for_each` over a
+variable, a variable with no default) is reported as not read, an advisory that blocks in factory
+mode. A trailing comment on the reference (`….json # trust`) no longer stops it being followed.
 
 A configuration using `terraform-aws-modules/eks`, which creates the cluster's OIDC provider while
 `enable_irsa` is on, or any other module, is no longer told it has no

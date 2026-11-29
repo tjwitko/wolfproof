@@ -198,7 +198,10 @@ function resolveInterpolation(value, defaults) {
 // names a ServiceAccount that does not exist cannot be assumed by anything -- correct shape, wrong
 // subject. Graded on a deliverable whose conditions said "webhook-receiver" while every manifest
 // and every pod used "webhook-receiver-sa".
-const SUB_CONDITION = /system:serviceaccount:([\w.-]+):([\w.-]+)/g;
+const SUB_CONDITION = /system:serviceaccount:([\w.-]+):([\w.-]+)(?![\w.$-])/g;
+// A subject with an interpolation left in it, which SUB_CONDITION cannot read and must not be taken
+// for no subject at all.
+const UNRESOLVED_SUB = /system:serviceaccount:[^"\s,\]]*\$\{/;
 
 /** aws_iam_role blocks, with the text of each so its trust policy can be read. */
 function terraformRoles(projectDir) {
@@ -322,11 +325,47 @@ function policyDocuments(projectDir) {
 
 /** A document's text with a `for_each` key or `count` index put in for each.key / count.index. */
 function documentText(doc, key, index) {
-  let text = doc.body;
+  return withKey(doc.body, key, index);
+}
+
+/** `text` with a `for_each` key put in for each.key and each.value, or a `count` index for count.index. */
+function withKey(text, key, index) {
   // `"…:${each.key}"` inside a string, and a bare `each.key` as a string of its own.
   if (key !== undefined) text = text.replace(/\$\{\s*each\.(?:key|value)\s*\}/g, key).replace(/\beach\.(?:key|value)\b/g, JSON.stringify(key));
   if (index !== undefined) text = text.replace(/\$\{\s*count\.index\s*\}/g, index).replace(/\bcount\.index\b/g, index);
   return text;
+}
+
+/**
+ * A role's own instance keys: [{ key }] for a literal `for_each` (a list, `toset([...])`, or a map's
+ * keys) or [{ index }] for a literal `count`; null for a `for_each` or `count` this cannot read
+ * (`var.service_accounts`); undefined for a role with neither.
+ */
+export function roleKeys(body) {
+  const fe = attrExpression(body, "for_each")?.trim();
+  if (fe) {
+    const list = /^(?:toset\(\s*)?\[([^\]]*)\]\s*\)?$/.exec(fe);
+    if (list) {
+      const keys = [...list[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+      return keys.length && list[1].replace(/"[^"]*"|[\s,]/g, "") === "" ? keys.map((key) => ({ key })) : null;
+    }
+    if (/^\{[\s\S]*\}$/.test(fe)) {
+      const keys = [...fe.slice(1, -1).matchAll(/(?:^|[\n,{])\s*"?([\w.-]+)"?\s*=/g)].map((m) => m[1]);
+      return keys.length ? keys.map((key) => ({ key })) : null;
+    }
+    return null;
+  }
+  const count = attrExpression(body, "count")?.trim();
+  if (count) return /^\d+$/.test(count) ? Array.from({ length: Number(count) }, (_, i) => ({ index: String(i) })) : null;
+  return undefined;
+}
+
+/** The name a role instance has for a key, when its `name` is built from each.key or count.index. */
+function instanceName(role, k) {
+  const raw = role.rawName ?? attrExpression(role.body, "name")?.trim();
+  if (!raw) return null;
+  const named = withKey(raw, k.key, k.index).replace(/^"|"$/g, "");
+  return /\$\{|\beach\.|\bcount\./.test(named) ? null : named;
 }
 
 /**
@@ -335,14 +374,19 @@ function documentText(doc, key, index) {
  * the role is followed, with the documents it pulls in through `source_policy_documents` or
  * `override_policy_documents`. `followed` names the document when one was.
  */
-function trustOf(role, docs, defaults) {
-  const expr = attrExpression(role.body, "assume_role_policy")?.trim() ?? null;
+function trustOf(role, docs, defaults, k = {}) {
+  // A comment after a one-line reference is not part of it: `….json # trust` was not followed.
+  let expr = attrExpression(role.body, "assume_role_policy")?.trim() ?? null;
+  if (expr && !expr.includes("\n")) expr = expr.replace(/\s+(?:#|\/\/).*$/, "").trim();
   const ref = expr ? TRUST_DOCUMENT_REF.exec(expr) : null;
-  if (!ref) return { text: role.body, expr, followed: null };
+  if (!ref) return { text: resolveInterpolation(withKey(role.body, k.key, k.index), defaults), expr, followed: null };
   const dir = path.dirname(role.file);
   const doc = docs.get(`${dir}\0${ref[1]}`);
   if (!doc) return { text: "", expr, followed: null, missing: true };
-  let text = documentText(doc, ref[2], ref[3]);
+  // A literal index names the key; `[each.key]` or `[count.index]` names the role instance's own.
+  const key = ref[2] ?? (ref[4] && /^each\.(?:key|value)$/.test(ref[4].trim()) ? k.key : undefined);
+  const index = ref[3] ?? (ref[4] && /^count\.index$/.test(ref[4].trim()) ? k.index : undefined);
+  let text = documentText(doc, key, index);
   const seen = new Set([ref[1]]);
   for (const inc of [...text.matchAll(INCLUDED_DOCUMENT)]) {
     if (seen.has(inc[1])) continue;
@@ -431,7 +475,9 @@ export function checkIrsa(projectDir) {
   // two different remediations.
   const malformed = annotated.filter((a) => a.malformed && !/\$\{/.test(a.arn || ""));
   for (const a of annotated.filter((x) => x.role)) {
-    const role = roles.find((r) => r.name === a.role || r.label === a.role);
+    const role =
+      roles.find((r) => r.name === a.role || r.label === a.role) ??
+      roles.find((r) => (roleKeys(r.body) || []).some((k) => instanceName(r, k) === a.role));
     if (!role) {
       unmatched.push(a);
       continue;
@@ -449,10 +495,22 @@ export function checkIrsa(projectDir) {
       // the role cannot be assumed. Only checked when this annotation came from a ServiceAccount
       // object, since a pod-template annotation does not tell us the account's own name.
       if (a.saName) {
-        SUB_CONDITION.lastIndex = 0;
-        const subs = [...trust.text.matchAll(SUB_CONDITION)].map((x) => `${x[1]}:${x[2]}`);
+        // Each instance the annotation can name, its own key put in: a role with a literal
+        // for_each or count is compared key by key, and only the keys whose instance carries the
+        // annotated name when the name is built from the key.
+        const keys = roleKeys(role.body);
+        const named = (keys || []).filter((k) => instanceName(role, k) === a.role);
+        const texts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k).text) : [trust.text];
+        const subs = [...new Set(texts.flatMap((t) => [...t.matchAll(SUB_CONDITION)].map((x) => `${x[1]}:${x[2]}`)))];
         const expected = `${a.saNamespace}:${a.saName}`;
-        if (subs.length > 0 && !subs.includes(expected)) {
+        // A subject this could not resolve (`${each.key}` of a for_each it cannot read, a variable
+        // with no default) was not compared: the trust was not read, which is not a pass.
+        const unresolved = texts.some((t) => UNRESOLVED_SUB.test(t));
+        if (subs.includes(expected)) {
+          /* the ServiceAccount can assume it */
+        } else if (unresolved) {
+          unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "its :sub condition holds an interpolation this check could not resolve" });
+        } else if (subs.length > 0) {
           mismatchedSubject.push({ ...a, roleFile: role.file, expected, found: subs });
         }
       }

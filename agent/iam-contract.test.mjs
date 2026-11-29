@@ -435,3 +435,40 @@ test("the OIDC provider is not called absent when a module may create it", () =>
   assert.equal(run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": EKS_MODULE + broken }, checkIrsa).hasOidcProvider, true);
   assert.equal(run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": EKS_MODULE.replace("}", "  enable_irsa = false\n}") + broken }, checkIrsa).hasOidcProvider, false);
 });
+
+// From the review of the change. A `:sub` holding an interpolation was never compared, because the
+// subject pattern stops at `$`, and nothing said so: a trust pinning default:app passed for a
+// ServiceAccount default:other. The same held for inline trusts, and for a variable with no default.
+test("a :sub with an interpolation is compared for each literal key, or reported as not read", () => {
+  const forEachRole = (assume) => `resource "aws_iam_role" "app" {\n  for_each           = toset(["app"])\n  name               = "app"\n  assume_role_policy = ${assume}\n}\n`;
+  const doc = trustDoc({ head: '  for_each = toset(["app"])\n', sub: "system:serviceaccount:default:${each.key}" });
+  // The review's case: a document indexed by the role's own each.key.
+  const viaDoc = run({ "k8s/sa.yaml": appSa("other"), "terraform/main.tf": OIDC + doc + forEachRole("data.aws_iam_policy_document.trust[each.key].json") }, iamContractFailures);
+  assert.equal(viaDoc.failures.length, 1, JSON.stringify(viaDoc));
+  assert.match(viaDoc.failures[0], /pins default:app, but the ServiceAccount is default:other/);
+  assert.deepEqual(run({ "k8s/sa.yaml": appSa("app"), "terraform/main.tf": OIDC + doc + forEachRole("data.aws_iam_policy_document.trust[each.key].json") }, iamContractFailures), { failures: [], advisories: [] });
+  // Inline, in a role with its own for_each.
+  const inline = (sa) => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + forEachRole('jsonencode({\n    Statement = [{\n      Action    = "sts:AssumeRoleWithWebIdentity"\n      Effect    = "Allow"\n      Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }\n      Condition = { StringEquals = { "oidc.example:sub" = "system:serviceaccount:default:${each.key}" } }\n    }]\n  })') }, iamContractFailures);
+  assert.match(inline("other").failures.join("\n"), /pins default:app, but the ServiceAccount is default:other/);
+  assert.deepEqual(inline("app"), { failures: [], advisories: [] });
+  // A key this cannot put in, and a variable with no default: the subject was not read.
+  const notRead = [
+    OIDC + trustDoc({ head: "  for_each = var.service_accounts\n", sub: "system:serviceaccount:default:${each.key}" }) + forEachRole("data.aws_iam_policy_document.trust[each.key].json").replace('toset(["app"])', "var.service_accounts"),
+    OIDC + 'variable "sa_name" {\n  type = string\n}\n' + trustDoc({ sub: "system:serviceaccount:default:${var.sa_name}" }) + docRole(),
+  ];
+  for (const tf of notRead) {
+    const r = run({ "k8s/sa.yaml": appSa("other"), "terraform/main.tf": tf }, iamContractFailures);
+    assert.deepEqual(r.failures, [], tf);
+    assert.match(r.advisories.join("\n"), /^iam: 1 trust policy of a role annotated onto a ServiceAccount was not read — .*its :sub condition holds an interpolation this check could not resolve/m, tf);
+  }
+});
+
+// A trailing comment on the reference stopped it being followed, so a trust that blocks on main was
+// reported as not read instead.
+test("a reference with a trailing comment is still followed", () => {
+  for (const comment of [" # trust", " // trust"]) {
+    const { failures } = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + trustDoc({ sub: "system:serviceaccount:default:other" }) + docRole(`data.aws_iam_policy_document.trust.json${comment}`) }, iamContractFailures);
+    assert.equal(failures.length, 1, comment);
+    assert.match(failures[0], /pins default:other, but the ServiceAccount is default:app/);
+  }
+});
