@@ -1,0 +1,164 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+import { pytestSummary, pytestMissingPackages, declaredPythonPackages, installStep } from "./python-missing.mjs";
+import { verdictFor } from "./test-execution.mjs";
+import { classifyAdvisory } from "../lib/advisory-classes.mjs";
+
+function inDir(files, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), "py-missing-"));
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    writeFileSync(path.join(dir, rel), text);
+  }
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// pytest 9.1.1's -q -rfE output for a project whose requirements.txt lists boto3, run on a python3
+// without it: a module that imports boto3 inside a constructor, two tests that construct it, and one
+// that does not.
+const FAILED_RUN = [
+  "..FF",
+  "=================================== FAILURES ===================================",
+  "______________________________ test_store_bucket _______________________________",
+  "E   ModuleNotFoundError: No module named 'boto3'",
+  "app/store.py:3: ModuleNotFoundError",
+  "=========================== short test summary info ============================",
+  "FAILED tests/test_store.py::test_store_bucket - ModuleNotFoundError: No module named 'boto3'",
+  "FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'",
+  "2 failed, 1 passed in 0.06s",
+].join("\n");
+
+// The same with the import at the top of the module: the test file is not collected.
+const COLLECTION_RUN = [
+  "==================================== ERRORS ====================================",
+  "_____________________ ERROR collecting tests/test_store.py _____________________",
+  "ImportError while importing test module '/tmp/p/tests/test_store.py'.",
+  "app/store.py:1: in <module>",
+  "    import boto3",
+  "E   ModuleNotFoundError: No module named 'boto3'",
+  "=========================== short test summary info ============================",
+  "ERROR tests/test_store.py",
+  "!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!",
+  "1 error in 0.17s",
+].join("\n");
+
+const STORE = { "requirements.txt": "boto3\n", "app/__init__.py": "", "app/store.py": "x = 1\n", "tests/test_store.py": "def test_x():\n    pass\n" };
+
+/** A run as runSuite returns one, with pytest's output and the counts it printed. */
+const ran = (dir, output, counts) => ({
+  ran: true,
+  label: "pytest",
+  exitCode: counts ? 1 : 2,
+  counts,
+  failing: [...output.matchAll(/^FAILED\s+(\S+)/gm)].map((m) => m[1]),
+  output,
+  python: pytestMissingPackages(output, dir),
+});
+
+test("pytest's summary: each failure and error, with the module it could not import", () => {
+  assert.deepEqual(pytestSummary(FAILED_RUN).lines, [
+    { kind: "FAILED", id: "tests/test_store.py::test_store_bucket", module: "boto3" },
+    { kind: "FAILED", id: "tests/test_store.py::test_store_client", module: "boto3" },
+  ]);
+  // A collection error's line carries no message: its section does.
+  assert.deepEqual(pytestSummary(COLLECTION_RUN), { lines: [{ kind: "ERROR", id: "tests/test_store.py", module: "boto3" }], interrupted: true });
+  // Another error is no module.
+  const other = FAILED_RUN.replace("FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'", "FAILED tests/test_store.py::test_store_client - AssertionError: assert None is not None");
+  assert.equal(pytestSummary(other).lines[1].module, null);
+});
+
+test("the packages a project declares, from requirements*.txt, pyproject.toml, Pipfile and setup.cfg", () => {
+  const files = {
+    "requirements.txt": "boto3>=1.34\n-r requirements-dev.txt\n",
+    "requirements-dev.txt": "PyYAML==6.0.1\n",
+    "svc/pyproject.toml": '[project]\nname = "svc"\nversion = "1"\ndependencies = ["requests>=2"]\n\n[project.optional-dependencies]\ntest = ["python-dateutil"]\n',
+    Pipfile: '[packages]\nflask = "*"\n\n[dev-packages]\nBeautifulSoup4 = "*"\n',
+    "lib/setup.cfg": "[metadata]\nname = lib\n\n[options]\ninstall_requires =\n    attrs>=23\n    PyJWT\ntests_require = pytest-mock\n\n[options.extras_require]\nimg = Pillow\n",
+    "app/__init__.py": "",
+    "helpers.py": "",
+  };
+  const { declared, own } = inDir(files, declaredPythonPackages);
+  assert.deepEqual([...declared.keys()].sort(), ["attrs", "beautifulsoup4", "boto3", "flask", "pillow", "pyjwt", "pytest-mock", "python-dateutil", "pyyaml", "requests"]);
+  assert.deepEqual([...declared.get("pyyaml")], ["requirements-dev.txt"]);
+  assert.ok(own.has("app") && own.has("helpers"));
+});
+
+test("a missing module counts as this machine's only when the project declares it and does not provide it", () => {
+  const out = (mod) => FAILED_RUN.replaceAll("'boto3'", `'${mod}'`);
+  const files = { ...STORE, "requirements.txt": "boto3\nPyYAML\nopencv-python-headless\n" };
+  inDir(files, (dir) => {
+    // By its own name, and through an import name that differs (yaml is PyYAML, cv2 is OpenCV).
+    for (const [mod, pkg] of [["boto3", "boto3"], ["yaml", "pyyaml"], ["cv2", "opencv-python-headless"], ["boto3.session", "boto3"]]) {
+      const r = pytestMissingPackages(out(mod), dir);
+      assert.equal(r.missing.length, 2, mod);
+      assert.deepEqual(r.missing[0].packages, [pkg], mod);
+    }
+    // Not declared: named as not mapped, not counted.
+    const undeclared = pytestMissingPackages(out("botocore"), dir);
+    assert.deepEqual([undeclared.missing.length, undeclared.unmapped], [0, ["botocore"]]);
+    // The project's own package: never this machine's.
+    const own = pytestMissingPackages(out("app.store"), dir);
+    assert.deepEqual([own.missing.length, own.unmapped, own.lines[0].ownModule], [0, [], true]);
+  });
+  // A module the project provides is its own even when a package of that name is declared.
+  inDir({ ...STORE, "boto3/__init__.py": "" }, (dir) => assert.equal(pytestMissingPackages(FAILED_RUN, dir).missing.length, 0));
+});
+
+test("every failure a declared package this Python lacks: could not run, never a pass", () => {
+  inDir(STORE, (dir) => {
+    for (const [output, counts, said] of [
+      [FAILED_RUN, { failed: 2, passed: 1, total: 3 }, /under pytest, 2 test\(s\) could not run here: they import boto3, which this project declares \(boto3 in requirements\.txt\).*`python3 -m pip install -r requirements\.txt`.*The other 1 of 3 passed\./],
+      [COLLECTION_RUN, null, /under pytest, 1 test file\(s\) could not be collected here: it imports boto3/],
+    ]) {
+      const v = verdictFor(ran(dir, output, counts));
+      assert.deepEqual(v.failures, []);
+      assert.equal(v.couldNotRun.length, 1);
+      assert.match(v.couldNotRun[0], said);
+      assert.match(v.advisories[0], /^tests: NOT EXECUTED — /);
+      assert.equal(classifyAdvisory(v.advisories[0], { couldNotRun: v.couldNotRun.map((c) => `tests: ${c}`) }).class, "could-not-run");
+    }
+  });
+});
+
+test("any other failure in the same run still blocks, with the part that could not run said beside it", () => {
+  inDir(STORE, (dir) => {
+    const mixed = FAILED_RUN.replace("FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'", "FAILED tests/test_store.py::test_store_client - AssertionError: assert None is not None");
+    const v = verdictFor(ran(dir, mixed, { failed: 2, passed: 1, total: 3 }));
+    assert.equal(v.failures.length, 1);
+    assert.match(v.failures[0], /^tests: 1 of 3 test\(s\) FAILED under pytest\.\n {2}tests\/test_store\.py::test_store_client\n/);
+    assert.doesNotMatch(v.failures[0], /test_store_bucket/);
+    assert.equal(v.couldNotRun, undefined);
+    assert.match(v.advisories[0], /^tests: besides those, under pytest, 1 test\(s\) could not run here: it imports boto3/);
+    assert.equal(classifyAdvisory(v.advisories[0]).id, "tests-missing-package");
+    // A line pytest printed that is not a missing package, and no failure besides the missing
+    // ones: the run is judged as before.
+    const withError = FAILED_RUN.replace("FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'", "FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'\nERROR tests/test_store.py::test_key_for - RuntimeError: fixture broke");
+    const judged = verdictFor(ran(dir, withError, { failed: 2, passed: 1, total: 3 }));
+    assert.match(judged.failures[0], /^tests: .* FAILED under pytest\./);
+    assert.deepEqual([judged.advisories, judged.couldNotRun], [[], undefined]);
+    // A failure the summary did not print: not accounted for, so not the whole run.
+    const short = verdictFor(ran(dir, FAILED_RUN, { failed: 3, passed: 0, total: 3 }));
+    assert.equal(short.couldNotRun, undefined);
+    assert.equal(short.failures.length, 1);
+    // A collection interrupted by a module that is not a declared package blocks as before, and says why.
+    const own = verdictFor(ran(dir, COLLECTION_RUN.replaceAll("'boto3'", "'botocore'"), null));
+    assert.equal(own.failures.length, 1);
+    assert.match(own.failures[0], /No module named 'botocore': not counted as a package this machine lacks, because no requirements\*\.txt, pyproject\.toml, Pipfile or setup\.cfg here declares it/);
+  });
+});
+
+test("the install step for each kind of manifest", () => {
+  assert.equal(installStep("requirements.txt"), "`python3 -m pip install -r requirements.txt`");
+  assert.equal(installStep("svc/requirements-dev.txt"), "`python3 -m pip install -r svc/requirements-dev.txt`");
+  assert.match(installStep("pyproject.toml"), /^`python3 -m pip install -e \.`/);
+  assert.match(installStep("svc/setup.cfg"), /^`python3 -m pip install -e svc`/);
+  assert.equal(installStep("Pipfile"), "`pipenv install --dev`");
+});
