@@ -9,106 +9,469 @@
 // said were deleted after a period were then kept forever.
 //
 // What is read, in the application source (not its tests, which may well write a short expiry on
-// purpose): every place the attribute's name is written as a key, `"expires_at": …`,
-// `["expires_at"] = …`, `.put("expires_at", …)`, `expires_at=…`, and the expression after it, or the
-// expression assigned to the variable it names. A horizon is found in that expression as an offset
-// added to the current time:
+// purpose): every place the attribute's name is written as a key, and the expression after it, or
+// the expression assigned to the variable it names. The whole expression is parsed against a short
+// grammar of accepted forms, and only a whole, readable one gives a horizon:
 //
-//   Python   time.time() + N, datetime.now(...) + timedelta(days=N, hours=…, …)
-//   JS/TS    Date.now() / 1000 + N (seconds), Date.now() + N (milliseconds)
-//   C#       .AddDays(N), .AddHours(N), .AddMonths(N), .AddYears(N), TimeSpan.FromDays(N), …
-//   Go       .Add(N * time.Hour), .AddDate(y, m, d)
-//   Java     .plus(N, ChronoUnit.DAYS), Duration.ofDays(N), .plusSeconds(N), .plusDays(N), …
+//   the current time    time.time(), datetime.now(...) (Python); Date.now(), new Date() (JS);
+//                       DateTimeOffset.UtcNow, DateTime.UtcNow (C#); time.Now() (Go);
+//                       Instant.now(), ZonedDateTime.now() and the like (Java)
+//   an offset           a number of seconds (of milliseconds beside Date.now()), timedelta(days=N),
+//                       TimeSpan.FromDays(N), Duration.ofDays(N), N * time.Hour; .AddDays(N),
+//                       .Add(d), .AddDate(y, m, d), .plus(N, ChronoUnit.DAYS), .plusDays(N), and
+//                       the same subtracted: .Subtract(d), .minus(N, ChronoUnit.DAYS), .minusDays(N)
+//   arithmetic          + - * / and unary minus, on numbers, constants and durations
+//   wrappers            int(…), str(…), Math.floor(…), String(…), .ToString(), .timestamp(),
+//                       .ToUnixTimeSeconds(), .Unix(), .getEpochSecond(), new AttributeValue { N = … },
+//                       AttributeValue.fromN(…), { N: … } and others listed below
 //
-// N is arithmetic on numbers and constants assigned in the same file. Months are 30 days and years
-// 365, as the task's own period is read. Every write must give a horizon, and the shortest counts:
-// one write this cannot read, or no write at all, and the horizon is not established.
+// Anything else in the expression (a conditional, a call it does not know, a name it cannot
+// resolve, `min(…)`, `- grace`) leaves it not established. Numbers are arithmetic on constants:
+// names every statement-level assignment of which gives the same number in the same file. Months
+// are 30 days and years 365, as the task's own period is read. Every write must give a horizon, and
+// the shortest counts: one write this cannot read, or no write at all, and the horizon is not
+// established. docs/checks.md says which writes are read.
 import path from "path";
 
 import { walk, isTestFile, TEST_EXT } from "./source-files.mjs";
 
-const UNIT_SECONDS = { seconds: 1, second: 1, minutes: 60, minute: 60, hours: 3600, hour: 3600, days: 86400, day: 86400, weeks: 604800, week: 604800, months: 30 * 86400, month: 30 * 86400, years: 365 * 86400, year: 365 * 86400 };
-// Identifiers that are a unit wherever they appear in an offset.
-const UNIT_IDENTIFIERS = { "time.Hour": 3600, "time.Minute": 60, "time.Second": 1, "time.Millisecond": 0.001 };
+const UNIT_SECONDS = { milliseconds: 0.001, millisecond: 0.001, seconds: 1, second: 1, minutes: 60, minute: 60, hours: 3600, hour: 3600, days: 86400, day: 86400, weeks: 604800, week: 604800, months: 30 * 86400, month: 30 * 86400, years: 365 * 86400, year: 365 * 86400 };
+// Go's units, which are durations wherever they appear.
+const GO_UNITS = { "time.Hour": 3600, "time.Minute": 60, "time.Second": 1, "time.Millisecond": 0.001 };
+const NAMED_CHRONO = { SECONDS: "seconds", MINUTES: "minutes", HOURS: "hours", DAYS: "days", WEEKS: "weeks", MONTHS: "months", YEARS: "years" };
 
-/**
- * The longest prefix of `text` that is arithmetic on numbers and known identifiers, as
- * { value, length }, or null when it starts with something else or names an identifier not known.
- */
-export function arithmeticPrefix(text, consts = new Map()) {
+// ---------------------------------------------------------------------------------------------
+// The grammar: tokens, then an expression tree. null where the text is not one whole expression.
+
+/** Tokens of an expression, or null when a character is not one the grammar has. */
+function tokenize(src) {
+  const out = [];
   let i = 0;
-  const ws = () => {
-    while (i < text.length && /\s/.test(text[i])) i++;
-  };
-  const atom = () => {
-    ws();
-    if (text[i] === "(") {
+  while (i < src.length) {
+    const c = src[i];
+    if (/\s/.test(c)) {
       i++;
-      const v = sum();
-      ws();
-      if (v === null || text[i] !== ")") return null;
-      i++;
-      return v;
+      continue;
     }
-    if (text[i] === "-") {
-      i++;
-      const v = atom();
-      return v === null ? null : -v;
-    }
-    const num = /^\d[\d_]*(?:\.\d+)?(?:[eE]\d+)?[lLfFdDmM]?/.exec(text.slice(i));
+    const num = /^(?:0x[0-9a-fA-F]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(src.slice(i));
     if (num) {
       i += num[0].length;
-      return Number(num[0].replace(/[_lLfFdDmM]/g, ""));
+      // A suffix (`90L`, `1_000m`) is part of the number.
+      const suffix = /^[lLfFdDmMuU]/.exec(src.slice(i));
+      if (suffix) i++;
+      out.push({ t: "num", v: num[0].startsWith("0x") ? parseInt(num[0], 16) : Number(num[0].replace(/_/g, "")) });
+      continue;
     }
-    const id = /^[A-Za-z_][\w]*(?:\.[A-Za-z_]\w*)*/.exec(text.slice(i));
+    const id = /^[A-Za-z_]\w*/.exec(src.slice(i));
     if (id) {
-      const name = id[0];
-      const v = UNIT_IDENTIFIERS[name] ?? consts.get(name) ?? consts.get(name.split(".").pop());
-      if (v === undefined) return null;
-      i += name.length;
-      return v;
+      out.push({ t: "id", v: id[0] });
+      i += id[0].length;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < src.length && src[j] !== c) j += src[j] === "\\" ? 2 : 1;
+      if (j >= src.length) return null;
+      out.push({ t: "str", v: src.slice(i + 1, j) });
+      i = j + 1;
+      continue;
+    }
+    if (src.startsWith("=>", i) || src.startsWith("->", i) || src.startsWith("::", i) || src.startsWith("//", i)) {
+      out.push({ t: "op", v: src.slice(i, i + 2) });
+      i += 2;
+      continue;
+    }
+    if ("()[]{},.+-*/:=&?|!<>@%".includes(c)) {
+      out.push({ t: "op", v: c });
+      i++;
+      continue;
     }
     return null;
-  };
-  const product = () => {
-    let v = atom();
-    for (;;) {
-      if (v === null) return null;
-      const save = i;
-      ws();
-      const op = text[i];
-      if (op !== "*" && op !== "/") {
-        i = save;
-        return v;
-      }
-      i++;
-      const r = atom();
-      if (r === null) return null;
-      v = op === "*" ? v * r : v / r;
-    }
-  };
-  const sum = () => {
-    let v = product();
-    for (;;) {
-      if (v === null) return null;
-      const save = i;
-      ws();
-      const op = text[i];
-      if (op !== "+" && op !== "-") {
-        i = save;
-        return v;
-      }
-      i++;
-      // A term after `+` or `-` that cannot be read leaves the sum unknown: `90 * 86400 - SKEW` is
-      // not 90 days. Stopping there and keeping what it had read a shorter expiry as the full one.
-      const r = product();
-      if (r === null) return null;
-      v = op === "+" ? v + r : v - r;
-    }
-  };
-  const value = sum();
-  return value === null || !Number.isFinite(value) ? null : { value, length: i };
+  }
+  return out;
 }
+
+class ParseError extends Error {}
+
+/** Parse tokens to a tree, or throw: only + - * / % , calls, members, subscripts, object literals. */
+function parseTokens(toks) {
+  let p = 0;
+  const peek = () => toks[p];
+  const next = () => toks[p++];
+  const isOp = (v) => peek()?.t === "op" && peek().v === v;
+  const expect = (v) => {
+    if (!isOp(v)) throw new ParseError(`expected ${v}`);
+    return next();
+  };
+  const args = () => {
+    const list = [];
+    if (isOp(")")) return list;
+    for (;;) {
+      // A keyword argument: `days=90` (Python), `days: 90` (Swift and friends, JS object-like calls).
+      if (peek()?.t === "id" && (toks[p + 1]?.t === "op" && toks[p + 1].v === "=" || (toks[p + 1]?.t === "op" && toks[p + 1].v === ":" && toks[p + 2]?.t !== "op"))) {
+        const name = next().v;
+        next();
+        list.push({ name, node: sum() });
+      } else list.push({ name: null, node: sum() });
+      if (isOp(",")) {
+        next();
+        if (isOp(")")) break;
+        continue;
+      }
+      break;
+    }
+    return list;
+  };
+  const objectEntries = () => {
+    // `{ N = expr }`, `{ N: expr }`, `{ Value: expr, }` as [{ key, node }].
+    const list = [];
+    expect("{");
+    while (!isOp("}")) {
+      const k = next();
+      if (!k || (k.t !== "id" && k.t !== "str")) throw new ParseError("object key");
+      if (isOp(":") || isOp("=")) next();
+      else throw new ParseError("object separator");
+      list.push({ key: k.v, node: sum() });
+      if (isOp(",")) next();
+      else break;
+    }
+    expect("}");
+    return list;
+  };
+  const primary = () => {
+    const t = peek();
+    if (!t) throw new ParseError("end of expression");
+    if (t.t === "num") {
+      next();
+      return { k: "num", v: t.v };
+    }
+    if (t.t === "str") {
+      next();
+      return { k: "str", v: t.v };
+    }
+    if (isOp("&")) {
+      // Go's `&types.AttributeValueMemberN{Value: …}`.
+      next();
+      return primary();
+    }
+    if (isOp("-")) {
+      next();
+      return { k: "neg", e: unary() };
+    }
+    if (isOp("(")) {
+      next();
+      // A C# or Java cast: `(long)x`.
+      if (peek()?.t === "id" && /^(?:long|int|double|float|decimal|Int64|Int32)$/.test(peek().v) && toks[p + 1]?.t === "op" && toks[p + 1].v === ")") {
+        next();
+        next();
+        return unary();
+      }
+      const e = sum();
+      expect(")");
+      return postfix(e);
+    }
+    if (isOp("{")) return { k: "object", entries: objectEntries() };
+    if (t.t === "id") {
+      next();
+      if (t.v === "new") {
+        // `new Date(…)`, `new AttributeValue { N = … }`, `new Foo<...>`.
+        const name = dotted(next());
+        if (isOp("{")) return { k: "object", entries: objectEntries(), type: name };
+        if (isOp("(")) {
+          next();
+          const a = args();
+          expect(")");
+          if (isOp("{")) return { k: "object", entries: objectEntries(), type: name };
+          return postfix({ k: "new", name, args: a });
+        }
+        throw new ParseError("new");
+      }
+      return postfix(identifier(t));
+    }
+    throw new ParseError(`unexpected ${t.v}`);
+  };
+  const dotted = (t) => {
+    if (!t || t.t !== "id") throw new ParseError("name");
+    let name = t.v;
+    while (isOp(".") && toks[p + 1]?.t === "id") {
+      next();
+      name += `.${next().v}`;
+    }
+    return name;
+  };
+  const identifier = (t) => ({ k: "ident", name: t.v });
+  const postfix = (e) => {
+    for (;;) {
+      if (isOp(".")) {
+        next();
+        const m = next();
+        if (!m || m.t !== "id") throw new ParseError("member");
+        e = { k: "member", obj: e, name: m.v };
+      } else if (isOp("(")) {
+        next();
+        const a = args();
+        expect(")");
+        e = { k: "call", fn: e, args: a };
+      } else if (isOp("{") && e.k === "member") {
+        // A typed object literal after a qualified name: `types.AttributeValueMemberN{Value: …}`.
+        e = { k: "object", entries: objectEntries() };
+      } else return e;
+    }
+  };
+  const unary = () => (isOp("-") ? (next(), { k: "neg", e: unary() }) : isOp("+") ? (next(), unary()) : primary());
+  const product = () => {
+    let e = unary();
+    while (isOp("*") || isOp("/") || isOp("%") || isOp("//")) e = { k: "bin", op: next().v === "%" ? "%" : toks[p - 1].v, l: e, r: unary() };
+    return e;
+  };
+  function sum() {
+    let e = product();
+    while (isOp("+") || isOp("-")) {
+      const op = next().v;
+      e = { k: "bin", op, l: e, r: product() };
+    }
+    return e;
+  }
+  const tree = sum();
+  if (p !== toks.length) throw new ParseError("leftover");
+  return tree;
+}
+
+/** The tree of one whole expression, or null. */
+function parse(expr) {
+  const toks = tokenize(expr);
+  if (!toks || !toks.length) return null;
+  try {
+    return parseTokens(toks);
+  } catch {
+    return null;
+  }
+}
+
+/** The dotted name of a member chain of identifiers (`Math.floor`), or null. */
+function nameOf(node) {
+  if (node.k === "ident") return node.name;
+  if (node.k === "member") {
+    const o = nameOf(node.obj);
+    return o === null ? null : `${o}.${node.name}`;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Evaluation. A value is a number, a duration (seconds), or an instant: an offset in seconds from the
+// current time, with the unit it is written in ("s" seconds, "ms" milliseconds, "obj" a time object).
+// Anything else is null, which makes the whole expression unreadable.
+
+const num = (v) => ({ k: "n", v });
+const dur = (s) => ({ k: "d", s });
+const inst = (s, unit) => ({ k: "i", s, unit });
+const isNum = (x) => x?.k === "n";
+const isDur = (x) => x?.k === "d";
+const isInst = (x) => x?.k === "i";
+
+const NOW_CALLS = new Set(["time.time", "datetime.now", "datetime.utcnow", "datetime.datetime.now", "datetime.datetime.utcnow", "datetime.datetime.utcfromtimestamp", "Date.now", "Instant.now", "ZonedDateTime.now", "OffsetDateTime.now", "LocalDateTime.now", "time.Now", "performance.now"]);
+const NOW_PROPERTIES = new Set(["DateTimeOffset.UtcNow", "DateTimeOffset.Now", "DateTime.UtcNow", "DateTime.Now"]);
+// What a call on an instant gives as a number of seconds, or of milliseconds.
+const TERMINAL_SECONDS = new Set(["timestamp", "ToUnixTimeSeconds", "Unix", "getEpochSecond", "toEpochSecond"]);
+const TERMINAL_MILLIS = new Set(["ToUnixTimeMilliseconds", "UnixMilli", "toEpochMilli", "getTime", "valueOf"]);
+const PASS_THROUGH_METHODS = new Set(["ToString", "toString", "toISOString"]);
+// Wrappers of one value that keep it: int(x), str(x), Math.floor(x), AttributeValue.fromN(x).
+const WRAPPERS = new Set(["int", "float", "str", "round", "abs", "String", "Number", "Decimal", "String.valueOf", "Long.valueOf", "Integer.valueOf", "Long.parseLong", "Integer.parseInt", "Convert.ToInt64", "Convert.ToInt32", "Math.floor", "Math.round", "Math.trunc", "Math.ceil", "Math.Floor", "Math.Round", "Math.Truncate", "math.floor", "math.trunc", "strconv.FormatInt", "strconv.Itoa", "AttributeValue.fromN", "AttributeValue.fromS", "fmt.Sprint", "int64", "int32", "uint64", "Long", "Int64", "Int32", "BigInt"]);
+// The key of the one entry that holds a number in an attribute value's object literal.
+const VALUE_KEYS = new Set(["N", "n", "Value", "value", "S", "s"]);
+
+/** The value of an expression tree given the constants in scope, or null. */
+function evaluate(node, consts) {
+  switch (node.k) {
+    case "num":
+      return num(node.v);
+    case "str":
+      return null;
+    case "neg": {
+      const v = evaluate(node.e, consts);
+      return isNum(v) ? num(-v.v) : isDur(v) ? dur(-v.s) : null;
+    }
+    case "ident":
+      return consts.has(node.name) ? num(consts.get(node.name)) : null;
+    case "member": {
+      const name = nameOf(node);
+      if (name && GO_UNITS[name] !== undefined) return dur(GO_UNITS[name]);
+      if (name && NOW_PROPERTIES.has(name)) return inst(0, "obj");
+      return null;
+    }
+    case "object": {
+      const entries = node.entries;
+      const value = entries.filter((e) => VALUE_KEYS.has(e.key));
+      return value.length === 1 ? evaluate(value[0].node, consts) : null;
+    }
+    case "new": {
+      if (node.name === "Date") {
+        if (!node.args.length) return inst(0, "obj");
+        if (node.args.length === 1) {
+          const v = evaluate(node.args[0].node, consts);
+          return isInst(v) ? inst(v.s, "obj") : null;
+        }
+      }
+      return null;
+    }
+    case "call":
+      return call(node, consts);
+    case "bin":
+      return binary(node, consts);
+    default:
+      return null;
+  }
+}
+
+function binary(node, consts) {
+  const l = evaluate(node.l, consts);
+  const r = evaluate(node.r, consts);
+  if (!l || !r) return null;
+  if (node.op === "+") {
+    if (isNum(l) && isNum(r)) return num(l.v + r.v);
+    if (isDur(l) && isDur(r)) return dur(l.s + r.s);
+    if (isInst(l) && isDur(r)) return inst(l.s + r.s, l.unit);
+    if (isDur(l) && isInst(r)) return inst(l.s + r.s, r.unit);
+    // An epoch number in seconds or milliseconds plus a number of the same: the offset, in that unit.
+    if (isInst(l) && l.unit !== "obj" && isNum(r)) return inst(l.s + r.v / (l.unit === "ms" ? 1000 : 1), l.unit);
+    if (isNum(l) && isInst(r) && r.unit !== "obj") return inst(r.s + l.v / (r.unit === "ms" ? 1000 : 1), r.unit);
+    return null;
+  }
+  if (node.op === "-") {
+    if (isNum(l) && isNum(r)) return num(l.v - r.v);
+    if (isDur(l) && isDur(r)) return dur(l.s - r.s);
+    if (isInst(l) && isDur(r)) return inst(l.s - r.s, l.unit);
+    if (isInst(l) && l.unit !== "obj" && isNum(r)) return inst(l.s - r.v / (l.unit === "ms" ? 1000 : 1), l.unit);
+    return null;
+  }
+  if (node.op === "*") {
+    if (isNum(l) && isNum(r)) return num(l.v * r.v);
+    if (isNum(l) && isDur(r)) return dur(l.v * r.s);
+    if (isDur(l) && isNum(r)) return dur(l.s * r.v);
+    if (isInst(l) && l.unit === "s" && isNum(r) && r.v === 1000) return inst(l.s, "ms");
+    return null;
+  }
+  if (node.op === "/" || node.op === "//") {
+    if (isNum(l) && isNum(r) && r.v !== 0) return num(node.op === "//" ? Math.floor(l.v / r.v) : l.v / r.v);
+    if (isDur(l) && isNum(r) && r.v !== 0) return dur(l.s / r.v);
+    // Milliseconds since the epoch to seconds: Date.now() / 1000.
+    if (isInst(l) && l.unit === "ms" && isNum(r) && r.v === 1000) return inst(l.s, "s");
+    return null;
+  }
+  return null;
+}
+
+const seconds = (name) => UNIT_SECONDS[name.toLowerCase()];
+
+/** The duration of `timedelta(days=…)`, `Duration.ofDays(…)`, `TimeSpan.FromDays(…)` and the like. */
+function durationCall(name, args, consts) {
+  const n = (a) => evaluate(a.node, consts);
+  if (/(?:^|\.)timedelta$/.test(name)) {
+    let total = 0;
+    for (let i = 0; i < args.length; i++) {
+      const v = n(args[i]);
+      const unit = args[i].name ? seconds(args[i].name) : i === 0 ? UNIT_SECONDS.days : i === 1 ? UNIT_SECONDS.seconds : undefined;
+      if (!isNum(v) || !unit) return null;
+      total += v.v * unit;
+    }
+    return args.length ? dur(total) : null;
+  }
+  const m = /^(?:TimeSpan\.From|Duration\.of)(Days|Hours|Minutes|Seconds|Millis|Milliseconds)$/.exec(name);
+  if (m && args.length === 1) {
+    const v = n(args[0]);
+    return isNum(v) ? dur(v.v * (/^Milli/.test(m[1]) ? 0.001 : seconds(m[1]))) : null;
+  }
+  if (name === "time.Duration" && args.length === 1) return n(args[0]);
+  return null;
+}
+
+// A shift of an instant by method: the method, and what it takes.
+const SHIFTS = {
+  AddSeconds: ["seconds", 1], AddMinutes: ["minutes", 1], AddHours: ["hours", 1], AddDays: ["days", 1], AddMonths: ["months", 1], AddYears: ["years", 1],
+  plusSeconds: ["seconds", 1], plusMinutes: ["minutes", 1], plusHours: ["hours", 1], plusDays: ["days", 1], plusWeeks: ["weeks", 1], plusMonths: ["months", 1], plusYears: ["years", 1],
+  minusSeconds: ["seconds", -1], minusMinutes: ["minutes", -1], minusHours: ["hours", -1], minusDays: ["days", -1], minusWeeks: ["weeks", -1], minusMonths: ["months", -1], minusYears: ["years", -1],
+};
+
+function call(node, consts) {
+  const fnName = nameOf(node.fn);
+  const argv = node.args;
+  // A function or constructor by name.
+  if (fnName !== null) {
+    if (NOW_CALLS.has(fnName)) return inst(0, fnName === "Date.now" || fnName === "performance.now" ? "ms" : fnName === "time.time" ? "s" : "obj");
+    const d = durationCall(fnName, argv, consts);
+    if (d) return d;
+    if (WRAPPERS.has(fnName) && argv.length >= 1) {
+      const v = evaluate(argv[0].node, consts);
+      return isInst(v) ? v : isNum(v) && argv.length === 1 && ["int", "float", "round", "Number", "Math.floor", "Math.round", "Math.trunc"].includes(fnName) ? v : null;
+    }
+  }
+  // A method of something that evaluates: `<instant>.AddDays(90)`, `<instant>.plus(90, ChronoUnit.DAYS)`,
+  // `<builder>.n(x)`, `.build()`.
+  if (node.fn.k === "member") {
+    const method = node.fn.name;
+    if (method === "n" || method === "s" || method === "N") {
+      // `AttributeValue.builder().n(x).build()`: a builder method that takes the number.
+      if (isBuilder(node.fn.obj) && argv.length === 1) return evaluate(argv[0].node, consts);
+    }
+    const obj = evaluate(node.fn.obj, consts);
+    if (method === "build" && argv.length === 0 && isInst(obj)) return obj;
+    if (!isInst(obj)) return null;
+    if (PASS_THROUGH_METHODS.has(method)) return obj;
+    if (TERMINAL_SECONDS.has(method) && !argv.length) return inst(obj.s, "s");
+    if (TERMINAL_MILLIS.has(method) && !argv.length) return inst(obj.s, "ms");
+    if (method === "Add" || method === "add") {
+      const v = argv.length === 1 ? evaluate(argv[0].node, consts) : null;
+      return isDur(v) ? inst(obj.s + v.s, obj.unit) : null;
+    }
+    if (method === "Subtract" || method === "Sub") {
+      const v = argv.length === 1 ? evaluate(argv[0].node, consts) : null;
+      return isDur(v) ? inst(obj.s - v.s, obj.unit) : null;
+    }
+    if (method === "AddDate" && argv.length === 3) {
+      const [y, mo, d] = argv.map((a) => evaluate(a.node, consts));
+      return isNum(y) && isNum(mo) && isNum(d) ? inst(obj.s + y.v * UNIT_SECONDS.years + mo.v * UNIT_SECONDS.months + d.v * UNIT_SECONDS.days, obj.unit) : null;
+    }
+    if (method === "plus" || method === "minus") {
+      const sign = method === "plus" ? 1 : -1;
+      if (argv.length === 1) {
+        const v = evaluate(argv[0].node, consts);
+        return isDur(v) ? inst(obj.s + sign * v.s, obj.unit) : null;
+      }
+      if (argv.length === 2 && argv[1].node.k === "member" && nameOf(argv[1].node)?.startsWith("ChronoUnit.")) {
+        const v = evaluate(argv[0].node, consts);
+        const unit = NAMED_CHRONO[argv[1].node.name];
+        return isNum(v) && unit ? inst(obj.s + sign * v.v * seconds(unit), obj.unit) : null;
+      }
+      return null;
+    }
+    if (SHIFTS[method] && argv.length === 1) {
+      const v = evaluate(argv[0].node, consts);
+      const [unit, sign] = SHIFTS[method];
+      return isNum(v) ? inst(obj.s + sign * v.v * seconds(unit), obj.unit) : null;
+    }
+    return null;
+  }
+  return null;
+}
+
+/** Whether `node` is a builder, `AttributeValue.builder()` or `AttributeValue.builder()...`. */
+function isBuilder(node) {
+  if (node.k === "call") return /(?:^|\.)builder$/.test(nameOf(node.fn) ?? "") || (node.fn.k === "member" && isBuilder(node.fn.obj));
+  return false;
+}
+
+/** The offset from the current time that an expression gives, in seconds, or null. */
+export function offsetSeconds(expr, consts = new Map()) {
+  const tree = parse(expr);
+  if (!tree) return null;
+  const v = evaluate(tree, consts);
+  // A string or object wrapping the number (`.ToString()`, `{ N: … }`) evaluates to the instant.
+  return isInst(v) ? v.s : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Constants, comments, variables, and where the attribute is written.
 
 /**
  * Constants of `text`: a name every statement-level assignment of which gives the same number, or
@@ -128,16 +491,15 @@ export function fileConstants(text) {
     for (const [name, rhss] of byName) {
       if (consts.has(name)) continue;
       const vals = rhss.map((rhs) => {
-        const v = arithmeticPrefix(rhs, consts);
-        return v && v.length === rhs.length ? v.value : null;
+        const tree = parse(rhs);
+        const v = tree ? evaluate(tree, consts) : null;
+        return isNum(v) ? v.v : null;
       });
       if (vals.every((v) => v !== null) && vals.every((v) => v === vals[0])) consts.set(name, vals[0]);
     }
   }
   return consts;
 }
-
-const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A line with a `//` or `#` comment after its code cut off, outside strings. */
 function trailingCommentCut(line) {
@@ -154,7 +516,9 @@ function trailingCommentCut(line) {
   return line;
 }
 
-/** The expression a write of `attr` is given, from `at` (the index just after its `:`, `=` or `,`). */
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The expression that starts at `at`: up to the end of the statement or its closing bracket. */
 function expressionAt(text, at) {
   let depth = 0;
   let quote = null;
@@ -174,70 +538,39 @@ function expressionAt(text, at) {
   return text.slice(at);
 }
 
-// A conditional picks one offset of several: summed, `1 day or 90` read as 91. So an expression with
-// one is not a horizon this reads.
-const CONDITIONAL = /\bif\b|\belse\b|\bor\b|\|\||\?\?|\?(?!\.)[^?;]*:/;
+// A line that begins a function or method: the start of a variable's scope.
+const FUNCTION_START = /^\s*(?:async\s+)?def\s|^\s*(?:export\s+|default\s+|async\s+)*function\b|^\s*func\s|^\s*(?:public|private|protected|internal|static|async|override|virtual|final|suspend|fun)\b[^;=]*\(|^\s*[\w<>\[\],.? ]+\([^;=]*\)\s*(?:throws[^{]*)?\{?\s*$|=>\s*\{\s*$|=\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{?\s*$/;
 
-/** The offset added to the current time in `expr`, in seconds, or null. */
-export function offsetSeconds(expr, consts = new Map()) {
-  const e = expr.replace(/\s+/g, " ");
-  if (CONDITIONAL.test(e)) return null;
-  const n = (s) => {
-    const v = arithmeticPrefix(s.trim(), consts);
-    return v && v.length === s.trim().length ? v.value : null;
-  };
-  let total = 0;
-  let found = false;
-  const add = (seconds) => {
-    if (seconds === null) return false;
-    total += seconds;
-    found = true;
-    return true;
-  };
+/** The assignments of `name` in `region`: [{ op, at }], op "=" for a plain assignment. */
+function assignmentsIn(text, name) {
+  const re = new RegExp(`(?<![\\w.])${escape(name)}\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?([-+*/%&|^]?=(?!=)|:=|\\+\\+|--)`, "g");
+  return [...text.matchAll(re)].map((m) => ({ op: m[1], at: m.index + m[0].length }));
+}
 
-  // Python timedelta(days=…, hours=…), or timedelta(N) for days.
-  for (const m of e.matchAll(/\btimedelta\(([^()]*)\)/g)) {
-    for (const part of m[1].split(",").map((p) => p.trim()).filter(Boolean)) {
-      const kw = /^(\w+)\s*=\s*(.+)$/.exec(part);
-      const unit = kw ? UNIT_SECONDS[kw[1]] : UNIT_SECONDS.days;
-      if (!unit || !add(n(kw ? kw[2] : part) === null ? null : n(kw ? kw[2] : part) * unit)) return null;
+/**
+ * The expression a bare variable holds at `at`: its one plain assignment in the enclosing function, or,
+ * where the function has none, its one assignment in the file. Null when there is no such one.
+ */
+function variableExpression(text, name, at) {
+  const lines = text.slice(0, at).split("\n");
+  // The enclosing function starts at the last line at or above the write that begins one.
+  let start = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (FUNCTION_START.test(lines[i])) {
+      start = lines.slice(0, i).join("\n").length + (i ? 1 : 0);
+      break;
     }
   }
-  // .NET: .AddDays(N) and the like; TimeSpan.FromDays(N).
-  for (const m of e.matchAll(/\.Add(Seconds|Minutes|Hours|Days|Months|Years)\(([^()]*)\)/g)) if (!add(n(m[2]) === null ? null : n(m[2]) * UNIT_SECONDS[m[1].toLowerCase()])) return null;
-  for (const m of e.matchAll(/\bTimeSpan\.From(Seconds|Minutes|Hours|Days)\(([^()]*)\)/g)) if (!add(n(m[2]) === null ? null : n(m[2]) * UNIT_SECONDS[m[1].toLowerCase()])) return null;
-  // Java: .plus(N, ChronoUnit.DAYS), Duration.ofDays(N), .plusSeconds(N), .plusDays(N).
-  for (const m of e.matchAll(/\.plus\(([^,()]+),\s*ChronoUnit\.(SECONDS|MINUTES|HOURS|DAYS|WEEKS|MONTHS|YEARS)\s*\)/g)) if (!add(n(m[1]) === null ? null : n(m[1]) * UNIT_SECONDS[m[2].toLowerCase()])) return null;
-  for (const m of e.matchAll(/\bDuration\.of(Seconds|Minutes|Hours|Days)\(([^()]*)\)/g)) if (!add(n(m[2]) === null ? null : n(m[2]) * UNIT_SECONDS[m[1].toLowerCase()])) return null;
-  for (const m of e.matchAll(/\.plus(Seconds|Minutes|Hours|Days|Weeks|Months|Years)\(([^()]*)\)/g)) if (!add(n(m[2]) === null ? null : n(m[2]) * UNIT_SECONDS[m[1].toLowerCase()])) return null;
-  // Go: .AddDate(years, months, days); .Add(N * time.Hour).
-  for (const m of e.matchAll(/\.AddDate\(([^,()]+),([^,()]+),([^,()]+)\)/g)) {
-    const [y, mo, d] = [n(m[1]), n(m[2]), n(m[3])];
-    if (y === null || mo === null || d === null) return null;
-    add(y * UNIT_SECONDS.years + mo * UNIT_SECONDS.months + d * UNIT_SECONDS.days);
+  const region = text.slice(start, at);
+  const inScope = assignmentsIn(region, name);
+  // A compound or repeated assignment in the function (`exp -= …`, two branches) is not one value.
+  if (inScope.length) {
+    if (inScope.length !== 1 || !/^(?:=|:=)$/.test(inScope[0].op)) return null;
+    return expressionAt(region, inScope[0].at);
   }
-  for (const m of e.matchAll(/\.Add\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g)) {
-    if (!/time\.(?:Hour|Minute|Second|Millisecond)\b/.test(m[1])) continue;
-    if (!add(n(m[1]))) return null;
-  }
-  if (found) return total;
-
-  // An offset added to the epoch seconds now: time.time() + N, Date.now() / 1000 + N, Date.now() + N
-  // (milliseconds), time.Now().Unix() + N, Instant.now().getEpochSecond() + N,
-  // DateTimeOffset.UtcNow.ToUnixTimeSeconds() + N.
-  const now = /(?:\btime\.time\(\)\)?|Date\.now\(\)\s*\/\s*1000\)?|\bDate\.now\(\)|time\.Now\(\)\.Unix\(\)|Instant\.now\(\)\.getEpochSecond\(\)|DateTimeOffset\.UtcNow\.ToUnixTimeSeconds\(\)|\bnow\(\))\s*\)?\s*\+\s*/.exec(e);
-  if (now) {
-    const after = e.slice(now.index + now[0].length);
-    const v = arithmeticPrefix(after, consts);
-    if (!v) return null;
-    // The offset runs to the end of the expression, or to the brackets that close its wrapper
-    // (`int(…)`, `str(…)`, `Math.floor(…)`) and calls on the result (`.ToString()`). Anything else
-    // left over is part of the expiry this did not read.
-    if (!/^\s*(?:\)\s*|\.[A-Za-z_]\w*\([^()]*\)\s*)*$/.test(after.slice(v.length))) return null;
-    const ms = /\bDate\.now\(\)\s*\)?\s*\+/.test(now[0]) && !/\/\s*1000/.test(now[0]);
-    return ms ? v.value / 1000 : v.value;
-  }
-  return null;
+  const all = assignmentsIn(text, name);
+  if (all.length !== 1 || !/^(?:=|:=)$/.test(all[0].op)) return null;
+  return expressionAt(text, all[0].at);
 }
 
 // A type where a value would be: the attribute declared, not written.
@@ -245,8 +578,8 @@ const DECLARATION = /^(?:int|float|str|bytes|bool|number|Number|string|bigint|De
 
 /**
  * Identifiers the application source assigns the attribute's name as a string literal
- * (`TTL_ATTR = "expires_at"`, `const TTL_ATTR = 'expires_at'`): a write keyed by one is a write of
- * the attribute.
+ * (`TTL_ATTR = "expires_at"`, `const Keys = { … }` is not one): a write keyed by one, or by a
+ * qualified name ending in one (`keys.TTL_ATTR`), is a write of the attribute.
  */
 function keyConstants(files, attr) {
   const names = new Set();
@@ -256,14 +589,13 @@ function keyConstants(files, attr) {
 }
 
 // Where the attribute's name is written as a key: `"expires_at": `, `['expires_at'] = `,
-// `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment).
+// `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment); and
+// a constant holding the name in each place a key can be, qualified or not.
 function writesIn(text, attr, keys = new Set()) {
   const a = escape(attr);
   const out = [];
-  // A constant holding the name, as a key: `TTL_ATTR: …`, `[TTL_ATTR] = …`, `[TTL_ATTR]: …`,
-  // `.put(TTL_ATTR, …)`.
   const keyForms = [...keys].flatMap((k) => {
-    const n = escape(k);
+    const n = `(?:[A-Za-z_]\\w*\\.)*${escape(k)}`;
     return [
       new RegExp(`(?<![\\w."'])${n}\\s*:(?!:)\\s*`, "g"),
       new RegExp(`\\[\\s*${n}\\s*\\]\\s*(?::|=(?!=))\\s*`, "g"),
@@ -280,10 +612,55 @@ function writesIn(text, attr, keys = new Set()) {
     for (const m of text.matchAll(re)) {
       const at = m.index + m[0].length;
       if (out.some((o) => o.at === at)) continue;
-      out.push({ at, line: text.slice(0, m.index).split("\n").length, expr: expressionAt(text, at).trim() });
+      out.push({ at, start: m.index, line: text.slice(0, m.index).split("\n").length, expr: expressionAt(text, at).trim() });
     }
   }
   return out;
+}
+
+// Uses of a key constant that do not write the attribute: its own assignment, an import, a read.
+const NOT_A_WRITE = /^\s*(?:import|from|using|require|export\s+\{)|\b(?:import|from)\b|["'`]\s*$/;
+
+/**
+ * Uses of the key constants in `text` that are neither a write this reads nor a known read: passing
+ * one to a function (`update(item, TTL_ATTR, v)`), say. The write they may make is not read.
+ */
+function unreadKeyUses(text, keys, writes) {
+  const out = [];
+  for (const k of keys) {
+    const re = new RegExp(`(?<![\\w."'])(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\b`, "g");
+    for (const m of text.matchAll(re)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const before = text.slice(0, start);
+      const after = text.slice(end);
+      const line = text.slice(text.lastIndexOf("\n", start) + 1, text.indexOf("\n", end) === -1 ? text.length : text.indexOf("\n", end));
+      // The assignment that names it: `TTL_ATTR = "expires_at"`, `const TTL_ATTR = …`.
+      if (/^\s*(?::\s*[\w.<>?\[\]]+\s*)?=(?!=)/.test(after)) continue;
+      if (NOT_A_WRITE.test(line.slice(0, start - (text.lastIndexOf("\n", start) + 1))) || /^\s*import\b|^\s*from\b.*\bimport\b/.test(line)) continue;
+      // A write this reads.
+      if (writes.some((w) => start >= w.start && start < w.at)) continue;
+      // Reads: `.get(KEY`, `item[KEY]` with no assignment after, a comparison, `KEY in item`.
+      if (/(?:\.get|\.pop|\.has|getItem|has|delete|del)\(\s*$/.test(before)) continue;
+      if (/\[\s*$/.test(before) && /^\s*\]\s*(?!\s*(?::|=(?!=)))/.test(after) && !/^\s*\]\s*(?::|=(?!=))/.test(after)) continue;
+      if (/^\s*(?:==|!=|===|!==|in\b|not\b|is\b)/.test(after) || /(?:==|!=|===|!==)\s*$/.test(before) || /\bin\s*$/.test(before)) continue;
+      if (/^\s*[),\]}]?\s*(?:$|\n)/.test(after) && /\b(?:return|yield)\s*$/.test(before)) continue;
+      out.push({ k, line: text.slice(0, start).split("\n").length });
+    }
+  }
+  return out;
+}
+
+/** A field's default expression written as `type = default`, with `Field(default=…)` unwrapped. */
+function declaredDefault(expr) {
+  const annotated = /^[A-Za-z_][\w.\[\]|, ]*?\s*=(?!=)\s*([\s\S]+)$/.exec(expr);
+  let e = annotated ? annotated[1].trim() : expr;
+  if (/^Field\(/.test(e)) {
+    const d = /\bdefault_factory\s*=\s*(?:lambda\s*:\s*)?|\bdefault\s*=\s*/.exec(e);
+    if (!d) return null;
+    e = expressionAt(e, d.index + d[0].length).trim();
+  }
+  return e;
 }
 
 /**
@@ -294,6 +671,7 @@ function writesIn(text, attr, keys = new Set()) {
 export function ttlHorizon(projectDir, attr) {
   const files = walk(projectDir, [], projectDir, TEST_EXT).filter((f) => !isTestFile(f.rel, f.text) && ![".tf", ".tfvars", ".yaml", ".yml", ".sql"].includes(path.extname(f.rel)));
   const writes = [];
+  const unreadUses = [];
   const keys = keyConstants(files, attr);
   for (const f of files) {
     if (!f.text.includes(attr) && ![...keys].some((k) => f.text.includes(k))) continue;
@@ -301,39 +679,31 @@ export function ttlHorizon(projectDir, attr) {
     // code is cut off, so its `.AddDays(90)` is not read as part of the expiry.
     const text = f.text.split("\n").map((l) => (/^\s*(?:#|\/\/|\*|\/\*)/.test(l) ? "" : trailingCommentCut(l))).join("\n");
     const consts = fileConstants(text);
-    for (const w of writesIn(text, attr, keys)) {
+    const found = writesIn(text, attr, keys);
+    for (const use of unreadKeyUses(text, keys, found)) unreadUses.push({ file: f.rel, ...use });
+    for (const w of found) {
       // A declaration, not a write: `expires_at: int` in a dataclass or a model, `expires_at: number;`.
       if (DECLARATION.test(w.expr)) continue;
       // The constant's own assignment (`TTL_ATTR: Final = "expires_at"`) names the key, and writes nothing.
       if (/^(?:[\w.\[\]]+\s*=\s*)?["'`][^"'`]*["'`]$/.test(w.expr.trim())) continue;
-      // An annotation with a default (`expires_at: int = …`) writes the default; a pydantic or
-      // SQLModel `Field(...)` writes its `default=` or `default_factory=`, and with neither is a
-      // declaration.
-      const annotated = /^[A-Za-z_][\w.\[\]|, ]*?\s*=(?!=)\s*([\s\S]+)$/.exec(w.expr);
-      if (annotated) w.expr = annotated[1].trim();
-      if (/^Field\(/.test(w.expr)) {
-        const d = /\bdefault_factory\s*=\s*(?:lambda\s*:\s*)?|\bdefault\s*=\s*/.exec(w.expr);
-        if (!d) continue;
-        w.expr = expressionAt(w.expr, d.index + d[0].length).trim();
-      }
-      let expr = w.expr;
-      // A variable named after the key, or any other bare identifier: the expression assigned to it.
-      const bare = /^[A-Za-z_]\w*$/.exec(expr);
-      if (bare && !consts.has(expr)) {
-        const before = text.slice(0, w.at);
-        const assigned = [...before.matchAll(new RegExp(`\\b${escape(expr)}\\s*(?::\\s*[\\w.<>?]+\\s*)?:?=(?!=)\\s*([^;\\n]+)`, "g"))].pop();
-        if (assigned) expr = assigned[1].trim();
-      }
-      // A string-typed number (DynamoDB's N) is the same expression inside .ToString(), str(), String(…).
+      let expr = declaredDefault(w.expr);
+      if (expr === null) continue;
+      // A variable named after the key, or any other bare identifier: the one expression it holds.
+      if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = variableExpression(text, expr, w.at) ?? expr;
       const seconds = offsetSeconds(expr, consts);
-      writes.push({ file: f.rel, line: w.line, expr: expr.slice(0, 160), days: seconds === null ? null : seconds / 86400 });
+      writes.push({ file: f.rel, line: w.line, expr: expr.trim().slice(0, 160), days: seconds === null ? null : seconds / 86400 });
     }
   }
-  if (!writes.length) return { days: null, writes, why: `nothing in the application source writes \`${attr}\`` };
+  if (!writes.length && !unreadUses.length) return { days: null, writes, why: `nothing in the application source writes \`${attr}\`` };
   const unread = writes.filter((w) => w.days === null);
   if (unread.length) {
     const w = unread[0];
     return { days: null, writes, why: `${w.file}:${w.line} writes \`${attr}\` as \`${w.expr}\`, and no offset from the current time could be read from it` };
   }
+  if (unreadUses.length) {
+    const u = unreadUses[0];
+    return { days: null, writes, why: `${u.file}:${u.line} uses \`${u.k}\`, which holds \`${attr}\`, in a way this check does not read, so a write through it may not be among those it read` };
+  }
+  if (!writes.length) return { days: null, writes, why: `nothing in the application source writes \`${attr}\`` };
   return { days: Math.min(...writes.map((w) => w.days)), writes, why: null };
 }

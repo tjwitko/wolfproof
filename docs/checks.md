@@ -337,20 +337,36 @@ an immutability answer that cannot be determined when the task does not demand i
 
 A DynamoDB TTL is judged as an S3 lifecycle rule is, on the horizon the application writes. The
 `ttl` block names the attribute; the check reads every place the application's source (not its
-tests) writes that attribute as a key, and the offset added to the current time there:
-`time.time() + N` or `timedelta(days=N)` in Python, `Date.now() / 1000 + N` in JavaScript,
-`.AddDays(N)` in C#, `.Add(N * time.Hour)` or `.AddDate(y, m, d)` in Go, `.plus(N, ChronoUnit.DAYS)` or
-`Duration.ofDays(N)` in Java, N a number or a constant in the same file. The shortest write counts.
-At or beyond the period, records are kept for it and then deleted; shorter blocks. A TTL whose
-horizon none of that gives — no write found, or one whose offset is not a number here — blocks,
-saying the horizon could not be established and in which form to write it. So does an expiry with a
-conditional in it (`1 if trial else 90`), or with a term after the offset that is not a number here
-(`+ 90 * 86400 - SKEW`). A write is read where its key is the attribute's name written out, or a
-constant the application source assigns that name (`TTL_ATTR = "expires_at"`, then `TTL_ATTR: …`,
+tests) writes that attribute as a key, and parses the whole expression after it. It gives a horizon
+only when all of it is a form this reads:
+
+- the current time: `time.time()` or `datetime.now(...)` in Python, `Date.now()` or `new Date()` in
+  JavaScript, `DateTimeOffset.UtcNow` or `DateTime.UtcNow` in C#, `time.Now()` in Go, `Instant.now()`
+  and the like in Java;
+- offsets added or subtracted: a number of seconds (milliseconds beside `Date.now()`),
+  `timedelta(days=N)`, `TimeSpan.FromDays(N)`, `Duration.ofDays(N)`, `N * time.Hour`, `.AddDays(N)`,
+  `.Add(d)`, `.AddDate(y, m, d)`, `.plus(N, ChronoUnit.DAYS)`, `.plusDays(N)` and the same subtracted;
+- arithmetic on numbers and on constants every statement-level assignment of which, in the same
+  file, gives the same number;
+- wrappers that keep the value: `int(…)`, `str(…)`, `Math.floor(…)`, `.ToString()`, `.timestamp()`,
+  `.ToUnixTimeSeconds()`, `.Unix()`, `.getEpochSecond()`, `new AttributeValue { N = … }`,
+  `AttributeValue.fromN(…)` and the like.
+
+Anything else in it (a conditional, a call this does not know, `min(…)`, a name that does not
+resolve, `- grace`) leaves it not established. A variable is read as the one plain assignment it has
+in the enclosing function, or the one it has in the file where the function has none; a second
+assignment, or one like `exp -= …`, leaves it not established too.
+
+A write is read where its key is the attribute's name written out, or a constant the application
+source assigns that name (`TTL_ATTR = "expires_at"`, then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
 `[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`), and a field's default (`expires_at: int = Field(
-default_factory=…)`) is a write. A key built any other way, or a field an ORM or serializer maps to
-the attribute under another name (`expiresAt`), is not read: a pass means every write of those kinds
-was read, not every writer there is.
+default_factory=…)`) is a write. A constant holding the name that is used in any other way, such as
+passed to a function, leaves the horizon not established, since a write through it may not be among
+those read. A key built any other way, or a field an ORM or serializer maps to the attribute under
+another name (`expiresAt`), is not read: a pass means every write of those kinds was read, not every
+writer there is. The shortest write counts, and at or beyond the period records are kept for it and
+then deleted; a shorter one blocks, and so does a TTL with no horizon to read, saying what would
+make it readable.
 
 A test suite that cannot be started on this machine — no toolchain, dependencies not installed,
 killed at the time limit — is neither: the run exits 3. So is a run that exits 0 and names no test:

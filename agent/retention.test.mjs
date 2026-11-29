@@ -846,3 +846,37 @@ test("an offset with an unreadable term after it is not established, and a const
     );
   }
 });
+
+// From the review round 2. The reader looked for offsets it knows inside an expression and ignored
+// the rest, so each form it had not been told about was read as whatever it recognised in it. The
+// whole expression is parsed now, and anything left over is not established.
+test("every expiry is read whole: an offset subtracted, bounded, assigned twice or held under a qualified key", () => {
+  // [writes, "1" for one day, or null for not established]
+  const py = (expr) => ({ "app/orders.py": `import time\nfrom datetime import datetime, timedelta\nITEM = {"expires_at": ${expr}}\n` });
+  const cases = [
+    [py("int((datetime.now() + timedelta(days=90) - timedelta(days=89)).timestamp())"), 1],
+    [py("int((datetime.now() + timedelta(days=90) - grace).timestamp())"), null],
+    [py("int(min(datetime.now() + timedelta(days=90), cap).timestamp())"), null],
+    [{ "svc/Orders.cs": 'item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(90).Subtract(TimeSpan.FromDays(89)).ToUnixTimeSeconds().ToString() };\n' }, 1],
+    [{ "src/main/java/Orders.java": 'item.put("expires_at", AttributeValue.fromN(String.valueOf(Instant.now().plus(90, ChronoUnit.DAYS).minus(89, ChronoUnit.DAYS).getEpochSecond())));\n' }, 1],
+    [py("int(-grace + time.time() + 90 * 86400)"), null],
+    [{ "app/orders.py": 'from datetime import datetime, timedelta\n\n\ndef item(trial):\n    if trial:\n        exp = datetime.now() + timedelta(days=1)\n    else:\n        exp = datetime.now() + timedelta(days=90)\n    return {"expires_at": int(exp.timestamp())}\n' }, null],
+    [{ "app/orders.py": 'import time\n\n\ndef item(trial):\n    if trial:\n        exp = int(time.time()) + 86400\n    else:\n        exp = int(time.time()) + 90 * 86400\n    return {"expires_at": exp}\n' }, null],
+    [{ "app/orders.py": 'import time\n\n\ndef item():\n    exp = int(time.time()) + 90 * 86400\n    exp -= 89 * 86400\n    return {"expires_at": exp}\n' }, null],
+    [{ "app/keys.py": 'TTL_ATTR = "expires_at"\n', "app/orders.py": 'import time\nfrom app import keys\nA = {"expires_at": int(time.time()) + 90 * 86400}\nB = {"order_id": "t", keys.TTL_ATTR: int(time.time()) + 86400}\n' }, 1],
+    [{ "app/Keys.cs": 'public static class Keys { public const string Ttl = "expires_at"; }\n', "svc/Orders.cs": 'item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds().ToString() };\nitem[Keys.Ttl] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds().ToString() };\n' }, 1],
+    // Read right already.
+    [{ "svc/Orders.cs": 'item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(90).AddDays(-89).ToUnixTimeSeconds().ToString() };\n' }, 1],
+    [{ "app/keys.py": 'TTL_ATTR = "expires_at"\n', "app/orders.py": 'import time\nfrom app.keys import TTL_ATTR\nITEM = {TTL_ATTR: int(time.time()) + 90 * 86400}\n' }, 90],
+  ];
+  for (const [files, days] of cases) {
+    run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      const shown = JSON.stringify(files).slice(0, 160);
+      if (days === 90) assert.deepEqual(f, [], shown);
+      else if (days === null) assert.match(f[0] ?? "", /deletes items on a horizon this check could not establish/, shown);
+      else assert.match(f[0] ?? "", new RegExp(`items expire ${days} day\\(s\\) after they are written`), shown);
+      assert.equal(f.length, days === 90 ? 0 : 1, shown);
+    });
+  }
+});
