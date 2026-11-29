@@ -979,6 +979,10 @@ async function main() {
   const codeqlArg = args.find((a) => a === "--codeql" || a.startsWith("--codeql="));
   if (codeqlArg !== undefined && codeqlArg !== "--codeql") usageExit("--codeql takes no value: --codeql");
   const codeql = codeqlArg !== undefined;
+  // A project and a task file, and nothing more, counted after the options that take a value, so
+  // `--base HEAD` is told it needs `--base=HEAD`: a third word was dropped without a word, so a
+  // mistyped option or a second project went unchecked while the run looked like what was asked.
+  if (positional.length > 2) usageExit(`one project and at most one task file, not ${positional.length} arguments: ${positional.slice(2).map((a) => JSON.stringify(a)).join(", ")} ${positional.length === 3 ? "is" : "are"} extra. ${USAGE.split("\n")[0]}`);
   // In --json mode stdout carries exactly one thing: the result document. The validators share
   // their code with the agent loop, which narrates progress to console.log, so a single narration
   // line lands in front of the JSON and makes it unparseable. That is how the corpus first failed
