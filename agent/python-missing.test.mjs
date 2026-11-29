@@ -192,3 +192,18 @@ test("a test id with a space is read whole, and an error on it keeps the run blo
     assert.equal(verdictFor(ran(dir, unprinted, { failed: 2, passed: 1, total: 3 })).couldNotRun, undefined);
   });
 });
+
+// From the review of the second commit: the failing names came from a pattern that stops at a space,
+// so a spaced id that could not run was still listed among the tests that failed.
+test("the tests listed as failed are the ones that failed, with spaced ids", () => {
+  inDir(STORE, (dir) => {
+    const mixed = FAILED_RUN
+      .replace("FAILED tests/test_store.py::test_store_bucket - ", "FAILED tests/test_store.py::test_store_bucket[a b] - ")
+      .replace("FAILED tests/test_store.py::test_store_client - ModuleNotFoundError: No module named 'boto3'", "FAILED tests/test_store.py::test_store_client[c d] - AssertionError: assert None is not None");
+    const r = ran(dir, mixed, { failed: 2, passed: 1, total: 3 });
+    r.failing = [...mixed.matchAll(/^FAILED\s+(\S+)/gm)].map((m) => m[1]);
+    const v = verdictFor(r);
+    assert.match(v.failures[0], /^tests: 1 of 3 test\(s\) FAILED under pytest\.\n {2}tests\/test_store\.py::test_store_client\[c d\]\n/);
+    assert.doesNotMatch(v.failures[0], /test_store_bucket/);
+  });
+});

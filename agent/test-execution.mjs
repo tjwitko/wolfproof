@@ -28,7 +28,7 @@ import { isTestFile, TEST_EXT, walk } from "./source-files.mjs";
 import { jvmSuites, dotnetSuites, cargoSuites, phpSuites, rubySuites, COUNTS, FAILING } from "./test-runners.mjs";
 import { setting } from "../lib/settings.mjs";
 import { NO_BYTECODE } from "./python-bytecode.mjs";
-import { pytestMissingPackages, installStep } from "./python-missing.mjs";
+import { pytestMissingPackages, pytestSummary, installStep } from "./python-missing.mjs";
 
 const DEFAULT_TIMEOUT_S = 120;
 
@@ -339,7 +339,10 @@ function runSuite(suite, timeoutMs, limitNote) {
 
   const reports = suite.countsFrom ? suite.countsFrom(suite.cwd) : null;
   const counts = reports ? { passed: reports.passed, failed: reports.failed, total: reports.total } : parseCounts(output, suite.parser);
-  const failing = [...new Set([...(reports?.names || []), ...failingNames(output, suite.parser)])].slice(0, 12);
+  // pytest's names are its own FAILED lines, read whole: the general patterns take the `x = 'a b'`
+  // that heads a parametrized test's traceback for a failure mark, and cut a spaced id at its space.
+  const pytestFailed = suite.python ? pytestSummary(output).lines.filter((l) => l.kind === "FAILED").map((l) => l.id) : [];
+  const failing = pytestFailed.length ? pytestFailed.slice(0, 12) : [...new Set([...(reports?.names || []), ...failingNames(output, suite.parser)])].slice(0, 12);
 
   // A run that exits 0 and names no test ran no test, under every runner. It used to pass, with an
   // advisory saying the summary could not be parsed: dotnet test on an unrestored solution builds
@@ -502,7 +505,9 @@ export function verdictFor(r) {
     };
   }
   if (missing && c && c.failed > missing.missingFailed) {
-    const failing = r.failing.filter((n) => !missing.ids.has(n));
+    // From pytest's own lines, read whole: the general names pattern stops at a space, and a
+    // parametrized id holds one.
+    const failing = r.python.lines.filter((l) => l.kind === "FAILED" && !l.missing).map((l) => l.id).slice(0, 12);
     const named = failing.length ? `\n  ${failing.join("\n  ")}` : "";
     return {
       failures: [

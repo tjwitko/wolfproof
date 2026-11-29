@@ -96,3 +96,43 @@ test("a module the project provides, or one it does not declare, still blocks, t
   assert.match(undeclared.findings.join("\n"), /^tests: 2 of 3 test\(s\) FAILED under pytest\.[\s\S]*No module named 'boto3': not counted as a package this machine lacks/, undeclared.out);
   assert.deepEqual([own.couldNotRun, undeclared.couldNotRun], [[], []]);
 });
+
+// pytest prints a parametrized test's arguments at the head of its traceback (`x = 'a b'`), which
+// the general names pattern took for a failure mark, and a spaced id was cut at its space. The tests
+// named under a pytest failure are its FAILED lines, read whole, and only those that block.
+test("the tests named under a pytest failure are the ones that block, by their full ids, through the CLI", () => {
+  const out = [
+    ".FFF",
+    "=================================== FAILURES ===================================",
+    "____________________________ test_client[a b] _____________________________",
+    "",
+    "x = 'a b'",
+    "",
+    "    def test_client(x):",
+    "E   ModuleNotFoundError: No module named 'boto3'",
+    "____________________________ test_client[c d] _____________________________",
+    "",
+    "x = 'c d'",
+    "E   ModuleNotFoundError: No module named 'boto3'",
+    "____________________________ test_wrong[e f] _____________________________",
+    "",
+    "x = 'e f'",
+    "E   AssertionError: assert 1 == 2",
+    "=========================== short test summary info ============================",
+    "FAILED tests/test_store.py::test_client[a b] - ModuleNotFoundError: No module named 'boto3'",
+    "FAILED tests/test_store.py::test_client[c d] - ModuleNotFoundError: No module named 'boto3'",
+    "FAILED tests/test_store.py::test_wrong[e f] - AssertionError: assert 1 == 2",
+    "3 failed, 1 passed in 0.08s",
+    "",
+  ].join("\n");
+  const r = gate(PROJECT, out);
+  assert.equal(r.findings.length, 1, r.out);
+  assert.match(r.findings[0], /^tests: 1 of 4 test\(s\) FAILED under pytest\.\n {2}tests\/test_store\.py::test_wrong\[e f\]\nThese are/);
+  assert.match(r.advisories.join("\n"), /^tests: besides those, under pytest, 2 test\(s\) could not run here: they import boto3/m);
+  // Only boto3's failures: no name list at all, since nothing blocks.
+  const only = gate(PROJECT, out.replace("FAILED tests/test_store.py::test_wrong[e f] - AssertionError: assert 1 == 2\n", "").replace("3 failed, 1 passed", "2 failed, 2 passed"));
+  assert.deepEqual(only.findings, [], only.out);
+  // A failure that is not a missing package, with spaced ids, is named whole too.
+  const plain = gate(PROJECT, out.replaceAll("ModuleNotFoundError: No module named 'boto3'", "AssertionError: assert 0"));
+  assert.match(plain.findings[0], /^tests: 3 of 4 test\(s\) FAILED under pytest\.\n {2}tests\/test_store\.py::test_client\[a b\]\n {2}tests\/test_store\.py::test_client\[c d\]\n {2}tests\/test_store\.py::test_wrong\[e f\]\nThese are/);
+});
