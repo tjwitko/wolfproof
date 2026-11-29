@@ -472,6 +472,21 @@ dependencies only in a PDM or uv development group, and a `Gemfile` whose declar
 **Reports without blocking:** CVEs in an unlocked `requirements.txt`, `go.mod` or `pom.xml`, which
 the scanner resolves to minimum-satisfying versions no real install produces.
 
+**.NET.** A `.csproj`, `.fsproj` or `.vbproj`, a `packages.config`, a `Directory.Packages.props` and
+a `packages.lock.json` are dependency manifests. Each reference is checked at the version NuGet
+restores for it, which is the lowest its version allows (`12.0.3`, `[12.0.3, )` and `[12.0.3]` are
+12.0.3; `[1.0, 2.0)` is 1.0), so a reference written as a fixed version restores the same package
+every time, and a high or critical CVE in it blocks. Central package management is read here, since
+osv-scanner reads none of it: a reference with no version takes the one the nearest
+`Directory.Packages.props` names (a `VersionOverride` wins), and `$(Property)` the value its
+`PropertyGroup` or a `Directory.Build.props` above it sets. A floating version (`*`, `13.*`) or a
+range with no lower bound (`[,3.8)`) restores the newest version on the day, so with no lockfile it
+was not what was checked, and blocks, named. A reference whose version this cannot read blocks,
+named, rather than passing unchecked. A `packages.lock.json` is scanned as it is, transitive packages
+included, and covers the project file beside it. Without one a project file's transitive packages
+are not checked, and an advisory names it (not-checked, so it blocks in factory mode). Commit one with
+`RestorePackagesWithLockFile`. A [snapshot](configuration.md#known-findings) can hold each finding.
+
 **In factory mode, also blocks on** a dependency the change adds that the pipeline did not approve,
 for npm, Python and Go: a name the base did not declare, a source other than the registry, a package
 new to the lockfile that runs code when installed, and a range that takes any version with no
@@ -493,8 +508,10 @@ registry the project's files name. Each is approved by name and ecosystem in the
 pipeline's allowlist, and a manifest or lockfile the rule cannot read is exit 3
 ([factory mode](factory-mode.md#dependencies)).
 
-**Covers:** npm, PyPI, Go, Maven, Cargo, RubyGems, Packagist and the rest of
-[OSV](https://osv.dev).
+**Covers:** npm, PyPI, Go, Maven, Gradle, Cargo, RubyGems, Packagist and NuGet. The scan runs when
+the project has a manifest of one of them, and osv-scanner then reads every format it knows in the
+tree; a project with only another ecosystem's manifests (a Swift package, an sbt build) is "not
+applicable" for dependencies.
 
 ### Secrets
 

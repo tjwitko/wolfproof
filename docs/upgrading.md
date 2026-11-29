@@ -1254,6 +1254,29 @@ An option that takes a value given it as the next word (`--factory --base HEAD`)
 it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof init`, `known` and
 `review` refused one too many already.
 
+### After v1.19.2
+
+**After v1.19.2: .NET's NuGet references are checked.** The dependency check's manifest list had
+no .NET entry, so a project whose only manifests were `.csproj` files was "not applicable:
+check_dependencies — no dependency manifest was found", and exit 0, with every NuGet reference
+unchecked. A `.csproj`, `.fsproj`, `.vbproj`, `packages.config`, `Directory.Packages.props` and
+`packages.lock.json` are manifests now. Each reference is checked at the version NuGet restores for
+it, central package management included, which osv-scanner does not read; a lockfile is scanned
+with its transitive packages. Can turn a passing run red, **exit 1**. Measured through the CLI:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `Api/Api.csproj` referencing Newtonsoft.Json 12.0.3 and AWSSDK.S3 3.7.400 | **0**, not applicable | **1**: GHSA-5crp-9r3c-p9vr in Newtonsoft.Json 12.0.3 (fixed in 13.0.1); an advisory that the transitive packages were not checked |
+| the same in a `.fsproj`, a `.vbproj` or a `packages.config` | **0** | **1** |
+| central package management: the version in `Directory.Packages.props`, none in the `.csproj` | **0** | **1** |
+| `Version="13.*"` and `[,3.8)`, with no `packages.lock.json` | **0** | **1**: floating, not checked |
+| the same with a `packages.lock.json` | **0** | **1** on the lockfile's transitive System.Text.RegularExpressions 4.3.0, and nothing about floating |
+| `Version="$(JsonVersion)"` with the property set nowhere | **0** | **1**: a version this check could not read |
+
+A project that already had another manifest was scanned by osv-scanner, which reads project files
+and lockfiles but not central package management, and its NuGet findings blocked only where the
+project had some lockfile. Now they are judged by this scan alone.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

@@ -326,7 +326,7 @@ The checks you would expect, still necessary:
 | concern | blocks on |
 |---|---|
 | injection | request data reaching a shell, SQL, an evaluator, an outbound request's host (SSRF) or a file path, directly or through the project's own helpers — in Python, JavaScript/TypeScript, Go, Java, Ruby, C#, Rust, C, C++, PHP and Kotlin |
-| dependencies | high or critical CVEs; dependencies declared with no lockfile the scanner can read; in [factory mode](docs/factory-mode.md#dependencies), a dependency the change adds that nobody approved: a new name, a new source, a new install script, a range that takes any version |
+| dependencies | high or critical CVEs, in npm, PyPI, Go, Maven, Gradle, Cargo, RubyGems, Packagist and NuGet (.NET) packages; dependencies declared with no lockfile the scanner can read; in [factory mode](docs/factory-mode.md#dependencies), a dependency the change adds that nobody approved: a new name, a new source, a new install script, a range that takes any version |
 | secrets | credentials hardcoded in any file, including ones split, joined or encoded |
 | infrastructure | Terraform plan and policy violations on AWS, such as a security group or EKS API open to `0.0.0.0/0` |
 | containers | a base image past end of life, in any build stage; with an image named, its packages' fixable high or critical vulnerabilities (Trivy) |
@@ -337,8 +337,11 @@ The checks you would expect, still necessary:
 
 So that a clean verdict is read for what it is:
 
-- **Code in other languages.** Swift, Scala and the rest get only the project-wide scans —
-  secrets, dependencies, infrastructure. The run says so above the verdict. Rust and C/C++ get the
+- **Code in other languages.** Swift, Scala and the rest get only the project-wide secret and
+  infrastructure scans. Their dependencies are checked only when the project also has a manifest of
+  an ecosystem the dependency check reads (npm, PyPI, Go, Maven, Gradle, Cargo, RubyGems, Packagist,
+  NuGet): a Swift package or an sbt build on its own is "not applicable". The run says so above the
+  verdict. Rust and C/C++ get the
   injection check, but there is no authentication check for them, and C and C++ test files are not
   recognised. Plain PHP pages served without a router (no Laravel or Symfony) have no routes to read.
 - **Rails routing.** Routes in `config/routes.rb` are reported as not checked, because whether one

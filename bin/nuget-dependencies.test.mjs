@@ -1,0 +1,69 @@
+// Through the CLI: a project whose only manifests are .NET's. It was "not applicable:
+// check_dependencies — no dependency manifest was found", exit 0, and its NuGet references were never
+// checked: Newtonsoft.Json 12.0.3, with a high CVE fixed in 13.0.1, passed.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+import { spawnSync } from "child_process";
+import { fileURLToPath } from "url";
+
+const CLI = fileURLToPath(new URL("./validate.mjs", import.meta.url));
+
+function gate(files) {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "nuget-cli-")));
+  const git = (...a) => spawnSync("git", ["-C", dir, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+  try {
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), text);
+    }
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-qm", "x");
+    const r = spawnSync(process.execPath, [CLI, dir, "--json"], { encoding: "utf8", timeout: 300_000, maxBuffer: 1 << 26 });
+    let doc = null;
+    try {
+      doc = JSON.parse(r.stdout);
+    } catch {
+      /* the assertions say what came instead */
+    }
+    const deps = (xs) => (xs || []).map((x) => (typeof x === "string" ? x : x.message)).filter((m) => m.startsWith("check_dependencies"));
+    return { code: r.status, out: `${r.stdout}${r.stderr}`.slice(0, 800), findings: deps(doc?.findings), advisories: deps(doc?.advisories), notApplicable: (doc?.notApplicable || []).map((n) => n.tool) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const proj = (refs, sdk = "Microsoft.NET.Sdk.Web") => `<Project Sdk="${sdk}">\n  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n  <ItemGroup>\n${refs}\n  </ItemGroup>\n</Project>\n`;
+const API = proj('    <PackageReference Include="Newtonsoft.Json" Version="12.0.3" />\n    <PackageReference Include="AWSSDK.S3" Version="3.7.400" />');
+const CVE = /^check_dependencies: 1 finding\(s\) at or above high severity in NuGet packages — Newtonsoft\.Json@12\.0\.3 in Api\/Api\.csproj: GHSA-5crp-9r3c-p9vr \(fixed in 13\.0\.1\)/m;
+
+test("a .csproj's NuGet references are checked, and a high CVE at the version written blocks, through the CLI", () => {
+  const r = gate({ "Api/Api.csproj": API });
+  assert.equal(r.code, 1, r.out);
+  assert.ok(!r.notApplicable.includes("check_dependencies"), r.out);
+  assert.match(r.findings.join("\n"), CVE);
+  assert.match(r.advisories.join("\n"), /^check_dependencies: 1 \.NET project file\(s\) have no packages\.lock\.json, so their NuGet references were checked at the versions NuGet restores and their transitive packages not at all — Api\/Api\.csproj\./m);
+  // An .fsproj, a .vbproj and a packages.config are read the same way.
+  for (const [file, text] of [["Api/Api.fsproj", API], ["Api/Api.vbproj", API], ["Api/packages.config", '<?xml version="1.0"?>\n<packages>\n  <package id="Newtonsoft.Json" version="12.0.3" targetFramework="net48" />\n</packages>\n']]) {
+    const x = gate({ [file]: text });
+    assert.match(x.findings.join("\n"), new RegExp(`Newtonsoft\\.Json@12\\.0\\.3 in ${file.replace(/[./]/g, "\\$&")}: GHSA-5crp-9r3c-p9vr`), file);
+  }
+});
+
+test("central package management is read, a floating version with no lockfile blocks, and a lockfile covers it, through the CLI", () => {
+  const cpm = gate({ "Directory.Packages.props": '<Project><ItemGroup><PackageVersion Include="Newtonsoft.Json" Version="12.0.3" /></ItemGroup></Project>\n', "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" />') });
+  assert.match(cpm.findings.join("\n"), /Newtonsoft\.Json@12\.0\.3 in Api\/Api\.csproj: GHSA-5crp-9r3c-p9vr/, cpm.out);
+  const floating = gate({ "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="13.*" />\n    <PackageReference Include="AWSSDK.S3" Version="[,3.8)" />') });
+  assert.equal(floating.code, 1, floating.out);
+  assert.match(floating.findings.join("\n"), /^check_dependencies: 1 \.NET manifest\(s\) reference a floating version and have no packages\.lock\.json, so what restores is the newest version on the day, and it was not checked:\n {2}- Api\/Api\.csproj: Newtonsoft\.Json 13\.\*, AWSSDK\.S3 \[,3\.8\)\n/m);
+  const lock = '{"version":1,"dependencies":{"net8.0":{"Newtonsoft.Json":{"type":"Direct","requested":"[13.*, )","resolved":"13.0.3","contentHash":"x"},"System.Text.RegularExpressions":{"type":"Transitive","resolved":"4.3.0","contentHash":"y"}}}}\n';
+  const locked = gate({ "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="13.*" />'), "Api/packages.lock.json": lock });
+  assert.ok(!locked.findings.some((f) => /floating/.test(f)), locked.findings.join("\n"));
+  // The lockfile is scanned as it is, transitive packages included.
+  assert.match(locked.findings.join("\n"), /System\.Text\.RegularExpressions@4\.3\.0 in Api\/packages\.lock\.json: GHSA-cmhx-cq75-c4mj/, locked.out);
+  const unread = gate({ "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="$(JsonVersion)" />') });
+  assert.match(unread.findings.join("\n"), /^check_dependencies: 1 \.NET manifest\(s\) reference NuGet packages at a version this check could not read, so they were not checked:\n {2}- Api\/Api\.csproj: Newtonsoft\.Json \$\(JsonVersion\): a property this does not resolve/m, unread.out);
+});
