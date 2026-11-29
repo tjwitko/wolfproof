@@ -1254,6 +1254,24 @@ An option that takes a value given it as the next word (`--factory --base HEAD`)
 it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof init`, `known` and
 `review` refused one too many already.
 
+### After v1.19.2
+
+**After v1.19.2: a Terraform rule that judged a placeholder says so.** When a required variable has
+no value, terraform-guard places one so that a scan-only plan can run, and a clean plan with it said
+nothing here. A list feeding `cidr_blocks` is given a private range, so `cidr_blocks = var.allowed_cidrs`
+was judged as closed ingress although the deployer's ranges may be `0.0.0.0/0`. From terraform-guard
+v1.1.4, which names each attribute a rule read that a placed value set, the run adds an advisory for
+each: `terraform_plan(terraform): 1 attribute(s) a rule reads were judged on a value placed for a
+variable with none, so the deployer's value is unchecked — aws_security_group.lb ingress from
+var.allowed_cidrs (aws.network.sg-open-ingress-sensitive-port)`. It is not-checked, so it blocks in
+factory mode. A plan that cannot name them is reported for every attribute set from a placeholder.
+Supply the variable its value (terraform.tfvars, `*.auto.tfvars` or TF_VAR_*) and run the gate again.
+Measured through the CLI on a security group whose `cidr_blocks` is a variable with no value:
+
+| | v1.19.2 with terraform-guard v1.1.3 | with v1.1.4 |
+|---|---|---|
+| no tfvars | exit 1: `plan-failed`, "\"tfguard-scan-a\" is not a valid CIDR block", no plan rule ran | the plan runs and no plan rule blocks; an advisory that the ingress was judged on a placeholder, which blocks in factory mode |
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
