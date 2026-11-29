@@ -111,21 +111,49 @@ export function arithmeticPrefix(text, consts = new Map()) {
   return value === null || !Number.isFinite(value) ? null : { value, length: i };
 }
 
-/** Constants assigned a number, or arithmetic on earlier ones, anywhere in `text`. */
+/**
+ * Constants of `text`: a name every statement-level assignment of which gives the same number, or
+ * arithmetic on such names. A name assigned twice with different values, or once with something that
+ * is not a number here, is not a constant: which one the expiry reads is not known. Keyword arguments
+ * (`timedelta(days=90)`) are not assignments.
+ */
 export function fileConstants(text) {
   const consts = new Map();
-  const assignments = [...text.matchAll(/\b([A-Za-z_]\w*)\s*(?::\s*[\w.<>?]+\s*)?:?=(?!=)\s*([^;\n]+)/g)];
+  const assignments = [...text.matchAll(/^[ \t]*(?:(?:export|const|let|var|final|static|private|public|protected|internal|readonly|val)\s+)*(?:[\w.<>?\[\]]+\s+)?([A-Za-z_]\w*)\s*(?::\s*[\w.<>?\[\]]+\s*)?:?=(?!=)\s*([^;\n]+)/gm)];
+  const byName = new Map();
+  for (const [, name, rhs] of assignments) {
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(rhs.trim().replace(/[,]+\s*$/, ""));
+  }
   for (let pass = 0; pass < 3; pass++) {
-    for (const [, name, rhs] of assignments) {
+    for (const [name, rhss] of byName) {
       if (consts.has(name)) continue;
-      const v = arithmeticPrefix(rhs.trim(), consts);
-      if (v && v.length === rhs.trim().replace(/[,)}\]]+\s*$/, "").length) consts.set(name, v.value);
+      const vals = rhss.map((rhs) => {
+        const v = arithmeticPrefix(rhs, consts);
+        return v && v.length === rhs.length ? v.value : null;
+      });
+      if (vals.every((v) => v !== null) && vals.every((v) => v === vals[0])) consts.set(name, vals[0]);
     }
   }
   return consts;
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A line with a `//` or `#` comment after its code cut off, outside strings. */
+function trailingCommentCut(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === quote && line[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") quote = c;
+    else if ((c === "/" && line[i + 1] === "/" && line[i - 1] !== ":") || (c === "#" && /\s/.test(line[i - 1] ?? " "))) return line.slice(0, i);
+  }
+  return line;
+}
 
 /** The expression a write of `attr` is given, from `at` (the index just after its `:`, `=` or `,`). */
 function expressionAt(text, at) {
@@ -147,9 +175,14 @@ function expressionAt(text, at) {
   return text.slice(at);
 }
 
+// A conditional picks one offset of several: summed, `1 day or 90` read as 91. So an expression with
+// one is not a horizon this reads.
+const CONDITIONAL = /\bif\b|\belse\b|\bor\b|\|\||\?\?|\?(?!\.)[^?;]*:/;
+
 /** The offset added to the current time in `expr`, in seconds, or null. */
 export function offsetSeconds(expr, consts = new Map()) {
   const e = expr.replace(/\s+/g, " ");
+  if (CONDITIONAL.test(e)) return null;
   const n = (s) => {
     const v = arithmeticPrefix(s.trim(), consts);
     return v && v.length === s.trim().length ? v.value : null;
@@ -204,7 +237,7 @@ export function offsetSeconds(expr, consts = new Map()) {
 }
 
 // A type where a value would be: the attribute declared, not written.
-const DECLARATION = /^(?:int|float|str|bytes|bool|number|Number|string|bigint|Decimal|long|Long|Integer|int64|uint64|int32|datetime|Optional\[[^\]]*\]|[\w.\[\]]+\s*\|\s*None|(?:int|float|number)\s*=\s*.*Field\(.*)$/;
+const DECLARATION = /^(?:int|float|str|bytes|bool|number|Number|string|bigint|Decimal|long|Long|Integer|int64|uint64|int32|datetime|Optional\[[^\]]*\]|[\w.\[\]]+\s*\|\s*None)$/;
 
 // Where the attribute's name is written as a key: `"expires_at": `, `['expires_at'] = `,
 // `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment).
@@ -236,12 +269,23 @@ export function ttlHorizon(projectDir, attr) {
   const writes = [];
   for (const f of files) {
     if (!f.text.includes(attr)) continue;
-    // Whole-line comments blanked, not dropped, so the line numbers stay the file's.
-    const text = f.text.split("\n").map((l) => (/^\s*(?:#|\/\/|\*|\/\*)/.test(l) ? "" : l)).join("\n");
+    // Whole-line comments blanked, not dropped, so the line numbers stay the file's; a comment after
+    // code is cut off, so its `.AddDays(90)` is not read as part of the expiry.
+    const text = f.text.split("\n").map((l) => (/^\s*(?:#|\/\/|\*|\/\*)/.test(l) ? "" : trailingCommentCut(l))).join("\n");
     const consts = fileConstants(text);
     for (const w of writesIn(text, attr)) {
       // A declaration, not a write: `expires_at: int` in a dataclass or a model, `expires_at: number;`.
       if (DECLARATION.test(w.expr)) continue;
+      // An annotation with a default (`expires_at: int = …`) writes the default; a pydantic or
+      // SQLModel `Field(...)` writes its `default=` or `default_factory=`, and with neither is a
+      // declaration.
+      const annotated = /^[A-Za-z_][\w.\[\]|, ]*?\s*=(?!=)\s*([\s\S]+)$/.exec(w.expr);
+      if (annotated) w.expr = annotated[1].trim();
+      if (/^Field\(/.test(w.expr)) {
+        const d = /\bdefault_factory\s*=\s*(?:lambda\s*:\s*)?|\bdefault\s*=\s*/.exec(w.expr);
+        if (!d) continue;
+        w.expr = expressionAt(w.expr, d.index + d[0].length).trim();
+      }
       let expr = w.expr;
       // A variable named after the key, or any other bare identifier: the expression assigned to it.
       const bare = /^[A-Za-z_]\w*$/.exec(expr);

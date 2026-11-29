@@ -791,3 +791,26 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit_archive" {
     }
   );
 });
+
+// From the review of the change: three ways a TTL read as long enough could expire records sooner.
+test("a conditional expiry, a pydantic default, or a constant assigned twice is not read as long enough", () => {
+  const blocks = (files, why) =>
+    run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      assert.equal(f.length, 1, `${why}: ${f.join("\n")}`);
+    });
+  // Each offset of a conditional was summed: one day or 90 read as 91.
+  blocks({ "app/orders.py": 'from datetime import datetime, timedelta\nITEM = {"expires_at": int((datetime.now() + (timedelta(days=1) if trial else timedelta(days=90))).timestamp())}\n' }, "python conditional");
+  blocks({ "svc/Orders.cs": 'item["expires_at"] = new AttributeValue { N = (trial ? DateTimeOffset.UtcNow.AddDays(1) : DateTimeOffset.UtcNow.AddDays(90)).ToUnixTimeSeconds().ToString() };\n' }, "C# ternary");
+  blocks({ "src/orders.js": "export const item = { expires_at: Math.floor(Date.now() / 1000) + (trial ? 86400 : 90 * 86400) };\n" }, "JS ternary");
+  // A trailing comment's offset was summed with the code's.
+  blocks({ "svc/Orders.cs": 'item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds().ToString() }; // was .AddDays(90)\n' }, "trailing comment");
+  // A pydantic field whose default is the expiry is a write, and here a 30-day one.
+  blocks({ "app/orders.py": NINETY["app/orders.py"], "app/model.py": "from pydantic import BaseModel, Field\nimport time\n\n\nclass Order(BaseModel):\n    expires_at: int = Field(default_factory=lambda: int(time.time()) + 30 * 86400)\n" }, "pydantic default_factory");
+  // A name assigned 90 in one place and 1 in another is not a constant; a keyword argument is not one either.
+  blocks({ "app/orders.py": "import time\n\n\ndef retention():\n    days = 90\n    return days\n\n\ndef item(order_id):\n    days = 1\n    expires_at = int(time.time()) + days * 86400\n    return {\"order_id\": order_id, \"expires_at\": expires_at}\n" }, "constant assigned twice");
+  // Chained offsets in one expression are still one horizon, and pass.
+  run({ "terraform/main.tf": ORDERS_TF, "svc/Orders.cs": 'item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(90).AddHours(1).ToUnixTimeSeconds().ToString() };\n' }, (dir) =>
+    assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), [])
+  );
+});
