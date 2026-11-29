@@ -198,7 +198,12 @@ function resolveInterpolation(value, defaults) {
 // names a ServiceAccount that does not exist cannot be assumed by anything -- correct shape, wrong
 // subject. Graded on a deliverable whose conditions said "webhook-receiver" while every manifest
 // and every pod used "webhook-receiver-sa".
-const SUB_CONDITION = /system:serviceaccount:([\w.-]+):([\w.-]+)(?![\w.$-])/g;
+const SUB_CONDITION = /system:serviceaccount:([\w.*?-]+):([\w.*?-]+)(?![\w.$*?-])/g;
+
+/** Whether `name` matches an IAM StringLike pattern: `*` any run of characters, `?` one. */
+function globMatch(pattern, name) {
+  return new RegExp(`^${pattern.split("").map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("")}$`).test(name);
+}
 // A subject with an interpolation left in it, which SUB_CONDITION cannot read and must not be taken
 // for no subject at all.
 const UNRESOLVED_SUB = /system:serviceaccount:[^"\s,\]]*\$\{/;
@@ -325,21 +330,52 @@ function policyDocuments(projectDir) {
 
 /** A document's text with a `for_each` key or `count` index put in for each.key / count.index. */
 function documentText(doc, key, index) {
-  return withKey(doc.body, key, index);
+  // A set's each.value is its key; a map's, or a for_each this cannot read, is not known.
+  const keys = roleKeys(doc.body);
+  return withKey(doc.body, key, index, keys && keys[0]?.value !== undefined ? key : undefined);
 }
 
-/** `text` with a `for_each` key put in for each.key and each.value, or a `count` index for count.index. */
-function withKey(text, key, index) {
+/**
+ * `text` with a `for_each` key put in for each.key, and for each.value when `value` is given (a set's
+ * value is its key; a map's is not known here), or a `count` index for count.index.
+ */
+function withKey(text, key, index, value) {
   // `"…:${each.key}"` inside a string, and a bare `each.key` as a string of its own.
-  if (key !== undefined) text = text.replace(/\$\{\s*each\.(?:key|value)\s*\}/g, key).replace(/\beach\.(?:key|value)\b/g, JSON.stringify(key));
+  if (key !== undefined) text = text.replace(/\$\{\s*each\.key\s*\}/g, key).replace(/\beach\.key\b/g, JSON.stringify(key));
+  if (value !== undefined) text = text.replace(/\$\{\s*each\.value\s*\}/g, value).replace(/\beach\.value\b/g, JSON.stringify(value));
   if (index !== undefined) text = text.replace(/\$\{\s*count\.index\s*\}/g, index).replace(/\bcount\.index\b/g, index);
   return text;
 }
 
+/** The top-level keys of an HCL map's text, or null when its braces do not balance or it has none. */
+function mapKeys(text) {
+  const keys = [];
+  let depth = 0;
+  let quote = false;
+  let segment = "";
+  const flush = () => {
+    const m = /^\s*(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*=/.exec(segment);
+    if (m) keys.push(m[1] ?? m[2]);
+    segment = "";
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' && text[i - 1] !== "\\") quote = !quote;
+    if (!quote && (c === "{" || c === "[")) depth++;
+    else if (!quote && (c === "}" || c === "]")) depth--;
+    if (depth < 0) return null;
+    if (!quote && depth === 0 && (c === "," || c === "\n")) flush();
+    else segment += c;
+  }
+  flush();
+  return depth === 0 && keys.length ? keys : null;
+}
+
 /**
- * A role's own instance keys: [{ key }] for a literal `for_each` (a list, `toset([...])`, or a map's
- * keys) or [{ index }] for a literal `count`; null for a `for_each` or `count` this cannot read
- * (`var.service_accounts`); undefined for a role with neither.
+ * A role's own instance keys: [{ key, value }] for a literal `for_each` (a list or `toset([...])`, whose
+ * value is its key), [{ key }] for a literal map (a map's value is not its key), or [{ index }] for a
+ * literal `count`; null for a `for_each` or `count` this cannot read (`var.service_accounts`);
+ * undefined for a role with neither.
  */
 export function roleKeys(body) {
   const fe = attrExpression(body, "for_each")?.trim();
@@ -347,11 +383,11 @@ export function roleKeys(body) {
     const list = /^(?:toset\(\s*)?\[([^\]]*)\]\s*\)?$/.exec(fe);
     if (list) {
       const keys = [...list[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-      return keys.length && list[1].replace(/"[^"]*"|[\s,]/g, "") === "" ? keys.map((key) => ({ key })) : null;
+      return keys.length && list[1].replace(/"[^"]*"|[\s,]/g, "") === "" ? keys.map((key) => ({ key, value: key })) : null;
     }
     if (/^\{[\s\S]*\}$/.test(fe)) {
-      const keys = [...fe.slice(1, -1).matchAll(/(?:^|[\n,{])\s*"?([\w.-]+)"?\s*=/g)].map((m) => m[1]);
-      return keys.length ? keys.map((key) => ({ key })) : null;
+      const keys = mapKeys(fe.slice(1, -1));
+      return keys ? keys.map((key) => ({ key })) : null;
     }
     return null;
   }
@@ -364,7 +400,7 @@ export function roleKeys(body) {
 function instanceName(role, k) {
   const raw = role.rawName ?? attrExpression(role.body, "name")?.trim();
   if (!raw) return null;
-  const named = withKey(raw, k.key, k.index).replace(/^"|"$/g, "");
+  const named = withKey(raw, k.key, k.index, k.value).replace(/^"|"$/g, "");
   return /\$\{|\beach\.|\bcount\./.test(named) ? null : named;
 }
 
@@ -379,12 +415,13 @@ function trustOf(role, docs, defaults, k = {}) {
   let expr = attrExpression(role.body, "assume_role_policy")?.trim() ?? null;
   if (expr && !expr.includes("\n")) expr = expr.replace(/\s+(?:#|\/\/).*$/, "").trim();
   const ref = expr ? TRUST_DOCUMENT_REF.exec(expr) : null;
-  if (!ref) return { text: resolveInterpolation(withKey(role.body, k.key, k.index), defaults), expr, followed: null };
+  if (!ref) return { text: resolveInterpolation(withKey(role.body, k.key, k.index, k.value), defaults), expr, followed: null };
   const dir = path.dirname(role.file);
   const doc = docs.get(`${dir}\0${ref[1]}`);
   if (!doc) return { text: "", expr, followed: null, missing: true };
   // A literal index names the key; `[each.key]` or `[count.index]` names the role instance's own.
-  const key = ref[2] ?? (ref[4] && /^each\.(?:key|value)$/.test(ref[4].trim()) ? k.key : undefined);
+  // `[each.value]` names the value of the role's own key, which is the key only for a set.
+  const key = ref[2] ?? (ref[4] && /^each\.key$/.test(ref[4].trim()) ? k.key : ref[4] && /^each\.value$/.test(ref[4].trim()) ? k.value : undefined);
   const index = ref[3] ?? (ref[4] && /^count\.index$/.test(ref[4].trim()) ? k.index : undefined);
   let text = documentText(doc, key, index);
   const seen = new Set([ref[1]]);
@@ -501,12 +538,15 @@ export function checkIrsa(projectDir) {
         const keys = roleKeys(role.body);
         const named = (keys || []).filter((k) => instanceName(role, k) === a.role);
         const texts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k).text) : [trust.text];
+        // A wildcard is one only under StringLike; under StringEquals it is the characters it is.
         const subs = [...new Set(texts.flatMap((t) => [...t.matchAll(SUB_CONDITION)].map((x) => `${x[1]}:${x[2]}`)))];
+        const like = texts.some((t) => /\bStringLike\b/.test(t));
         const expected = `${a.saNamespace}:${a.saName}`;
+        const covers = (sub) => sub === expected || (like && /[*?]/.test(sub) && globMatch(sub, expected));
         // A subject this could not resolve (`${each.key}` of a for_each it cannot read, a variable
         // with no default) was not compared: the trust was not read, which is not a pass.
         const unresolved = texts.some((t) => UNRESOLVED_SUB.test(t));
-        if (subs.includes(expected)) {
+        if (subs.some(covers)) {
           /* the ServiceAccount can assume it */
         } else if (unresolved) {
           unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "its :sub condition holds an interpolation this check could not resolve" });

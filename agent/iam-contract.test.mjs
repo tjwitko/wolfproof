@@ -472,3 +472,25 @@ test("a reference with a trailing comment is still followed", () => {
     assert.match(failures[0], /pins default:other, but the ServiceAccount is default:app/);
   }
 });
+
+// From the review of the second commit: what a for_each key is, and what a wildcard subject matches.
+test("each.value is a map's value, not its key; nested attributes are not keys; a wildcard subject is matched as one", () => {
+  const roleWith = (forEach, sub) => `resource "aws_iam_role" "app" {\n  for_each           = ${forEach}\n  name               = "app"\n  assume_role_policy = jsonencode({\n    Statement = [{\n      Action    = "sts:AssumeRoleWithWebIdentity"\n      Effect    = "Allow"\n      Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }\n      Condition = { StringEquals = { "oidc.example:sub" = "${sub}" } }\n    }]\n  })\n}\n`;
+  const checkSa = (sa, forEach, sub) => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + roleWith(forEach, sub) }, iamContractFailures);
+  // A map's each.value is its value: not resolved here, so the trust is not read rather than judged
+  // on the wrong text.
+  const byValue = checkSa("app", '{ app = "ns1" }', "system:serviceaccount:default:${each.value}");
+  assert.deepEqual(byValue.failures, []);
+  assert.match(byValue.advisories.join("\n"), /its :sub condition holds an interpolation this check could not resolve/);
+  // A set's is its key, and it is compared.
+  assert.match(checkSa("other", 'toset(["app"])', "system:serviceaccount:default:${each.value}").failures.join("\n"), /pins default:app/);
+  // Nested attributes are not keys: the only key is app.
+  const nested = checkSa("namespace", '{ app = { namespace = "x" } }', "system:serviceaccount:default:${each.key}");
+  assert.match(nested.failures.join("\n"), /pins default:app, but the ServiceAccount is default:namespace/);
+  // A StringLike wildcard is matched as one: app-* covers app-web, and not other. Under StringEquals
+  // the * is literal, and matches no ServiceAccount.
+  const wildcard = (sa, op) => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + roleWith('toset(["app"])', "system:serviceaccount:default:app-*").replace("StringEquals", op) }, iamContractFailures);
+  assert.deepEqual(wildcard("app-web", "StringLike"), { failures: [], advisories: [] });
+  assert.match(wildcard("other", "StringLike").failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:other/);
+  assert.match(wildcard("app-web", "StringEquals").failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:app-web/);
+});
