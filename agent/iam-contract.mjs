@@ -330,9 +330,11 @@ function policyDocuments(projectDir) {
 
 /** A document's text with a `for_each` key or `count` index put in for each.key / count.index. */
 function documentText(doc, key, index) {
-  // A set's each.value is its key; a map's, or a for_each this cannot read, is not known.
+  // A set's each.value is its key, a map's the literal value it has for that key, and anything else is
+  // not known.
   const keys = roleKeys(doc.body);
-  return withKey(doc.body, key, index, keys && keys[0]?.value !== undefined ? key : undefined);
+  const value = keys?.find((k) => k.key === key)?.value;
+  return withKey(doc.body, key, index, value);
 }
 
 /**
@@ -347,15 +349,21 @@ function withKey(text, key, index, value) {
   return text;
 }
 
-/** The top-level keys of an HCL map's text, or null when its braces do not balance or it has none. */
-function mapKeys(text) {
+/**
+ * The top-level entries of an HCL map's text, [{ key, value }], `value` the string a plain literal
+ * gives and undefined for anything else, or null when its braces do not balance or it has none.
+ */
+function mapEntries(text) {
   const keys = [];
   let depth = 0;
   let quote = false;
   let segment = "";
   const flush = () => {
-    const m = /^\s*(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*=/.exec(segment);
-    if (m) keys.push(m[1] ?? m[2]);
+    const m = /^\s*(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*=\s*([\s\S]*)$/.exec(segment);
+    if (m) {
+      const literal = /^"([^"$]*)"\s*$/.exec(m[3]);
+      keys.push({ key: m[1] ?? m[2], value: literal ? literal[1] : undefined });
+    }
     segment = "";
   };
   for (let i = 0; i < text.length; i++) {
@@ -373,9 +381,9 @@ function mapKeys(text) {
 
 /**
  * A role's own instance keys: [{ key, value }] for a literal `for_each` (a list or `toset([...])`, whose
- * value is its key), [{ key }] for a literal map (a map's value is not its key), or [{ index }] for a
- * literal `count`; null for a `for_each` or `count` this cannot read (`var.service_accounts`);
- * undefined for a role with neither.
+ * value is its key), [{ key, value }] for a literal map, `value` its value when that is a plain string
+ * and undefined otherwise, or [{ index }] for a literal `count`; null for a `for_each` or `count` this
+ * cannot read (`var.service_accounts`); undefined for a role with neither.
  */
 export function roleKeys(body) {
   const fe = attrExpression(body, "for_each")?.trim();
@@ -386,8 +394,7 @@ export function roleKeys(body) {
       return keys.length && list[1].replace(/"[^"]*"|[\s,]/g, "") === "" ? keys.map((key) => ({ key, value: key })) : null;
     }
     if (/^\{[\s\S]*\}$/.test(fe)) {
-      const keys = mapKeys(fe.slice(1, -1));
-      return keys ? keys.map((key) => ({ key })) : null;
+      return mapEntries(fe.slice(1, -1));
     }
     return null;
   }

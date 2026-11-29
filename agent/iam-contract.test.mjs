@@ -351,8 +351,8 @@ test("a ServiceAccount in a Helm template is not read, and the check says so", (
 // The way most AWS Terraform writes a trust: the statement in a data source, the role naming its
 // `.json`. Reading only the role's text, the check found neither half and blocked a correct trust
 // as one that "names neither a Federated principal nor sts:AssumeRoleWithWebIdentity".
-const appSa = (name = "app") =>
-  `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: ${name}\n  namespace: default\n  annotations:\n` +
+const appSa = (name = "app", ns = "default") =>
+  `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: ${name}\n  namespace: ${ns}\n  annotations:\n` +
   "    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/app\n";
 const OIDC = 'resource "aws_iam_openid_connect_provider" "eks" {\n  url            = "https://oidc.example"\n  client_id_list = ["sts.amazonaws.com"]\n}\n';
 const trustDoc = ({ head = "", action = "sts:AssumeRoleWithWebIdentity", type = "Federated", id = "aws_iam_openid_connect_provider.eks.arn", sub = "system:serviceaccount:default:app" } = {}) =>
@@ -477,16 +477,37 @@ test("a reference with a trailing comment is still followed", () => {
 test("each.value is a map's value, not its key; nested attributes are not keys; a wildcard subject is matched as one", () => {
   const roleWith = (forEach, sub) => `resource "aws_iam_role" "app" {\n  for_each           = ${forEach}\n  name               = "app"\n  assume_role_policy = jsonencode({\n    Statement = [{\n      Action    = "sts:AssumeRoleWithWebIdentity"\n      Effect    = "Allow"\n      Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }\n      Condition = { StringEquals = { "oidc.example:sub" = "${sub}" } }\n    }]\n  })\n}\n`;
   const checkSa = (sa, forEach, sub) => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + roleWith(forEach, sub) }, iamContractFailures);
-  // A map's each.value is its value: not resolved here, so the trust is not read rather than judged
-  // on the wrong text.
-  const byValue = checkSa("app", '{ app = "ns1" }', "system:serviceaccount:default:${each.value}");
-  assert.deepEqual(byValue.failures, []);
-  assert.match(byValue.advisories.join("\n"), /its :sub condition holds an interpolation this check could not resolve/);
-  // A set's is its key, and it is compared.
+  // A map's each.value is its value: the literal one is put in, and compared. `app = "ns1"`, so the
+  // subject is ns1:app, in both directions.
+  const ns = (name, namespace, forEach, sub) => run({ "k8s/sa.yaml": appSa(name, namespace), "terraform/main.tf": OIDC + roleWith(forEach, sub) }, iamContractFailures);
+  const byMapValue = 'system:serviceaccount:${each.value}:${each.key}';
+  assert.deepEqual(ns("app", "ns1", '{ app = "ns1" }', byMapValue), { failures: [], advisories: [] });
+  assert.match(ns("app", "app", '{ app = "ns1" }', byMapValue).failures.join("\n"), /pins ns1:app, but the ServiceAccount is app:app/);
+  // A map value that is not a plain string is not known: not read, rather than judged.
+  const unknownValue = ns("app", "ns1", '{ app = { namespace = "ns1" } }', byMapValue);
+  assert.deepEqual(unknownValue.failures, []);
+  assert.match(unknownValue.advisories.join("\n"), /its :sub condition holds an interpolation this check could not resolve/);
+  // A set's is its key, and it is compared, in both directions.
   assert.match(checkSa("other", 'toset(["app"])', "system:serviceaccount:default:${each.value}").failures.join("\n"), /pins default:app/);
-  // Nested attributes are not keys: the only key is app.
-  const nested = checkSa("namespace", '{ app = { namespace = "x" } }', "system:serviceaccount:default:${each.key}");
-  assert.match(nested.failures.join("\n"), /pins default:app, but the ServiceAccount is default:namespace/);
+  assert.deepEqual(checkSa("app", 'toset(["app"])', "system:serviceaccount:default:${each.value}"), { failures: [], advisories: [] });
+  // Nested attributes are not keys: the only key is app, in both directions.
+  const nested = (sa) => checkSa(sa, '{ app = { namespace = "x" } }', "system:serviceaccount:default:${each.key}");
+  assert.match(nested("namespace").failures.join("\n"), /pins default:app, but the ServiceAccount is default:namespace/);
+  assert.deepEqual(nested("app"), { failures: [], advisories: [] });
+  // `trust[each.value]` is the document of the role key's value, in both directions.
+  const byValueDoc = (sa) =>
+    run(
+      {
+        "k8s/sa.yaml": appSa(sa),
+        "terraform/main.tf":
+          OIDC +
+          trustDoc({ head: '  for_each = toset(["one", "two"])\n', sub: "system:serviceaccount:default:${each.key}" }) +
+          'resource "aws_iam_role" "app" {\n  for_each           = { app = "one" }\n  name               = "app"\n  assume_role_policy = data.aws_iam_policy_document.trust[each.value].json\n}\n',
+      },
+      iamContractFailures
+    );
+  assert.deepEqual(byValueDoc("one"), { failures: [], advisories: [] });
+  assert.match(byValueDoc("app").failures.join("\n"), /pins default:one, but the ServiceAccount is default:app/);
   // A StringLike wildcard is matched as one: app-* covers app-web, and not other. Under StringEquals
   // the * is literal, and matches no ServiceAccount.
   const wildcard = (sa, op) => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + roleWith('toset(["app"])', "system:serviceaccount:default:app-*").replace("StringEquals", op) }, iamContractFailures);
