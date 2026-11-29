@@ -1,0 +1,72 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+import { lowestPep440, requirementsToCheck } from "./lockless-pip.mjs";
+
+function inDir(files, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), "lockless-pip-"));
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    writeFileSync(path.join(dir, rel), text);
+  }
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A word in the place a token has: the test is that it is not printed.
+const MARK = "zq7madeup0123456789abcdef";
+
+test("the lowest version a requirement's specifiers allow", () => {
+  for (const [spec, want] of [
+    [">=0.1", { version: "0.1" }],
+    ["~=1.4.2", { version: "1.4.2" }],
+    ["==1.4.*", { version: "1.4" }],
+    [">0.1", { version: "0.1.1" }],
+    [">1.2.3", { version: "1.2.4" }],
+    [">=1.0,<2", { version: "1.0" }],
+    ["<2,>=1.5,>=1.2", { version: "1.5" }],
+    [">=1.0, !=1.3", { version: "1.0" }],
+    ["(>=2.0)", { version: "2.0" }],
+    ["==1.2.3", { pinned: "1.2.3" }],
+    ["===2.4.1", { pinned: "2.4.1" }],
+    ["", { none: "no version" }],
+    ["<2", { none: "no lower bound" }],
+    ["!=1.0", { none: "no lower bound" }],
+    [">=abc", { none: "a version this check does not read" }],
+  ]) assert.deepEqual(lowestPep440(spec), want, spec);
+});
+
+test("every requirements file, its -r includes and -c pins, markers and extras", () => {
+  const files = {
+    "requirements.txt": "flask>=0.1\njinja2\n",
+    "svc/requirements-dev.txt": `-r base.txt\n-c constraints.txt\nrequests>0.1 ; python_version >= "3"\nwerkzeug[watchdog]~=0.5\nidna<2\nlib @ git+https://${["u", MARK].join(":")}@github.com/corp/lib.git@v1\n-e .\nsix==1.16.0\n`,
+    "svc/base.txt": "urllib3>=1.0\n",
+    "svc/constraints.txt": "requests==2.0.0\n",
+    "notes.txt": "flask>=0.1\n",
+  };
+  const got = inDir(files, requirementsToCheck);
+  assert.deepEqual(got.map((e) => e.manifest), ["requirements.txt", "svc/requirements-dev.txt", "svc/base.txt"]);
+  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0 });
+  // The -c pin is the version checked; the marker and the extras are read as the requirement's.
+  assert.deepEqual(got[1].checked, [{ name: "requests", version: "2.0.0", constrained: true }, { name: "werkzeug", version: "0.5", constrained: false }]);
+  assert.deepEqual(got[1].unresolved, ["idna<2", "lib @ git+https://github.com/corp/lib.git@v1", "-e ."]);
+  assert.equal(got[1].pinned, 1);
+  assert.ok(!JSON.stringify(got).includes(MARK));
+  // The file -r names is read under its own path.
+  assert.deepEqual(got[2].checked, [{ name: "urllib3", version: "1.0", constrained: false }]);
+});
+
+test("a requirements file that cannot be read, or a -r that names nothing, is named", () => {
+  const got = inDir({ "requirements.txt": "-r missing.txt\nflask>=2\n", "requirements-dev.txt": "--frobnicate\nflask\n", "requirements-up.txt": "-r ../outside.txt\n" }, requirementsToCheck);
+  assert.deepEqual(got.filter((e) => e.unread).map((e) => [e.manifest, e.unread]), [
+    ["requirements-dev.txt", "line 1: an option this rule does not read: --frobnicate"],
+    ["../outside.txt", "named by requirements-up.txt with -r, and outside the project"],
+    ["missing.txt", "named by requirements.txt with -r, and not found"],
+  ]);
+});

@@ -354,6 +354,9 @@ So that a clean verdict is read for what it is:
   dependencies checked at the lowest version each range allows, and the missing lockfile blocks.
   Once a [snapshot](docs/configuration.md#known-findings) holds it, it is an advisory, and the
   packages underneath stay unchecked until a lockfile is committed.
+- **Python requirements that are not pinned, as a block.** A `requirements*.txt` requirement written
+  as a range is checked at the lowest version the range allows, and one with no version, no lower
+  bound, or a URL, path or VCS reference is named as not checked. Both are advisories.
 - **Memory safety in C and C++**, beyond `gets()`.
 - **Authorisation** — what an authenticated caller may then do.
 - **The packages inside a built image**, unless you name the image: `trivy-image` in the Action,

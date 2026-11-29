@@ -479,6 +479,18 @@ dependencies only in a PDM or uv development group, and a `Gemfile` whose declar
 **Reports without blocking:** CVEs in an unlocked `requirements.txt`, `go.mod` or `pom.xml`, which
 the scanner resolves to minimum-satisfying versions no real install produces.
 
+osv-scanner matches only what a `requirements*.txt` pins (`==` or `===`). A requirement written as a
+range is checked at the lowest version its range allows, as a `package.json` with no lockfile is:
+`flask>=0.1` and `flask~=0.1` as 0.1, `flask==0.1.*` as 0.1, `flask>0.1` as 0.1.1. A pin in a
+constraints file the requirements file names with `-c` is the version checked. A requirement with no
+lowest version is named as not checked: one with no version (`jinja2`), one with no lower bound
+(`flask<2`), and a URL, a path, a VCS reference or an editable install, printed without a URL's user,
+password, token or query. Every `requirements*.txt` in the tree is read, and every file one names
+with `-r`; a line this does not read makes its file one that was not read, named with the reason.
+The CVEs found are reported without blocking, as above: pip installs the highest version a range
+allows, which may be past the fix. In factory mode the requirements named as not checked, and a
+requirements file not read, are not-checked, and block.
+
 **In factory mode, also blocks on** a dependency the change adds that the pipeline did not approve,
 for npm, Python and Go: a name the base did not declare, a source other than the registry, a package
 new to the lockfile that runs code when installed, and a range that takes any version with no
