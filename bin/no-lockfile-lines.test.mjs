@@ -81,7 +81,7 @@ test("a nested manifest that no lockfile covers is reported as one at the root i
   assert.deepEqual(pyMember.lines.filter((m) => /tools\/pyproject\.toml/.test(m)), [], pyMember.lines.join(" / "));
 });
 
-test("a workspace pattern the check cannot read names nothing, and a requirements file covers only the pyproject.toml beside it", () => {
+test("a workspace pattern the check cannot read names nothing, an exclusion it cannot read excludes the directory, and a requirements file covers only the pyproject.toml beside it", () => {
   const git = { lib: "git+https://github.com/corp/lib.git#v1.0.0" };
   const tools = J({ name: "tools", version: "1.0.0", private: true, dependencies: git });
   // npm 11.17.0 reads "+(nothing)" as naming no directory: the root's lockfile holds nothing of tools/.
@@ -89,6 +89,11 @@ test("a workspace pattern the check cannot read names nothing, and a requirement
   const ext = run({ "package.json": J({ name: "p", version: "1.0.0", workspaces: ["+(nothing)"] }), "package-lock.json": lock, "tools/package.json": tools });
   assert.equal(ext.code, 1, ext.out.slice(0, 400));
   assert.match(ext.lines.join("\n"), /^check_dependencies: 1 package\.json file\(s\) declare dependencies and have no lockfile[^\n]*\n {2}- tools\/package\.json/m);
+  // npm 11.17.0 reads "!+(tools)" as excluding tools/: an exclusion the check cannot read excludes the directory.
+  const exLock = J({ name: "p", lockfileVersion: 3, requires: true, packages: { "": { name: "p", version: "1.0.0", workspaces: ["*", "!+(tools)"] } } });
+  const ex = run({ "package.json": J({ name: "p", version: "1.0.0", workspaces: ["*", "!+(tools)"] }), "package-lock.json": exLock, "tools/package.json": tools });
+  assert.equal(ex.code, 1, ex.out.slice(0, 400));
+  assert.match(ex.lines.join("\n"), /^check_dependencies: 1 package\.json file\(s\) declare dependencies and have no lockfile[^\n]*\n {2}- tools\/package\.json/m);
   const PROJ = '[project]\nname = "t"\nversion = "1.0.0"\ndependencies = ["idna==3.7"]\n';
   for (const [files, manifest] of [[{ "requirements.txt": "idna==3.7\n", "tools/pyproject.toml": PROJ }, "tools/pyproject.toml"], [{ "tools/requirements.txt": "idna==3.7\n", "tools/sub/pyproject.toml": PROJ }, "tools/sub/pyproject.toml"]]) {
     const r = run(files);

@@ -115,6 +115,10 @@ test("a lockfile above a manifest covers it only where that directory names it a
   // npm 11.17.0 reads `+(nothing)` as naming nothing (`npm install --package-lock-only` writes no
   // entry for tools/), so a pattern this does not read names nothing and the manifest is reported.
   for (const p of ["+(nothing)", "+(tools|web)", "@(tools)"]) assert.deepEqual(unscanned({ "package.json": ws([p]), "package-lock.json": "x", "tools/package.json": NPM }), ["tools/package.json"], p);
+  // npm reads `!+(tools)` as excluding tools/; an exclusion this does not read excludes the
+  // directory, so `!+(web)`, which npm reads as excluding web/ only, is reported too.
+  for (const p of ["!+(tools)", "!+(web)", "!@(tools|web)"]) assert.deepEqual(unscanned({ "package.json": ws(["*", p]), "package-lock.json": "x", "tools/package.json": NPM }), ["tools/package.json"], p);
+  assert.deepEqual(unscanned({ "package.json": ws(["*"]), "package-lock.json": "x", "tools/package.json": NPM }), [], "a member, no exclusion");
   assert.deepEqual(unscanned({ "package.json": ws(), "package-lock.json": "x", "tools/package.json": NPM, "tools/package-lock.json": "x" }), [], "its own lockfile");
   assert.deepEqual(unscanned({ "package.json": ws(["apps/*"]), "package-lock.json": "x", "apps/a/package.json": ws(), "apps/a/tools/package.json": NPM }), ["apps/a/tools/package.json"], "a member's own subdirectory is not a member");
 });

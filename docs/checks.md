@@ -446,11 +446,12 @@ scanner can read. A lockfile covers the manifest beside it, and one in a directo
 where that directory names the manifest's as a member of its workspace: `workspaces` in its
 `package.json` or `packages` in `pnpm-workspace.yaml` for npm, yarn, pnpm and bun, and
 `[tool.uv.workspace]` for `uv.lock`. A workspace pattern the check does not read, such as an
-extglob (`+(tools)`), names no directory, so a manifest only it would name is reported: name the
-directory plainly. A `poetry.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` covers only its own
-directory, and so does a `requirements*.txt` beside a `pyproject.toml`. So `tools/package.json`
-under a root `package-lock.json` that does not name it is a manifest no lockfile covers, as it would
-be at the root.
+extglob (`+(tools)`), names no directory, and as an exclusion (`!+(tools)`) excludes every
+directory, so a manifest only it would name, or that it might exclude, is reported: name and
+exclude directories plainly. A `poetry.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` covers
+only its own directory, and so does a `requirements*.txt` beside a `pyproject.toml`. So
+`tools/package.json` under a root `package-lock.json` that does not name it is a manifest no
+lockfile covers, as it would be at the root.
 
 A `package.json` with no lockfile is scanned anyway, at the lowest version each range allows its
 direct dependencies (`^4.17.4` is checked as 4.17.4). A high or critical CVE found that way blocks;

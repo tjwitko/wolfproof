@@ -1217,7 +1217,8 @@ each against an empty base, have the same 1,918 findings.
 A lockfile in a directory above a manifest covered it, whatever that lockfile held. Now it covers it
 only where that directory names the manifest's as a workspace member (`workspaces` or
 `pnpm-workspace.yaml` for npm, yarn, pnpm and bun; `[tool.uv.workspace]` for `uv.lock`), a
-workspace pattern the check does not read (an extglob such as `+(tools)`) names no directory, and a
+workspace pattern the check does not read (an extglob such as `+(tools)`) names no directory and as
+an exclusion (`!+(tools)`) excludes every directory, and a
 `poetry.lock`, `pdm.lock`, `Pipfile.lock`, `pylock.toml` or `requirements*.txt` covers only its own
 directory. Can turn
 a passing run red, **exit 1**, in both modes. Measured through the CLI:
@@ -1227,6 +1228,7 @@ a passing run red, **exit 1**, in both modes. Measured through the CLI:
 | `tools/package.json` declares `lodash` 4.17.4, not a member of the root's workspace; only the root has a `package-lock.json` | 0 | **1**, the missing lockfile and lodash's four high findings |
 | the same `package.json` at the root of a project with no lockfile (control) | 1 | 1 |
 | `tools/package.json` as in the first row, with the root's `workspaces` holding only `+(nothing)`, which npm reads as naming no directory | 0 | **1** |
+| the same with the root's `workspaces` `["*", "!+(tools)"]`, which npm reads as excluding `tools/` | 0 | **1** |
 | `tools/` named in the root's `workspaces`, or in `pnpm-workspace.yaml`, or with a lockfile of its own (controls) | 0 | 0 |
 | `tools/pyproject.toml` declares `jinja2==2.4.1` under a root `uv.lock` whose `pyproject.toml` names no workspace | 0 | **1** |
 | the same under a root `poetry.lock` | 0 | **1** |
@@ -1237,8 +1239,8 @@ a passing run red, **exit 1**, in both modes. Measured through the CLI:
 A nested `requirements.txt` is unchanged: osv-scanner reads one wherever it is. Of the 34 calibration checkouts, the four controls and wolfproof, one
 project gains a finding: flask's `examples/javascript` and `examples/tutorial`, whose
 `pyproject.toml` files declare dependencies the root's `uv.lock` does not hold. flask's verdict was
-exit 1 already. Commit a lockfile beside the manifest, or name its directory in the root's workspace
-without an extglob.
+exit 1 already. Commit a lockfile beside the manifest, or name its directory in the root's workspace,
+and exclude any other, without an extglob.
 
 **After v1.19.1: the specs a `package.json` with no lockfile could not be checked at are printed
 without credentials.** The line that lists them printed each as written, so a git URL with a token

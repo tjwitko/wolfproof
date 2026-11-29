@@ -203,8 +203,8 @@ function gradleDeclares(text) {
 // Whether the directory `root`, which holds a lockfile, names `dir` as a member of its workspace, so
 // that the lockfile holds what dir's manifest declares. A lockfile above a manifest that is not its
 // workspace's member holds nothing of it: npm, yarn, pnpm and bun run in that directory use its own
-// lockfile, or none. A pattern this cannot read (an extglob) names nothing, so the manifest is
-// reported.
+// lockfile, or none. A pattern this cannot read (an extglob) names nothing, and as an exclusion
+// excludes the directory, so the manifest is reported either way.
 function npmMember(root, dir) {
   const rel = path.relative(root, dir).split(path.sep).join("/");
   const patterns = [];
@@ -223,7 +223,7 @@ function npmMember(root, dir) {
     /* no pnpm-workspace.yaml, or not one this reads */
   }
   const named = patterns.filter((w) => !w.startsWith("!") || w.startsWith("!(")).map((w) => workspaceMatches(w, rel));
-  const excluded = patterns.filter((w) => w.startsWith("!") && !w.startsWith("!(")).some((w) => workspaceMatches(w.slice(1), rel) === true);
+  const excluded = patterns.filter((w) => w.startsWith("!") && !w.startsWith("!(")).some((w) => workspaceMatches(w.slice(1), rel) !== false);
   return !excluded && named.some((m) => m === true);
 }
 
