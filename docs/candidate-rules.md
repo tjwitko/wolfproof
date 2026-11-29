@@ -38,6 +38,7 @@ happened to produce, so the next project's ordinary idiom reads as a violation.
 | credential timing | any quoted operand is a value | one character: Jellyfin's `token == '"'` | false positive |
 | immutability (scope) | "any table/bucket" once the task requires it | a Terraform state backend | false positive ×4 |
 | every manifest check | reads content, never asks if there is any | five zero-byte YAML files | false negative ×3 |
+| no lockfile | any lockfile in a directory above covers a manifest | `tools/package.json` outside the root's workspace | false negative |
 | advisory parser | only lines starting "- " | a review written as prose | silent discard |
 | manifest contract | `env:` is always a list | a Helm template | crash, taking all 14 checks with it |
 | artifact presence | "delete the file" | there was no delete tool | impossible remediation |
@@ -2939,6 +2940,45 @@ A NUL alone would be a poor test, since one byte put in front of a token passes 
 is handing the bytes to `scan_content`, which has no file name: measured, a PNG header followed by
 a token, and a NUL followed by a token, are both found. A PDF or ZIP header is still skipped, so
 those would keep blocking. A real image would then pass without an approval.
+
+### 39. A lockfile in a directory above a manifest taken to cover it, whatever it held — fixed after v1.19.1
+
+The no-lockfile check blocks a manifest that declares dependencies with no lockfile the scanner can
+read, and scans a `package.json` with none at the lowest version each range allows. It took a
+lockfile in any directory above a manifest to cover it. npm, yarn, pnpm and bun run in `tools/` use
+`tools/`'s own lockfile, or none, unless `tools/` is a member of the workspace above, so the root's
+lockfile held nothing of `tools/package.json`, and what it declared was neither pinned nor scanned.
+The same manifest at the root of a project with no lockfile was exit 1. A lockfile's position stood
+in for what it holds.
+
+**Measured** on v1.19.1, through the CLI, in default mode and factory mode:
+
+- `tools/package.json` declaring `lodash` 4.17.4, not a member of the root's workspace, with only the
+  root's `package-lock.json`: exit 0, with no finding, no advisory and no line saying it was not
+  checked.
+- `tools/pyproject.toml` declaring `jinja2==2.4.1` under a root `uv.lock` whose `pyproject.toml`
+  names no workspace, or under a root `poetry.lock`: exit 0.
+- `tools/pyproject.toml` the same, under a root `requirements.txt` holding `flask==3.0.0` and no
+  lockfile, and `tools/sub/pyproject.toml` under `tools/requirements.txt`: exit 0. Without the
+  `requirements.txt`, exit 1.
+
+**Fixed:** a lockfile above a manifest covers it only where its directory names the manifest's as a
+member of its workspace: `workspaces` in its `package.json` or `packages` in `pnpm-workspace.yaml`,
+with `!` exclusions, for npm, yarn, pnpm and bun, and `[tool.uv.workspace]` for `uv.lock`. A
+pattern the check does not read, such as an extglob, names no directory, and as an exclusion
+excludes the directory. `poetry.lock`, `pdm.lock`, `Pipfile.lock` and `pylock.toml` cover only their
+own directory, and a `requirements*.txt` covers only the `pyproject.toml` beside it. Each case above
+is exit 1, with the missing lockfile named and, for the `package.json`, lodash's four high findings
+at 4.17.4. A member of the root's workspace, a manifest with a lockfile of its own and a
+`pyproject.toml` beside its `requirements.txt` are exit 0, as before.
+
+- *Calibration.* Over the 34 calibration checkouts, the four controls and wolfproof, one project
+  gains a finding: flask's `examples/javascript` and `examples/tutorial`, whose `pyproject.toml`
+  files declare dependencies the root's `uv.lock` does not hold. Both are right by the check's rule.
+  flask was exit 1 already.
+- *What failing closed costs.* A workspace that names or excludes a member with an extglob
+  (`+(tools)`, `!+(web)`) is reported until it names or excludes the directory plainly. None of the
+  39 projects has one.
 
 ### 12. Considered and deferred
 
