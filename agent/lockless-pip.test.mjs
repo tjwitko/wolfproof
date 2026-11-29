@@ -58,7 +58,7 @@ test("every requirements file, its -r includes and -c pins, markers and extras",
   };
   const got = inDir(files, requirementsToCheck);
   assert.deepEqual(got.map((e) => e.manifest), ["requirements.txt", "svc/requirements-dev.txt", "svc/base.txt"]);
-  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0 });
+  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0, unpinned: ["flask>=0.1", "jinja2"] });
   // The -c pin is the version checked; the marker and the extras are read as the requirement's.
   assert.deepEqual(got[1].checked, [{ name: "requests", version: "2.0.0", constrained: true }, { name: "werkzeug", version: "0.5", constrained: false }]);
   assert.deepEqual(got[1].unresolved, ["idna<2", "lib @ git+https://github.com/corp/lib.git@v1", "-e ."]);
@@ -84,12 +84,14 @@ test("a constraint applies to every file the same install reads, and a file read
   const constraints = { "constraints.txt": "urllib3==1.26.18\n" };
   // Named by the root, for a file the root includes; through two includes; and the other way up.
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\n-c constraints.txt\n", "base.txt": "urllib3>=1.0\n" }, "base.txt").checked, [U("1.26.18", true)]);
-  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0 });
+  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0, unpinned: [] });
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\nurllib3>=1.0\n", "base.txt": "-c constraints.txt\n" }, "requirements.txt").checked, [U("1.26.18", true)]);
   // Installed under a constraint by one file, and without it by another or on its own: both.
   assert.deepEqual(at({ ...constraints, "requirements-dev.txt": "-r requirements.txt\n-c constraints.txt\n", "requirements.txt": "urllib3>=1.0\n" }, "requirements.txt").checked.map((c) => c.version).sort(), ["1.0", "1.26.18"]);
   const both = at({ ...constraints, "requirements-a.txt": "-r base.txt\n-c constraints.txt\n", "requirements-b.txt": "-r base.txt\n", "base.txt": "urllib3\n" }, "base.txt");
   assert.deepEqual([both.checked, both.unresolved], [[U("1.26.18", true)], ["urllib3"]]);
+  // Pinned only where every install that reads the file pins it.
+  assert.deepEqual(both.unpinned, ["urllib3"]);
   // Files that name each other are each read once.
   assert.deepEqual(inDir({ "requirements.txt": "-r base.txt\nflask>=1\n", "base.txt": "-r requirements.txt\nurllib3>=1.0\n" }, requirementsToCheck).map((e) => e.manifest), ["requirements.txt", "base.txt"]);
 });

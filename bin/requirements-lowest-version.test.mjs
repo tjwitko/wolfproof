@@ -40,7 +40,8 @@ function gate(files) {
 test("a requirements.txt's range is checked at its lowest version, and a name with none is named, through the CLI", () => {
   for (const at of ["", "svc/"]) {
     const r = gate({ [`${at}requirements.txt`]: "flask>=0.1\njinja2\n", "app.py": "print(1)\n" });
-    assert.deepEqual(r.findings, [], r.out.slice(0, 600));
+    // What blocks is that the file does not pin (requirements-unpinned.test.mjs), and nothing else.
+    assert.ok(r.findings.every((f) => /do not pin every requirement/.test(f)), r.out.slice(0, 600));
     assert.match(r.advisories.join("\n"), new RegExp(`^check_dependencies: \\d+ finding\\(s\\) at or above high severity in requirements a requirements file does not pin, checked at the lowest version each range allows — flask@0\\.1(?:\\.0)? in ${at}requirements\\.txt: `, "m"), at || "root");
     assert.match(r.advisories.join("\n"), new RegExp(`^check_dependencies: 1 requirement\\(s\\) in requirements files have no lowest version, so they were not checked for vulnerabilities — ${at}requirements\\.txt: jinja2\\.`, "m"), at || "root");
   }

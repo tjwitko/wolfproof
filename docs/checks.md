@@ -493,6 +493,16 @@ The CVEs found are reported without blocking, as above: pip installs the highest
 allows, which may be past the fix. In factory mode the requirements named as not checked, and a
 requirements file not read, are not-checked, and block.
 
+A `requirements*.txt` that does not pin every requirement is a manifest with no lockfile, and
+blocks: pip installs the highest version a range allows, so it installs different code from one
+week to the next, as a `package.json` with no lockfile does. Pinned means `==` or `===`, or a pin in
+a constraints file it names with `-c`; a VCS reference to a branch, or to no ref, is not pinned, and
+a path, an editable install or an archive URL is not a range. A `poetry.lock`, `uv.lock`, `pdm.lock`,
+`Pipfile.lock` or `pylock.toml` in its directory covers it. The finding names the requirements that
+are not pinned, and says how to clear it: pin them (`pip freeze`), or generate a lock (`pip-compile`,
+`uv pip compile`). A [snapshot](configuration.md#known-findings) can hold it; held, it is an advisory
+on every run.
+
 **In factory mode, also blocks on** a dependency the change adds that the pipeline did not approve,
 for npm, Python and Go: a name the base did not declare, a source other than the registry, a package
 new to the lockfile that runs code when installed, and a range that takes any version with no

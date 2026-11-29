@@ -19,7 +19,7 @@
 // environment markers and extras are read as it reads them, and a line it does not read makes the
 // file one this did not read, named with the reason. Direct requirements only, as for npm: what a
 // package requires in turn is not named anywhere a requirements file can be read.
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readdirSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
@@ -89,7 +89,9 @@ function realpathOf(p) {
 /**
  * Every requirements file to read: each requirements*.txt in the tree, and each file one of them
  * names with `-r`. Returns [{ manifest, checked: [{ name, version, constrained }], unresolved:
- * [text], pinned, unread? }], `pinned` the number osv-scanner reads itself.
+ * [text], pinned, unpinned: [text], unread? }], `pinned` the number osv-scanner reads itself and
+ * `unpinned` every requirement that is not pinned (by `==`, `===` or a `-c` pin) and installs from
+ * an index or a VCS ref that moves.
  */
 export function requirementsToCheck(projectDir) {
   const roots = pythonFiles(projectDir).manifests.filter((m) => m.endsWith(".txt") && /requirements/i.test(m));
@@ -131,7 +133,7 @@ export function requirementsToCheck(projectDir) {
     const t = target(from, inc.path);
     const key = `${inc.type}\0${from}\0${inc.path}`;
     const reason = why ?? (isUrl(inc.path) ? "a URL, which is not read" : !t || within(t) === false ? "outside the project" : within(t) === null ? "not found" : "not read: it is not a .txt, .in or .pip file");
-    if (!notRead.has(key)) notRead.set(key, { manifest: t ?? withoutCredentials(inc.path), checked: [], unresolved: [], pinned: 0, unread: `named by ${from} with ${inc.type === "constraint" ? "-c" : "-r"}, and ${reason}` });
+    if (!notRead.has(key)) notRead.set(key, { manifest: t ?? withoutCredentials(inc.path), checked: [], unresolved: [], pinned: 0, unpinned: [], unread: `named by ${from} with ${inc.type === "constraint" ? "-c" : "-r"}, and ${reason}` });
   };
   // The pins a file's constraints make, followed through the constraints files they name.
   const constraintPins = (rel, pins = new Map(), visited = new Set()) => {
@@ -186,13 +188,17 @@ export function requirementsToCheck(projectDir) {
   for (const manifest of order) {
     const r = parse(manifest);
     if (r.error) {
-      out.push({ manifest, checked: [], unresolved: [], pinned: 0, unread: r.error });
+      out.push({ manifest, checked: [], unresolved: [], pinned: 0, unpinned: [], unread: r.error });
       continue;
     }
-    const entry = { manifest, checked: [], unresolved: [], pinned: 0 };
+    const entry = { manifest, checked: [], unresolved: [], pinned: 0, unpinned: [] };
     for (const d of r.deps) {
       if (d.editable || d.source?.type !== "registry") {
-        entry.unresolved.push(withoutCredentials(`${d.editable ? "-e " : ""}${d.spec.replace(/\s+/g, " ")}`));
+        const shown = withoutCredentials(`${d.editable ? "-e " : ""}${d.spec.replace(/\s+/g, " ")}`);
+        entry.unresolved.push(shown);
+        // A VCS reference to a branch, or to no ref, installs whatever it points at that day. A
+        // path, an editable install and an archive URL are a fixed thing, or the project's own.
+        if (d.source?.type === "git" && d.anything) entry.unpinned.push(shown);
         continue;
       }
       const key = normalName("PyPI", d.name);
@@ -201,12 +207,15 @@ export function requirementsToCheck(projectDir) {
         entry.pinned++;
         continue;
       }
+      const shown = withoutCredentials(d.spec.replace(/\s*;.*$/, "").replace(/\s+/g, ""));
       for (const pins of installs.get(manifest)) {
         const one = pins.has(key) ? { name: d.name, version: pins.get(key), constrained: true } : low.version ? { name: d.name, version: low.version, constrained: false } : null;
-        const unresolved = withoutCredentials(d.spec.replace(/\s*;.*$/, "").replace(/\s+/g, ""));
         if (one && !entry.checked.some((c) => c.name === one.name && c.version === one.version && c.constrained === one.constrained)) entry.checked.push(one);
-        else if (!one && !entry.unresolved.includes(unresolved)) entry.unresolved.push(unresolved);
+        else if (!one && !entry.unresolved.includes(shown)) entry.unresolved.push(shown);
       }
+      // Pinned only by `==` or `===`, or by a -c pin in every install that reads the file: anything else
+      // installs the highest version the range allows on the day it is installed.
+      if (installs.get(manifest).some((pins) => !pins.has(key))) entry.unpinned.push(shown);
     }
     out.push(entry);
   }
@@ -233,10 +242,31 @@ export function scanUnpinnedRequirements(projectDir, { summarize, threshold = "h
       return file;
     });
     const r = scanLockfiles(locks, { summarize, threshold, run });
-    if (r.error) return { error: r.error };
+    // What the files declare is known without the scan, so it is returned with the error.
+    if (r.error) return { error: r.error, scanned };
     toScan.forEach((s, i) => (s.findings = r.findings[i]));
     return { scanned };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+// Lockfiles a requirements file's directory may hold, which pin what installs there whatever the
+// requirements file says: those the no-lockfile check already accepts for Python.
+const PY_LOCKS = /^(?:poetry\.lock|uv\.lock|pdm\.lock|Pipfile\.lock|pylock(?:\.[^/]+)?\.toml)$/;
+
+/**
+ * The requirements files that do not pin every requirement and have no Python lockfile beside them:
+ * [{ manifest, unpinned }]. pip installs the highest version a range allows, so such a file installs
+ * different code from one week to the next, as a package.json with no lockfile does.
+ */
+export function unpinnedRequirementsFiles(projectDir, entries) {
+  const locked = (dir) => {
+    try {
+      return readdirSync(path.join(projectDir, dir)).some((n) => PY_LOCKS.test(n));
+    } catch {
+      return false;
+    }
+  };
+  return entries.filter((e) => !e.unread && e.unpinned.length && !locked(path.posix.dirname(e.manifest))).map((e) => ({ manifest: e.manifest, unpinned: e.unpinned }));
 }
