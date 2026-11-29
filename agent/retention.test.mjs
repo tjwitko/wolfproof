@@ -9,6 +9,7 @@ import { taskRetentionRequirement, checkRetention, retentionFailures } from "./r
 function run(files, fn) {
   const dir = mkdtempSync(path.join(tmpdir(), "retention-"));
   for (const [rel, contents] of Object.entries(files)) {
+    if (contents === undefined) continue;
     const full = path.join(dir, rel);
     mkdirSync(path.dirname(full), { recursive: true });
     writeFileSync(full, contents);
@@ -813,4 +814,35 @@ test("a conditional expiry, a pydantic default, or a constant assigned twice is 
   run({ "terraform/main.tf": ORDERS_TF, "svc/Orders.cs": 'item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(90).AddHours(1).ToUnixTimeSeconds().ToString() };\n' }, (dir) =>
     assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), [])
   );
+});
+
+// From the review of the second commit: an unreadable term after the offset was dropped, and a write
+// through a constant key was not seen.
+test("an offset with an unreadable term after it is not established, and a constant key is a write", () => {
+  for (const tail of [" - SKEW", " - cfg.grace_seconds", " + extra"]) {
+    run({ "terraform/main.tf": ORDERS_TF, "app/orders.py": `import time\nITEM = {"expires_at": int(time.time()) + 90 * 86400${tail}}\n` }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      assert.equal(f.length, 1, tail);
+      assert.match(f[0], /deletes items on a horizon this check could not establish/, tail);
+    });
+  }
+  // The wrapper's own closing bracket, and a method call after it, are not left over.
+  run({ "terraform/main.tf": ORDERS_TF, "app/orders.py": 'import time\nITEM = {"expires_at": str(int(time.time() + 90 * 86400))}\n' }, (dir) => assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), []));
+  // A one-day write through a constant key, beside a 90-day literal one.
+  const keyed = {
+    "terraform/main.tf": ORDERS_TF,
+    "app/keys.py": 'TTL_ATTR = "expires_at"\n',
+    "app/orders.py": NINETY["app/orders.py"],
+    "app/trial.py": 'import time\nfrom app.keys import TTL_ATTR\nITEM = {"order_id": "t", TTL_ATTR: int(time.time()) + 86400}\n',
+  };
+  run(keyed, (dir) => {
+    const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+    assert.equal(f.length, 1, JSON.stringify(f));
+    assert.match(f[0], /items expire 1 day\(s\) after they are written, by `expires_at` as the application writes it \(.*app\/trial\.py:3/);
+  });
+  for (const write of ["item[TTL_ATTR] = Math.floor(Date.now() / 1000) + 86400;", "const item = { [TTL_ATTR]: Math.floor(Date.now() / 1000) + 86400 };"]) {
+    run({ ...keyed, "app/trial.py": undefined, "src/trial.js": `const TTL_ATTR = "expires_at";\n${write}\n` }, (dir) =>
+      assert.match(expiryFindings(retentionFailures(dir, { requiredDays: 90 })).join("\n"), /items expire 1 day\(s\)/, write)
+    );
+  }
 });

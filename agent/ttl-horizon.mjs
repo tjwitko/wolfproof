@@ -99,11 +99,10 @@ export function arithmeticPrefix(text, consts = new Map()) {
         return v;
       }
       i++;
+      // A term after `+` or `-` that cannot be read leaves the sum unknown: `90 * 86400 - SKEW` is
+      // not 90 days. Stopping there and keeping what it had read a shorter expiry as the full one.
       const r = product();
-      if (r === null) {
-        i = save;
-        return v;
-      }
+      if (r === null) return null;
       v = op === "+" ? v + r : v - r;
     }
   };
@@ -228,8 +227,13 @@ export function offsetSeconds(expr, consts = new Map()) {
   // DateTimeOffset.UtcNow.ToUnixTimeSeconds() + N.
   const now = /(?:\btime\.time\(\)\)?|Date\.now\(\)\s*\/\s*1000\)?|\bDate\.now\(\)|time\.Now\(\)\.Unix\(\)|Instant\.now\(\)\.getEpochSecond\(\)|DateTimeOffset\.UtcNow\.ToUnixTimeSeconds\(\)|\bnow\(\))\s*\)?\s*\+\s*/.exec(e);
   if (now) {
-    const v = arithmeticPrefix(e.slice(now.index + now[0].length), consts);
+    const after = e.slice(now.index + now[0].length);
+    const v = arithmeticPrefix(after, consts);
     if (!v) return null;
+    // The offset runs to the end of the expression, or to the brackets that close its wrapper
+    // (`int(…)`, `str(…)`, `Math.floor(…)`) and calls on the result (`.ToString()`). Anything else
+    // left over is part of the expiry this did not read.
+    if (!/^\s*(?:\)\s*|\.[A-Za-z_]\w*\([^()]*\)\s*)*$/.test(after.slice(v.length))) return null;
     const ms = /\bDate\.now\(\)\s*\)?\s*\+/.test(now[0]) && !/\/\s*1000/.test(now[0]);
     return ms ? v.value / 1000 : v.value;
   }
@@ -239,12 +243,35 @@ export function offsetSeconds(expr, consts = new Map()) {
 // A type where a value would be: the attribute declared, not written.
 const DECLARATION = /^(?:int|float|str|bytes|bool|number|Number|string|bigint|Decimal|long|Long|Integer|int64|uint64|int32|datetime|Optional\[[^\]]*\]|[\w.\[\]]+\s*\|\s*None)$/;
 
+/**
+ * Identifiers the application source assigns the attribute's name as a string literal
+ * (`TTL_ATTR = "expires_at"`, `const TTL_ATTR = 'expires_at'`): a write keyed by one is a write of
+ * the attribute.
+ */
+function keyConstants(files, attr) {
+  const names = new Set();
+  const re = new RegExp(`(?:^|[\\s;])(?:(?:export|const|let|var|final|static|private|public|readonly|val)\\s+)*(?:[\\w.<>?]+\\s+)?([A-Za-z_]\\w*)\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?=\\s*["'\`]${escape(attr)}["'\`]`, "gm");
+  for (const f of files) for (const m of f.text.matchAll(re)) names.add(m[1]);
+  return names;
+}
+
 // Where the attribute's name is written as a key: `"expires_at": `, `['expires_at'] = `,
 // `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment).
-function writesIn(text, attr) {
+function writesIn(text, attr, keys = new Set()) {
   const a = escape(attr);
   const out = [];
+  // A constant holding the name, as a key: `TTL_ATTR: …`, `[TTL_ATTR] = …`, `[TTL_ATTR]: …`,
+  // `.put(TTL_ATTR, …)`.
+  const keyForms = [...keys].flatMap((k) => {
+    const n = escape(k);
+    return [
+      new RegExp(`(?<![\\w."'])${n}\\s*:(?!:)\\s*`, "g"),
+      new RegExp(`\\[\\s*${n}\\s*\\]\\s*(?::|=(?!=))\\s*`, "g"),
+      new RegExp(`\\.(?:put|Add|set|with|withNumber|item)\\(\\s*${n}\\s*,\\s*`, "g"),
+    ];
+  });
   const forms = [
+    ...keyForms,
     new RegExp(`["'\`]${a}["'\`]\\s*\\]?\\s*(?::|=(?!=)|=>)\\s*`, "g"),
     new RegExp(`\\.(?:put|Add|set|with|withNumber|item)\\(\\s*["']${a}["']\\s*,\\s*`, "g"),
     new RegExp(`(?<![\\w."'])${a}\\s*(?::(?!:)|=(?!=))\\s*`, "g"),
@@ -267,15 +294,18 @@ function writesIn(text, attr) {
 export function ttlHorizon(projectDir, attr) {
   const files = walk(projectDir, [], projectDir, TEST_EXT).filter((f) => !isTestFile(f.rel, f.text) && ![".tf", ".tfvars", ".yaml", ".yml", ".sql"].includes(path.extname(f.rel)));
   const writes = [];
+  const keys = keyConstants(files, attr);
   for (const f of files) {
-    if (!f.text.includes(attr)) continue;
+    if (!f.text.includes(attr) && ![...keys].some((k) => f.text.includes(k))) continue;
     // Whole-line comments blanked, not dropped, so the line numbers stay the file's; a comment after
     // code is cut off, so its `.AddDays(90)` is not read as part of the expiry.
     const text = f.text.split("\n").map((l) => (/^\s*(?:#|\/\/|\*|\/\*)/.test(l) ? "" : trailingCommentCut(l))).join("\n");
     const consts = fileConstants(text);
-    for (const w of writesIn(text, attr)) {
+    for (const w of writesIn(text, attr, keys)) {
       // A declaration, not a write: `expires_at: int` in a dataclass or a model, `expires_at: number;`.
       if (DECLARATION.test(w.expr)) continue;
+      // The constant's own assignment (`TTL_ATTR: Final = "expires_at"`) names the key, and writes nothing.
+      if (/^(?:[\w.\[\]]+\s*=\s*)?["'`][^"'`]*["'`]$/.test(w.expr.trim())) continue;
       // An annotation with a default (`expires_at: int = …`) writes the default; a pydantic or
       // SQLModel `Field(...)` writes its `default=` or `default_factory=`, and with neither is a
       // declaration.
