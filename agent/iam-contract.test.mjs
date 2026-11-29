@@ -6,6 +6,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { iamContractFailures, checkIrsa, checkManagedPolicies } from "./iam-contract.mjs";
+import { classifyAdvisory } from "../lib/advisory-classes.mjs";
 
 function run(files, fn) {
   const dir = mkdtempSync(path.join(tmpdir(), "iam-"));
@@ -343,4 +344,94 @@ test("a ServiceAccount in a Helm template is not read, and the check says so", (
   assert.match(alone.unknown, /no ServiceAccount declares an IRSA role annotation, in YAML or in Terraform \(1 YAML file\(s\) were not read: chart\/templates\/sa\.yaml, a Helm or Go template/);
   const { advisories } = run({ "chart/templates/sa.yaml": tmpl, "k8s/sa.yaml": sa("arn:aws:iam::123456789012:role/app-role") }, iamContractFailures);
   assert.ok(advisories.some((a) => /^iam: 1 YAML file\(s\) were not read — chart\/templates\/sa\.yaml \(a Helm or Go template.*An IRSA annotation in them was not checked/.test(a)), advisories.join("\n"));
+});
+
+// --- a trust policy written as a data "aws_iam_policy_document" ---------------------------------
+
+// The way most AWS Terraform writes a trust: the statement in a data source, the role naming its
+// `.json`. Reading only the role's text, the check found neither half and blocked a correct trust
+// as one that "names neither a Federated principal nor sts:AssumeRoleWithWebIdentity".
+const appSa = (name = "app") =>
+  `apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: ${name}\n  namespace: default\n  annotations:\n` +
+  "    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/app\n";
+const OIDC = 'resource "aws_iam_openid_connect_provider" "eks" {\n  url            = "https://oidc.example"\n  client_id_list = ["sts.amazonaws.com"]\n}\n';
+const trustDoc = ({ head = "", action = "sts:AssumeRoleWithWebIdentity", type = "Federated", id = "aws_iam_openid_connect_provider.eks.arn", sub = "system:serviceaccount:default:app" } = {}) =>
+  `data "aws_iam_policy_document" "trust" {\n${head}  statement {\n    actions = ["${action}"]\n    principals {\n      type        = "${type}"\n      identifiers = [${id}]\n    }\n` +
+  `    condition {\n      test     = "StringEquals"\n      variable = "oidc.example:sub"\n      values   = ["${sub}"]\n    }\n  }\n}\n`;
+const docRole = (ref = "data.aws_iam_policy_document.trust.json") => `resource "aws_iam_role" "app" {\n  name               = "app"\n  assume_role_policy = ${ref}\n}\n`;
+const EKS_MODULE = 'module "eks" {\n  source  = "terraform-aws-modules/eks/aws"\n  version = "~> 20.0"\n}\n';
+
+test("a trust policy in a data aws_iam_policy_document is followed from the role", () => {
+  const r = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + trustDoc() + docRole() }, iamContractFailures);
+  assert.deepEqual(r, { failures: [], advisories: [] });
+});
+
+test("a document indexed by a for_each key, with each.key in its :sub, and the provider from the EKS module", () => {
+  const tf = EKS_MODULE + trustDoc({ head: '  for_each = toset(["app"])\n', id: "module.eks.oidc_provider_arn", sub: "system:serviceaccount:default:${each.key}" }) + docRole('data.aws_iam_policy_document.trust["app"].json');
+  assert.deepEqual(run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": tf }, iamContractFailures), { failures: [], advisories: [] });
+  // The key is what the :sub is compared on: the same document indexed by another key pins another ServiceAccount.
+  const other = EKS_MODULE + trustDoc({ head: '  for_each = toset(["app", "other"])\n', id: "module.eks.oidc_provider_arn", sub: "system:serviceaccount:default:${each.key}" }) + docRole('data.aws_iam_policy_document.trust["other"].json');
+  const { failures } = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": other }, iamContractFailures);
+  assert.equal(failures.length, 1, failures.join("\n"));
+  assert.match(failures[0], /pins default:other, but the ServiceAccount is default:app/);
+});
+
+test("a document indexed by a count index is followed", () => {
+  const tf = OIDC + trustDoc({ head: "  count = 1\n" }) + docRole("data.aws_iam_policy_document.trust[0].json");
+  assert.deepEqual(run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": tf }, iamContractFailures), { failures: [], advisories: [] });
+});
+
+test("a wrong trust in a data document still blocks, each as it does inline", () => {
+  const cases = [
+    [trustDoc({ action: "sts:AssumeRole", type: "Service", id: '"ec2.amazonaws.com"' }), /trusts the service principal ec2\.amazonaws\.com/],
+    [trustDoc({ action: "sts:AssumeRole" }), /names a Federated principal but allows sts:AssumeRole rather than/],
+    [trustDoc({ sub: "system:serviceaccount:default:other" }), /pins default:other, but the ServiceAccount is default:app/],
+    [trustDoc({ action: "sts:AssumeRole", type: "AWS", id: '"arn:aws:iam::123456789012:root"' }), /names neither a Federated principal nor sts:AssumeRoleWithWebIdentity/],
+  ];
+  for (const [doc, want] of cases) {
+    const { failures } = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + doc + docRole() }, iamContractFailures);
+    assert.equal(failures.length, 1, `${want}: ${failures.join("\n")}`);
+    assert.match(failures[0], want);
+  }
+  // A Service principal blocks even when the action is a variable the check does not follow, and
+  // so does an AWS principal, in a document or inline, when the rest is a reference.
+  const { failures } = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + trustDoc({ type: "Service", id: '"ec2.amazonaws.com"' }).replace('["sts:AssumeRoleWithWebIdentity"]', "var.actions") + docRole() }, iamContractFailures);
+  assert.match(failures.join("\n"), /trusts the service principal ec2\.amazonaws\.com/);
+  const aws = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + trustDoc({ type: "AWS", id: "var.account_root" }).replace('["sts:AssumeRoleWithWebIdentity"]', "var.actions") + docRole() }, iamContractFailures);
+  assert.match(aws.failures.join("\n"), /names neither a Federated principal nor sts:AssumeRoleWithWebIdentity/);
+  const inlineAws = 'resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({\n    Statement = [{ Action = var.action, Effect = "Allow", Principal = { AWS = var.account_root } }]\n  })\n}\n';
+  assert.match(run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + inlineAws }, iamContractFailures).failures.join("\n"), /names neither/);
+});
+
+test("a trust this check cannot follow is reported as not read, not as naming neither", () => {
+  for (const ref of ["module.irsa.trust_json", "var.trust_policy", "jsonencode(local.trust)", "data.aws_iam_policy_document.elsewhere.json"]) {
+    const { failures, advisories } = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + docRole(ref) }, iamContractFailures);
+    assert.deepEqual(failures, [], ref);
+    assert.equal(advisories.length, 1, `${ref}: ${advisories.join("\n")}`);
+    assert.match(advisories[0], /^iam: 1 trust policy of a role annotated onto a ServiceAccount was not read — ServiceAccount\/app .*Whether a pod can assume the role was not checked/, ref);
+    // In factory mode it is not-checked, which blocks: nothing judged the trust.
+    assert.equal(classifyAdvisory(advisories[0]).id, "iam-trust-unread", ref);
+  }
+  // A document beside the role whose principal type is a variable.
+  const { failures, advisories } = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + trustDoc().replace('"Federated"', "var.principal_type") + docRole() }, iamContractFailures);
+  assert.deepEqual(failures, []);
+  assert.match(advisories.join("\n"), /was not read — .*data\.aws_iam_policy_document\.trust, whose principal or action is a reference/);
+  // The same document in another module's directory is not the one the role names.
+  const away = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": OIDC + docRole(), "modules/x/trust.tf": trustDoc() }, iamContractFailures);
+  assert.deepEqual(away.failures, []);
+  assert.match(away.advisories.join("\n"), /a policy document not defined beside the role/);
+});
+
+test("the OIDC provider is not called absent when a module may create it", () => {
+  const broken = trustDoc({ action: "sts:AssumeRole", type: "Service", id: '"ec2.amazonaws.com"' }) + docRole();
+  const none = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": broken }, iamContractFailures);
+  assert.match(none.failures[0], /no aws_iam_openid_connect_provider resource anywhere/);
+  for (const mod of [EKS_MODULE, 'module "cluster" {\n  source = "./modules/cluster"\n}\n']) {
+    const { failures } = run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": mod + broken }, iamContractFailures);
+    assert.equal(failures.length, 1);
+    assert.doesNotMatch(failures[0], /no aws_iam_openid_connect_provider/);
+  }
+  // The EKS module creates the provider unless IRSA is turned off.
+  assert.equal(run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": EKS_MODULE + broken }, checkIrsa).hasOidcProvider, true);
+  assert.equal(run({ "k8s/sa.yaml": appSa(), "terraform/main.tf": EKS_MODULE.replace("}", "  enable_irsa = false\n}") + broken }, checkIrsa).hasOidcProvider, false);
 });

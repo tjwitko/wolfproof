@@ -1254,6 +1254,29 @@ An option that takes a value given it as the next word (`--factory --base HEAD`)
 it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof init`, `known` and
 `review` refused one too many already.
 
+### After v1.19.2
+
+**After v1.19.2: an IRSA trust written in a `data "aws_iam_policy_document"` is read.** The IAM
+contract check read a role's trust policy from the text of its `aws_iam_role` block only, so a role
+written `assume_role_policy = data.aws_iam_policy_document.trust.json` blocked as one that "names
+neither a Federated principal nor sts:AssumeRoleWithWebIdentity", although the document names both.
+The document beside the role is followed now, including one indexed by a `for_each` key
+(`trust["app"]`) or a `count` index, and `each.key` in its `:sub` condition is that key. Can turn a
+blocked run green. Measured at `iamContractFailures`:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| a ServiceAccount `app` annotated with role `app`, whose trust is a data document allowing `sts:AssumeRoleWithWebIdentity` from a Federated OIDC provider, `:sub` `system:serviceaccount:default:app` | blocks | clean |
+| the same written with `for_each = toset(["app"])`, `${each.key}` in the `:sub`, referenced as `trust["app"]`, the provider from `module.eks.oidc_provider_arn` | blocks | clean |
+| the same document indexed by `"other"`, pinning `default:other` | blocks (names neither) | blocks (names a ServiceAccount that does not exist) |
+| a data document with a Service principal, or a Federated one with plain `sts:AssumeRole`, or an `AWS` principal | blocks (names neither) | blocks, saying which |
+| `assume_role_policy` a module output, a variable or a `jsonencode` of a local | blocks (names neither) | advisory: the trust was not read; blocks in factory mode |
+
+A configuration using `terraform-aws-modules/eks`, which creates the cluster's OIDC provider while
+`enable_irsa` is on, or any other module, is no longer told it has no
+`aws_iam_openid_connect_provider`. Of the 34 calibration checkouts, the four controls, wolfproof and
+the 13 corpus deliverables, none changes.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

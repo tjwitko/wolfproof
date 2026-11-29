@@ -8,7 +8,7 @@ import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { hclResources, hclBlocks, hclAttr, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
+import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
 import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -239,6 +239,119 @@ function terraformRoles(projectDir) {
 const WEB_IDENTITY = /sts:AssumeRoleWithWebIdentity/;
 const FEDERATED_PRINCIPAL = /\bFederated\b/;
 const SERVICE_PRINCIPAL = /\bService\s*=\s*"([^"]+)"|"Service"\s*:\s*"([^"]+)"/;
+// A principal of a kind a pod can never use, named as a literal: `AWS = ...`, `"AWS": ...`,
+// `type = "AWS"`, a `"*"` principal. With one in view the trust is wrong whatever else is a reference.
+const OTHER_PRINCIPAL = /\b(?:AWS|CanonicalUser)\s*=|"(?:AWS|CanonicalUser)"\s*:|\btype\s*=\s*"(?:AWS|CanonicalUser|\*)"|\bPrincipal\s*=\s*"\*"|"Principal"\s*:\s*"\*"/;
+// Any STS action written as a literal.
+const STS_ACTION = /sts:[\w*]+/;
+
+/** The service a trust names, inline (`Service = "ec2.amazonaws.com"`) or in a policy document's
+ *  `principals { type = "Service" identifiers = [...] }`. */
+function servicePrincipal(text) {
+  const inline = SERVICE_PRINCIPAL.exec(text);
+  if (inline) return inline[1] || inline[2];
+  for (const p of hclBlocks(text, "principals")) {
+    if (hclAttr(p, "type") !== "Service") continue;
+    const id = /\bidentifiers\s*=\s*\[\s*"([^"]+)"/.exec(p);
+    return id ? id[1] : "Service";
+  }
+  return null;
+}
+
+// Most Terraform does not write a trust policy in the role. It writes
+// `assume_role_policy = data.aws_iam_policy_document.trust.json` and the statement in the data
+// source, so a check that reads only the role's own text finds neither half of a correct trust and
+// calls it one that "names neither". The document is followed, in the role's own directory (a data
+// source is local to its module), including one indexed by a `for_each` key or a `count` index,
+// whose `each.key` or `count.index` in a `:sub` condition is that key.
+const TRUST_DOCUMENT_REF = /^data\.aws_iam_policy_document\.([\w-]+)(?:\[\s*(?:"([^"]*)"|(\d+)|([^\]]+?))\s*\])?\.json$/;
+const INCLUDED_DOCUMENT = /data\.aws_iam_policy_document\.([\w-]+)(?:\[\s*(?:"([^"]*)"|(\d+)|[^\]]+?)\s*\])?\.json/g;
+// What a trust can be built from that this check does not follow: a variable, a local, a module
+// output, an each/count value, a file read at plan time. Looked for only in the trust itself.
+const UNFOLLOWED_REFERENCE = /(?:^|[^\w."'\/:-])(?:var|local|module|data|each|count)\.[\w-]+|\b(?:file|templatefile)\s*\(/;
+
+/** `<attr> = <expression>` in an HCL body: to the end of the line, or of the bracket or heredoc
+ *  the expression opens. */
+function attrExpression(body, attr) {
+  const m = new RegExp(`\\b${attr}\\s*=\\s*`).exec(body);
+  if (!m) return null;
+  const start = m.index + m[0].length;
+  const heredoc = /^<<-?\s*(\w+)[^\n]*\n/.exec(body.slice(start));
+  if (heredoc) {
+    const end = new RegExp(`\\n\\s*${heredoc[1]}\\s*(\\n|$)`).exec(body.slice(start));
+    return body.slice(start, end ? start + end.index : body.length);
+  }
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < body.length; i++) {
+    const c = body[i];
+    if (c === '"' && body[i - 1] !== "\\") inString = !inString;
+    if (inString) continue;
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (c === "\n" && depth <= 0) return body.slice(start, i);
+  }
+  return body.slice(start);
+}
+
+/** The bodies of every top-level `<kind> "<label>" { … }` block, such as `module "eks" { … }`. */
+function hclBlocksNamed(text, kind) {
+  const out = [];
+  const re = new RegExp(`(?:^|\\n)\\s*${kind}\\s+"[\\w-]+"\\s*\\{`, "g");
+  let m;
+  while ((m = re.exec(text))) {
+    const body = blockAt(text, m.index + m[0].length - 1);
+    if (body !== null) out.push(body);
+  }
+  return out;
+}
+
+/** Every `data "aws_iam_policy_document"` block, keyed by its directory and label. */
+function policyDocuments(projectDir) {
+  const docs = new Map();
+  for (const f of walkFiles(projectDir, [".tf"])) {
+    const re = /data\s+"aws_iam_policy_document"\s+"([\w-]+)"\s*\{/g;
+    let m;
+    while ((m = re.exec(f.text))) {
+      const body = blockAt(f.text, m.index + m[0].length - 1);
+      if (body !== null) docs.set(`${path.dirname(f.rel)}\0${m[1]}`, { file: f.rel, label: m[1], body });
+    }
+  }
+  return docs;
+}
+
+/** A document's text with a `for_each` key or `count` index put in for each.key / count.index. */
+function documentText(doc, key, index) {
+  let text = doc.body;
+  // `"…:${each.key}"` inside a string, and a bare `each.key` as a string of its own.
+  if (key !== undefined) text = text.replace(/\$\{\s*each\.(?:key|value)\s*\}/g, key).replace(/\beach\.(?:key|value)\b/g, JSON.stringify(key));
+  if (index !== undefined) text = text.replace(/\$\{\s*count\.index\s*\}/g, index).replace(/\bcount\.index\b/g, index);
+  return text;
+}
+
+/**
+ * The text a role's trust is judged on, and whether it could be read. Inline (`jsonencode({...})`,
+ * a heredoc), it is the role's own text, as it always was. A reference to a policy document beside
+ * the role is followed, with the documents it pulls in through `source_policy_documents` or
+ * `override_policy_documents`. `followed` names the document when one was.
+ */
+function trustOf(role, docs, defaults) {
+  const expr = attrExpression(role.body, "assume_role_policy")?.trim() ?? null;
+  const ref = expr ? TRUST_DOCUMENT_REF.exec(expr) : null;
+  if (!ref) return { text: role.body, expr, followed: null };
+  const dir = path.dirname(role.file);
+  const doc = docs.get(`${dir}\0${ref[1]}`);
+  if (!doc) return { text: "", expr, followed: null, missing: true };
+  let text = documentText(doc, ref[2], ref[3]);
+  const seen = new Set([ref[1]]);
+  for (const inc of [...text.matchAll(INCLUDED_DOCUMENT)]) {
+    if (seen.has(inc[1])) continue;
+    seen.add(inc[1]);
+    const other = docs.get(`${dir}\0${inc[1]}`);
+    if (other) text += `\n${documentText(other, inc[2], inc[3])}`;
+  }
+  return { text: resolveInterpolation(text, defaults), expr, followed: doc };
+}
 
 // ServiceAccounts declared through Terraform rather than as YAML. A project managing its cluster
 // from Terraform had no IRSA annotation this check could see, so neither the trust-policy verdict
@@ -290,17 +403,28 @@ export function checkIrsa(projectDir) {
       unmatched: [],
       mismatchedSubject: [],
       malformed: [],
+      unreadTrust: [],
       unread,
     };
 
   const roles = terraformRoles(projectDir);
-  const hasOidcProvider = walkFiles(projectDir, [".tf"]).some((f) =>
-    /resource\s+"aws_iam_openid_connect_provider"/.test(f.text)
+  const docs = policyDocuments(projectDir);
+  const defaults = variableDefaults(projectDir);
+  const tf = walkFiles(projectDir, [".tf"]);
+  // terraform-aws-modules/eks creates the cluster's OIDC provider itself while `enable_irsa` is on,
+  // which is its default, so a project using it has a provider and no resource for it.
+  const eksModuleProvider = tf.some((f) =>
+    hclBlocksNamed(f.text, "module").some((b) => /\bsource\s*=\s*"[^"]*terraform-aws-modules\/(?:eks\/aws|terraform-aws-eks)\b/.test(b) && !/\benable_irsa\s*=\s*false\b/.test(b))
   );
+  const hasOidcProvider = eksModuleProvider || tf.some((f) => /resource\s+"aws_iam_openid_connect_provider"/.test(f.text));
+  // Another module may create one as well; this check does not read modules, so it does not say a
+  // configuration that uses one has no provider.
+  const usesModules = tf.some((f) => /^\s*module\s+"[\w-]+"\s*\{/m.test(f.text));
 
   const broken = [];
   const unmatched = [];
   const mismatchedSubject = [];
+  const unreadTrust = [];
 
   // A ${...} value is already reported by the k8s manifest check, which owns unexpanded
   // interpolation wherever it appears. Reporting it here too would give one defect two names and
@@ -312,8 +436,13 @@ export function checkIrsa(projectDir) {
       unmatched.push(a);
       continue;
     }
-    const federated = FEDERATED_PRINCIPAL.test(role.body);
-    const webIdentity = WEB_IDENTITY.test(role.body);
+    const trust = trustOf(role, docs, defaults);
+    if (trust.missing) {
+      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "a policy document not defined beside the role" });
+      continue;
+    }
+    const federated = FEDERATED_PRINCIPAL.test(trust.text);
+    const webIdentity = WEB_IDENTITY.test(trust.text);
     if (webIdentity && federated) {
       // Right shape, wrong subject. The condition pins one ServiceAccount by name; if that is not
       // the ServiceAccount carrying the annotation, the projected token's `sub` never matches and
@@ -321,7 +450,7 @@ export function checkIrsa(projectDir) {
       // object, since a pod-template annotation does not tell us the account's own name.
       if (a.saName) {
         SUB_CONDITION.lastIndex = 0;
-        const subs = [...role.body.matchAll(SUB_CONDITION)].map((x) => `${x[1]}:${x[2]}`);
+        const subs = [...trust.text.matchAll(SUB_CONDITION)].map((x) => `${x[1]}:${x[2]}`);
         const expected = `${a.saNamespace}:${a.saName}`;
         if (subs.length > 0 && !subs.includes(expected)) {
           mismatchedSubject.push({ ...a, roleFile: role.file, expected, found: subs });
@@ -335,16 +464,29 @@ export function checkIrsa(projectDir) {
     // principal paired with plain sts:AssumeRole names the right party for the wrong call --
     // graded on a real deliverable, where reporting it as "no recognisable principal" would have
     // sent someone looking for a missing principal that was already there.
-    const svc = SERVICE_PRINCIPAL.exec(role.body);
+    const svc = servicePrincipal(trust.text);
+    // A half that is missing from the text may be behind something this check does not follow: a
+    // variable, a local, a module output. Then the trust was not read, which is not the same as
+    // naming neither, and it is reported as not read. Only two cases are: no principal of any kind
+    // in view, or a Federated principal whose actions are not in view. A Service, AWS or "*"
+    // principal is wrong for a pod whatever the action, and a Federated one with a literal STS
+    // action other than sts:AssumeRoleWithWebIdentity is wrong as written, so neither is taken for
+    // unread.
+    const principalUnseen = !federated && !svc && !OTHER_PRINCIPAL.test(trust.text);
+    const actionUnseen = federated && !STS_ACTION.test(trust.text);
+    if ((principalUnseen || actionUnseen) && UNFOLLOWED_REFERENCE.test(trust.followed ? trust.text : trust.expr ?? "")) {
+      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: trust.followed ? `data.aws_iam_policy_document.${trust.followed.label}, whose principal or action is a reference` : "a reference this check does not follow" });
+      continue;
+    }
     const reason = federated
       ? "names a Federated principal but allows sts:AssumeRole rather than sts:AssumeRoleWithWebIdentity"
       : svc
-        ? `trusts the service principal ${svc[1] || svc[2]}, which is an EC2 instance-profile trust`
+        ? `trusts the service principal ${svc}, which is an EC2 instance-profile trust`
         : "names neither a Federated principal nor sts:AssumeRoleWithWebIdentity";
     broken.push({ ...a, roleFile: role.file, reason, hasOidcProvider });
   }
   const definesRoles = roles.length > 0;
-  return { ran: true, unknown: null, broken, unmatched, mismatchedSubject, malformed, definesRoles, hasOidcProvider, unread };
+  return { ran: true, unknown: null, broken, unmatched, mismatchedSubject, malformed, unreadTrust, definesRoles, hasOidcProvider, usesModules, unread };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -383,7 +525,7 @@ export function iamContractFailures(projectDir) {
     const list = irsa.broken
       .map((b) => `${b.where} (${b.file}) -> role "${b.role}" in ${b.roleFile}, which ${b.reason}`)
       .join("; ");
-    const oidcNote = irsa.hasOidcProvider
+    const oidcNote = irsa.hasOidcProvider || irsa.usesModules
       ? ""
       : ` There is also no aws_iam_openid_connect_provider resource anywhere in the configuration, so ` +
         `the cluster has no OIDC provider for such a trust policy to name.`;
@@ -395,6 +537,15 @@ export function iamContractFailures(projectDir) {
         `uses and cannot be assumed by a pod. Both artifacts look right on their own -- the ` +
         `annotation names a real role, the role exists -- and the defect is only in the gap, so ` +
         `nothing else here reports it. The pod gets no credentials and every AWS call fails.${oidcNote}`
+    );
+  }
+  if (irsa.ran && irsa.unreadTrust.length > 0) {
+    const list = irsa.unreadTrust.map((u) => `${u.where} (${u.file}) -> role "${u.role}" in ${u.roleFile}, assume_role_policy = ${(u.expr || "").split("\n")[0].slice(0, 120)} (${u.why})`).join("; ");
+    advisories.push(
+      `iam: ${irsa.unreadTrust.length} trust ${irsa.unreadTrust.length === 1 ? "policy" : "policies"} of a role annotated onto a ServiceAccount ${irsa.unreadTrust.length === 1 ? "was" : "were"} not read — ${list}. ` +
+        `Whether a pod can assume the role was not checked. Write the trust inline, or in a data ` +
+        `"aws_iam_policy_document" beside the role whose principal type and actions are literals, ` +
+        `for the check to read it.`
     );
   }
   if (irsa.ran && irsa.malformed.length > 0) {
