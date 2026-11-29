@@ -2941,7 +2941,7 @@ is handing the bytes to `scan_content`, which has no file name: measured, a PNG 
 a token, and a NUL followed by a token, are both found. A PDF or ZIP header is still skipped, so
 those would keep blocking. A real image would then pass without an approval.
 
-### 39. A lockfile in a directory above a manifest taken to cover it, whatever it held — fixed after v1.19.1
+### 39. A lockfile in a directory above a manifest taken to cover it, whatever it held — fixed in v1.19.2
 
 The no-lockfile check blocks a manifest that declares dependencies with no lockfile the scanner can
 read, and scans a `package.json` with none at the lowest version each range allows. It took a

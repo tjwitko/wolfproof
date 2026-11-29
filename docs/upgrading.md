@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.19.1
+wolfproof 1.19.2
   terraform-guard  v1.1.3  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.0.4  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.19.1
-- uses: tjwitko/wolfproof@v1.19.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.19.2
+- uses: tjwitko/wolfproof@v1.19.2
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.19.1
+npm install --save-dev github:tjwitko/wolfproof#v1.19.2
 ```
 
 ## 3. Refresh what setup wrote
@@ -1211,9 +1211,9 @@ Over the first-parent history of wolfproof and its four controls, flask and flas
 against its parent, no change is judged differently from v1.19.0; the 34 calibration checkouts,
 each against an empty base, have the same 1,918 findings.
 
-### After v1.19.1
+### In v1.19.2
 
-**After v1.19.1: a manifest under a lockfile that does not hold it is a manifest with no lockfile.**
+**In v1.19.2: a manifest under a lockfile that does not hold it is a manifest with no lockfile.**
 A lockfile in a directory above a manifest covered it, whatever that lockfile held. Now it covers it
 only where that directory names the manifest's as a workspace member (`workspaces` or
 `pnpm-workspace.yaml` for npm, yarn, pnpm and bun; `[tool.uv.workspace]` for `uv.lock`), a
@@ -1242,12 +1242,12 @@ project gains a finding: flask's `examples/javascript` and `examples/tutorial`, 
 exit 1 already. Commit a lockfile beside the manifest, or name its directory in the root's workspace,
 and exclude any other, without an extglob.
 
-**After v1.19.1: the specs a `package.json` with no lockfile could not be checked at are printed
+**In v1.19.2: the specs a `package.json` with no lockfile could not be checked at are printed
 without credentials.** The line that lists them printed each as written, so a git URL with a token
 (`git+https://<token>@github.com/corp/lib.git`) printed the token, in both modes. A URL's user,
 password, token and query are left out now. The verdict is the same, exit 1 at both versions.
 
-**After v1.19.1: a third positional argument is a usage error.** `wolfproof <project> task.txt
+**In v1.19.2: a third positional argument is a usage error.** `wolfproof <project> task.txt
 extra` ran as if `extra` were not there and reported on the project, exit 0 or 1 as it stood. It is
 **exit 2** now, with a usage line, as an option the gate does not define has been since v1.17.0.
 An option that takes a value given it as the next word (`--factory --base HEAD`) is still told that
