@@ -1084,3 +1084,36 @@ test("a short TTL names the writes that are short, and an unread attribute_name 
   assert.deepEqual(find(ORDERS_TF, { "app/a.py": write(90) }), []);
   assert.deepEqual(find(`variable "ttl_attr" {\n  default = "expires_at"\n}\n${unread("var.ttl_attr")}`, { "app/a.py": write(90) }), []);
 });
+
+// From the reviewer's comment on 570c59f, and its neighbours: a constant, or a variable, given another
+// value some way the reader did not look for.
+test("a name changed in any way after its first value is not read as that value", () => {
+  const py = (m) => ({ "app/a.py": `import time\ndays = 90\n${m}\nITEM = {"expires_at": int(time.time()) + days * 86400}\n` });
+  const js = (m) => ({ "src/a.js": `let days = 90;\n${m}\nexport const i = { expires_at: Math.floor(Date.now() / 1000) + days * 86400 };\n` });
+  const held = (m) => ({ "app/a.py": `import time\nexp = int(time.time()) + 90 * 86400\n${m}\nITEM = {"expires_at": exp}\n` });
+  const D90 = "Math.floor(Date.now() / 1000) + 90 * 86400";
+  const changed = [
+    ...["days -= 89", "days *= 0", "days //= 90", "days **= 0", "days >>= 5", "if trial: days = 1", "f((days := 1))", "from limits import days", "from limits import (\n    other,\n    days,\n)", "def days():\n    return 1"].map(py),
+    ...["days++;", "--days;", "if (trial) days = 1;", "days ??= 1;", "days &&= 1;", "days >>>= 5;", "foo(); days = 1;", 'import { x, days } from "./l";'].map(js),
+    ...["exp //= 90", "exp -= 5", "if trial: exp = 5"].map(held),
+    { "src/a.js": `let exp = ${D90};\n--exp;\nitem.put("expires_at", exp);\n` },
+    { "src/a.js": `let exp = ${D90}\n  - 89 * 86400 + grace;\nitem.put("expires_at", exp);\n` },
+    { "svc/a.cs": 'int days = 90;\nFoo(out days);\nitem["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.AddDays(days).ToUnixTimeSeconds().ToString() };\n' },
+    { "main.go": 'days := 90\nparse(&days)\nitem["expires_at"] = time.Now().AddDate(0, 0, days).Unix()\n' },
+    { "src/main/java/O.java": 'class O {\n  int days = 90;\n  void t() { this.days = 1; }\n  void p() { item.put("expires_at", Instant.now().plus(days, ChronoUnit.DAYS).getEpochSecond()); }\n}\n' },
+  ];
+  const read = [
+    py(""),
+    py("if days <= 5 or days == 3: pass"),
+    py("log(level=1, days=days)"),
+    js("if (days >= 3) foo(days);"),
+    { "src/a.js": "const days = 45\n  + 45;\nexport const i = { expires_at: Math.floor(Date.now() / 1000) + days * 86400 };\n" },
+    { "app/a.py": 'import time\nfrom datetime import datetime, timedelta\ndays = 90\nITEM = {"expires_at": int((datetime.now() + timedelta(days=days)).timestamp())}\n' },
+    { "src/main/java/O.java": 'class O {\n  private static final int DAYS = 90;\n  void p() { item.put("expires_at", Instant.now().plus(DAYS, ChronoUnit.DAYS).getEpochSecond()); }\n}\n' },
+  ];
+  const find = (files) => run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => expiryFindings(retentionFailures(dir, { requiredDays: 90 })));
+  for (const files of changed) assert.match(find(files)[0] ?? "", /deletes items on a horizon this check could not establish/, JSON.stringify(files));
+  for (const files of read) assert.deepEqual(find(files), [], JSON.stringify(files));
+  // A value that goes on to the next line is the whole of it.
+  assert.match(find({ "src/a.js": "let days = 90\n  - 89;\nexport const i = { expires_at: Math.floor(Date.now() / 1000) + days * 86400 };\n" })[0], /items expire 1 day\(s\)/);
+});

@@ -347,7 +347,7 @@ only when all of it is a form this reads:
   `timedelta(days=N)`, `TimeSpan.FromDays(N)`, `Duration.ofDays(N)`, `N * time.Hour`, `.AddDays(N)`,
   `.Add(d)`, `.AddDate(y, m, d)`, `.plus(N, ChronoUnit.DAYS)`, `.plusDays(N)` and the same subtracted;
 - arithmetic on numbers and on constants every statement-level assignment of which, in the same
-  file, gives the same number, and which no parameter or loop there is named after;
+  file, gives the same number, and which is given no other value there (`days -= 89`, a parameter, a loop, an import);
 - wrappers that keep the value: `int(…)`, `str(…)`, `Math.floor(…)`, `.ToString()`, `.timestamp()`,
   `.ToUnixTimeSeconds()`, `.Unix()`, `.getEpochSecond()`, `new AttributeValue { N = … }`,
   `AttributeValue.fromN(…)` and the like.

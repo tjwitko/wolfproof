@@ -484,11 +484,16 @@ export function offsetSeconds(expr, consts = new Map()) {
  * is not a number here, is not a constant: which one the expiry reads is not known. Keyword arguments
  * (`timedelta(days=90)`) are not assignments.
  */
-export function fileConstants(text) {
+export function fileConstants(text, ext = "") {
   const consts = new Map();
-  const assignments = [...text.matchAll(/^[ \t]*(?:(?:export|const|let|var|final|static|private|public|protected|internal|readonly|val)\s+)*(?:[\w.<>?\[\]]+\s+)?([A-Za-z_]\w*)\s*(?::\s*[\w.<>?\[\]]+\s*)?:?=(?!=)\s*([^;\n]+)/gm)];
+  const assignments = [...text.matchAll(/^[ \t]*(?:(?:export|const|let|var|final|static|private|public|protected|internal|readonly|val)\s+)*(?:[\w.<>?\[\]]+\s+)?([A-Za-z_]\w*)\s*(?::\s*[\w.<>?\[\]]+\s*)?:?=(?!=)\s*([^;\n]+)/gmd)];
   const byName = new Map();
-  for (const [, name, rhs] of assignments) {
+  const statements = new Set();
+  for (const m of assignments) {
+    const name = m[1];
+    // To the end of the expression, which may be on the next line (`90` then `- 89`).
+    const rhs = expressionAt(text, m.indices[2][0], ext);
+    statements.add(m.indices[1][0]);
     if (!byName.has(name)) byName.set(name, []);
     byName.get(name).push(rhs.trim().replace(/[,]+\s*$/, ""));
   }
@@ -503,13 +508,22 @@ export function fileConstants(text) {
       if (vals.every((v) => v !== null) && vals.every((v) => v === vals[0])) consts.set(name, vals[0]);
     }
   }
+  // Whether a name is given a value anywhere but at those statements: in place (`days -= 89`, `days++`),
+  // in the middle of a line (`if (x) days = 1`), or as an object's (`this.days = 1`). A Python keyword
+  // argument is not an assignment.
+  const changed = (name) =>
+    assignmentsIn(text, name, true).some((a) => {
+      if (!/^:?=$/.test(a.op) || a.property) return true;
+      if (statements.has(a.start)) return false;
+      return !(a.op === "=" && ext === ".py" && bracketed(text)[a.start] === 1 && /[(,]\s{0,200}$/.test(text.slice(Math.max(0, a.start - 200), a.start)));
+    });
   // Which of them an expression can use: not one whose name, or a name it is built from, is bound
   // some other way in the file as well (a parameter of that name). Asked name by name, as needed.
   const bound = new Map();
   const usable = (name, seen = new Set()) => {
     if (seen.has(name)) return true;
     seen.add(name);
-    if (!bound.has(name)) bound.set(name, boundOtherwise(text, name));
+    if (!bound.has(name)) bound.set(name, boundOtherwise(text, name) || changed(name));
     if (bound.get(name)) return false;
     return byName.get(name).every((rhs) => (rhs.match(/[A-Za-z_]\w*/g) || []).every((n) => !consts.has(n) || usable(n, seen)));
   };
@@ -665,10 +679,24 @@ function expressionAt(text, at, ext = "") {
   return stop < text.length ? `${text.slice(at, stop)}\u0000` : text.slice(at);
 }
 
-/** The assignments of `name` in `region`: [{ op, at }], op "=" for a plain assignment. */
-function assignmentsIn(text, name) {
-  const re = new RegExp(`(?<![\\w.])${escape(name)}\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?([-+*/%&|^]?=(?!=)|:=|\\+\\+|--)`, "g");
-  return [...text.matchAll(re)].map((m) => ({ op: m[1], at: m.index + m[0].length }));
+const ASSIGN = "(?:\\*\\*|\\/\\/|<<|>>>?|\\?\\?|\\|\\||&&|[-+*/%&|^@])?=(?![=>])|:=|\\+\\+|--";
+
+/**
+ * Each place `text` gives `name` a value, by an operator after it or a `++` or `--` before it:
+ * [{ op, start, at, property }], op "=" or ":=" for a plain assignment, `at` the value. With
+ * `properties`, also where it is an object's (`this.name = …`).
+ */
+function assignmentsIn(text, name, properties = false) {
+  const n = escape(name);
+  const out = [];
+  for (const m of text.matchAll(new RegExp(`(?<!\\w)(\\.\\s*)?(${n})(?!\\w)\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?(${ASSIGN})`, "g"))) {
+    const start = m.index + (m[1]?.length ?? 0);
+    const property = m[1] !== undefined || /\.\s*$/.test(text.slice(Math.max(0, start - 5), start));
+    if (property && !properties) continue;
+    out.push({ op: m[3], start, at: m.index + m[0].length, property });
+  }
+  for (const m of text.matchAll(new RegExp(`(?:\\+\\+|--)\\s*(?:(?:this|self)\\.)?(${n})(?!\\w)`, "g"))) out.push({ op: m[0].slice(0, 2), start: m.index, at: m.index + m[0].length, property: false });
+  return out;
 }
 
 /**
@@ -692,11 +720,16 @@ function boundOtherwise(text, name) {
     const line = head.slice(head.lastIndexOf("\n") + 1);
     if (after.test(tail)) return true;
     if (/\bas\s+$/.test(line)) return true;
+    // Imported, or another kind of thing: `from limits import days`, `def days():`.
+    if (/^\s*(?:from\s+\S+\s+import|import)\b/.test(line) || /\b(?:def|class|function|func|fun|interface|enum|struct|import)\s+$/.test(line)) return true;
+    // Handed over to be written: `Foo(out days)`, `ref days`, `parse(&days)`.
+    if (/(?:\b(?:out|ref)\s+|(?:^|[(,])\s*&\s*)$/.test(line)) return true;
     // `for exp in`, `for (const exp of`, `for a, exp := range`: a loop names it before in, of, : or range.
     if (before.test(line) && /^[\w\s,)\]]*(?:\b(?:in|of|range)\b|:)/.test(tail) && !/\b(?:in|of|range)\b/.test(line.slice(line.search(/\b(?:for|foreach)\b/)))) return true;
     if (/^\s*[)\]}]?\s*(?::=|=(?![=>]))/.test(tail) && tuple.test(line)) return true;
     if (/^\s*[)\]}]\s*(?::=|=(?![=>]))/.test(tail) && /(?:^|[;({])\s*(?:(?:const|let|var)\s+)?[\[({][\w\s,.*:]*$/.test(line)) return true;
   }
+  for (const m of text.matchAll(/\bimport\s*(?:\(([^)]*)\)|\{([^}]*)\})/g)) if (new RegExp(`(?<![\\w.])${n}(?!\\w)`).test(m[1] ?? m[2])) return true;
   const item = new RegExp(`^(?:(?:final|val|var|ref|out|in|this)\\s+|@\\w+\\s+)*(?:[\\w<>\\[\\]?.]+\\s+)?\\*{0,2}${n}\\s*(?:[:?].*|\\s[\\w.*\\[\\]]+|=.*)?$`, "s");
   for (const m of text.matchAll(/\(([^()]*)\)(?=\s{0,20}(?::|\{|=>|->|throws\b|[*\w<>[\]?.]{1,80}\s{0,20}\{))/g)) {
     if (!m[1].includes(name)) continue;
@@ -926,7 +959,7 @@ export function ttlHorizon(projectDir, attr) {
     // Comments blanked, so a comment's `.AddDays(90)` is not read as part of the expiry.
     const ext = path.extname(f.rel);
     const text = withoutComments(f.text, ext);
-    const consts = fileConstants(text);
+    const consts = fileConstants(text, ext);
     const found = writesIn(text, attr, keys, ext);
     if (found === null) {
       unreadFiles.push(f.rel);
