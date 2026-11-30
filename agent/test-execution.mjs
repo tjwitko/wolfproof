@@ -28,6 +28,7 @@ import { isTestFile, TEST_EXT, walk } from "./source-files.mjs";
 import { jvmSuites, dotnetSuites, cargoSuites, phpSuites, rubySuites, COUNTS, FAILING } from "./test-runners.mjs";
 import { setting } from "../lib/settings.mjs";
 import { NO_BYTECODE } from "./python-bytecode.mjs";
+import { pytestMissingPackages, pytestSummary, installStep } from "./python-missing.mjs";
 
 const DEFAULT_TIMEOUT_S = 120;
 
@@ -88,7 +89,9 @@ export function detectSuites(projectDir) {
     suites.push(
       probe.status !== 0
         ? { environmental: true, unavailable: "the tests are Python and pytest is not installed here" }
-        : { label: "pytest", cmd: "python3", args: ["-m", "pytest", "-q"], cwd: projectDir, env: NO_BYTECODE }
+        : // -rfE: a line per failure and error with its message, which is what says a test failed
+          // on a package this Python does not have (agent/python-missing.mjs).
+          { label: "pytest", cmd: "python3", args: ["-m", "pytest", "-q", "-rfE"], cwd: projectDir, env: NO_BYTECODE, python: true }
     );
   }
 
@@ -336,7 +339,10 @@ function runSuite(suite, timeoutMs, limitNote) {
 
   const reports = suite.countsFrom ? suite.countsFrom(suite.cwd) : null;
   const counts = reports ? { passed: reports.passed, failed: reports.failed, total: reports.total } : parseCounts(output, suite.parser);
-  const failing = [...new Set([...(reports?.names || []), ...failingNames(output, suite.parser)])].slice(0, 12);
+  // pytest's names are its own FAILED lines, read whole: the general patterns take the `x = 'a b'`
+  // that heads a parametrized test's traceback for a failure mark, and cut a spaced id at its space.
+  const pytestFailed = suite.python ? pytestSummary(output).lines.filter((l) => l.kind === "FAILED").map((l) => l.id) : [];
+  const failing = pytestFailed.length ? pytestFailed.slice(0, 12) : [...new Set([...(reports?.names || []), ...failingNames(output, suite.parser)])].slice(0, 12);
 
   // A run that exits 0 and names no test ran no test, under every runner. It used to pass, with an
   // advisory saying the summary could not be parsed: dotnet test on an unrestored solution builds
@@ -361,7 +367,58 @@ function runSuite(suite, timeoutMs, limitNote) {
     output: output.slice(-4000),
     elapsedMs,
     timeoutMs,
+    // pytest's failures, each marked when it is a package the project declares and this Python
+    // does not have. Read from the whole output, not the 4000 characters kept above.
+    ...(suite.python && r.status !== 0 ? { python: pytestMissingPackages(output, suite.cwd) } : {}),
   };
+}
+
+/**
+ * The part of a pytest run that is a declared package this machine's Python does not have: null
+ * when there is none; otherwise the tests it stopped, the packages, where they are declared, and
+ * whether it is the whole of what failed. Whole only when every FAILED and ERROR line pytest printed
+ * is one, and they account for every failure it counted (or, with no count, for a collection it
+ * interrupted): one failure that is not, or one it did not print, and the run is judged as before.
+ */
+function missingPart(r) {
+  const py = r.python;
+  if (!py || !py.missing.length) return null;
+  const failedLines = py.lines.filter((l) => l.kind === "FAILED");
+  const missingFailed = py.missing.filter((l) => l.kind === "FAILED");
+  // And the ERROR lines are every error pytest counted: one it counted and printed no line for, or
+  // printed in a way not read, is not accounted for.
+  const errorLines = py.lines.filter((l) => l.kind === "ERROR").length;
+  const whole =
+    py.missing.length === py.lines.length &&
+    errorLines === (py.errors ?? 0) &&
+    (r.counts ? missingFailed.length === r.counts.failed && failedLines.length === r.counts.failed : py.interrupted);
+  const packages = [...new Set(py.missing.flatMap((l) => l.packages))].sort();
+  const manifests = [...new Set(py.missing.flatMap((l) => l.manifests))].sort();
+  const modules = [...new Set(py.missing.map((l) => l.module.split(".")[0]))].sort();
+  const steps = [...new Set(manifests.map(installStep))];
+  const what =
+    `${py.missing.length} ${py.interrupted && !r.counts ? "test file(s) could not be collected" : "test(s) could not run"} here: ` +
+    `${py.missing.length === 1 ? "it imports" : "they import"} ${modules.join(", ")}, which this project declares ` +
+    `(${packages.join(", ")} in ${manifests.join(", ")}) and the python3 this check ran has not installed. ` +
+    `This check never installs anything: install them before the gate, with ${steps.join(" or ")} in the same job`;
+  return { whole, what, ids: new Set(py.missing.map((l) => l.id)), missingFailed: missingFailed.length };
+}
+
+/** A sentence naming modules that were missing and are no package the project declares. */
+function unmappedNote(r) {
+  const u = r.python?.unmapped || [];
+  const inst = r.python?.installed || [];
+  return (
+    (u.length
+      ? `\n  No module named ${u.map((m) => `'${m}'`).join(", ")}: not counted as a package this machine lacks, because ` +
+        `no requirements*.txt, pyproject.toml, Pipfile or setup.cfg here declares ${u.length === 1 ? "it" : "them"}, by that name ` +
+        `or a known import name.`
+      : "") +
+    (inst.length
+      ? `\n  No module named ${inst.map((m) => `'${m}'`).join(", ")}: not counted as a package this machine lacks, because ` +
+        `the python3 this check ran finds the package, or could not be asked about it.`
+      : "")
+  );
 }
 
 /**
@@ -439,12 +496,43 @@ export function verdictFor(r) {
   const failedCount = c ? c.failed : null;
   const suiteFailed = failedCount !== null ? failedCount > 0 : r.exitCode !== 0;
 
+  // pytest failures that are a package the project declares and this Python lacks. All of them: a
+  // run that tested nothing that could fail, which is could-not-run, never a pass. Some of them: the
+  // rest still block, and the part that could not run is said beside them. When only the missing
+  // ones failed but pytest printed another line besides, the run is judged as before, whole.
+  const missing = suiteFailed ? missingPart(r) : null;
+  if (missing?.whole) {
+    const rest = c ? ` The other ${c.total - missing.missingFailed} of ${c.total} passed.` : "";
+    const unavailable = `under ${r.label}, ${missing.what}.${rest}`;
+    return {
+      failures: [],
+      advisories: [`tests: NOT EXECUTED — ${unavailable} Test files existing is not evidence that they pass, and the task asks for tests someone else can run.`],
+      couldNotRun: [unavailable],
+    };
+  }
+  if (missing && c && c.failed > missing.missingFailed) {
+    // From pytest's own lines, read whole: the general names pattern stops at a space, and a
+    // parametrized id holds one.
+    const failing = r.python.lines.filter((l) => l.kind === "FAILED" && !l.missing).map((l) => l.id).slice(0, 12);
+    const named = failing.length ? `\n  ${failing.join("\n  ")}` : "";
+    return {
+      failures: [
+        `tests: ${c.failed - missing.missingFailed} of ${c.total} test(s) FAILED under ${r.label}.${named}${unmappedNote(r)}\n` +
+          `These are this project's own tests failing against this project's own code. Check the names ` +
+          `above before changing anything: failures that all say the same thing about a connection are ` +
+          `an environment this suite needs and does not have, while failures that name the task's ` +
+          `acceptance criteria are the deliverable being wrong.`,
+      ],
+      advisories: [`tests: besides those, under ${r.label}, ${missing.what}.`],
+    };
+  }
+
   if (!suiteFailed) {
     const detail = c ? `${c.passed} of ${c.total} passed${took(r)}` : `exit 0${took(r)}, though the summary could not be parsed`;
     return { failures: [], advisories: [`tests: ran under ${r.label} — ${detail}.`] };
   }
 
-  const named = r.failing.length ? `\n  ${r.failing.join("\n  ")}` : "";
+  const named = (r.failing.length ? `\n  ${r.failing.join("\n  ")}` : "") + unmappedNote(r);
   const headline = c
     ? `${c.failed} of ${c.total} test(s) FAILED`
     : `the suite exited ${r.exitCode} and its summary could not be parsed`;

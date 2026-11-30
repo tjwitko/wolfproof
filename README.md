@@ -132,8 +132,9 @@ importable by that interpreter. A `pytest` command on `PATH` is not enough.
 **The tests run offline, against dependencies you installed.** The gate never downloads a project's
 dependencies — a Maven plugin, a crate's `build.rs` or an npm postinstall hook is code that would run —
 so install them in the job before the gate, as `npm ci` does for JavaScript: `mvn -B test-compile`,
-`gradle testClasses`, `dotnet restore`, `cargo fetch`, `composer install` or `bundle install`. A
-dependency that is not installed is exit 3, naming the step.
+`gradle testClasses`, `dotnet restore`, `cargo fetch`, `composer install` or `bundle install`, and
+for Python, the project's own requirements in the interpreter that has pytest. A dependency that is
+not installed is exit 3, naming the step.
 
 ---
 
