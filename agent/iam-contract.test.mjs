@@ -515,3 +515,44 @@ test("each.value is a map's value, not its key; nested attributes are not keys; 
   assert.match(wildcard("other", "StringLike").failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:other/);
   assert.match(wildcard("app-web", "StringEquals").failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:app-web/);
 });
+
+// From the reviewer's comment on 90cccb3: the operator is the one over the :sub, not one anywhere in
+// the trust.
+test("a wildcard in a :sub is one only under the StringLike that holds it", () => {
+  const sub = '"oidc.example:sub" = "system:serviceaccount:default:app-*"';
+  const aud = '"oidc.example:aud" = "sts.amazonaws.com"';
+  const inline = (condition) =>
+    `resource "aws_iam_role" "app" {\n  name               = "app"\n  assume_role_policy = jsonencode({\n    Statement = [{\n      Action    = "sts:AssumeRoleWithWebIdentity"\n      Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }\n      Condition = { ${condition} }\n    }]\n  })\n}\n`;
+  const json = (condition) =>
+    `resource "aws_iam_role" "app" {\n  name               = "app"\n  assume_role_policy = <<EOF\n{"Statement": [{"Action": "sts:AssumeRoleWithWebIdentity", "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/oidc.example"}, "Condition": {${condition}}}]}\nEOF\n}\n`;
+  const block = (test, variable, value) => `    condition {\n      variable = "oidc.example:${variable}"\n      values   = ["${value}"]\n      test     = ${test}\n    }\n`;
+  const doc = (...blocks) => trustDoc().replace(/ {4}condition \{[\s\S]*? {4}\}\n/, blocks.join("")) + docRole();
+  const check = (tf, sa = "app-web") => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + tf }, iamContractFailures);
+  const SUB = "system:serviceaccount:default:app-*";
+  const blocks = {
+    inline: inline(`StringEquals = { ${sub} }\n      StringLike = { ${aud} }`),
+    "the other way round": inline(`StringLike = { ${aud} }\n      StringEquals = { ${sub} }`),
+    "a comment naming it": inline(`StringEquals = { # not StringLike\n ${sub} }`),
+    json: json(`"StringLike": {"oidc.example:aud": "sts*"}, "StringEquals": {"oidc.example:sub": "${SUB}"}`),
+    document: doc(block('"StringEquals"', "sub", SUB), block('"StringLike"', "aud", "sts.amazonaws.com")),
+    "document, the other way round": doc(block('"StringLike"', "aud", "sts.amazonaws.com"), block('"StringEquals"', "sub", SUB)),
+    "StringNotLike": inline(`StringNotLike = { ${sub} }\n      StringLike = { ${aud} }`),
+  };
+  for (const [how, tf] of Object.entries(blocks)) assert.match(check(tf).failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:app-web/, how);
+  const clean = {
+    inline: inline(`StringLike = { ${sub} }\n      StringEquals = { ${aud} }`),
+    "for any value": inline(`"ForAnyValue:StringLike" = { ${sub} }`),
+    "if exists": inline(`StringLikeIfExists = { ${sub} }`),
+    json: json(`"StringEquals": {"oidc.example:aud": "sts.amazonaws.com"}, "StringLike": {"oidc.example:sub": "${SUB}"}`),
+    document: doc(block('"StringLike"', "sub", SUB), block('"StringEquals"', "aud", "sts.amazonaws.com")),
+  };
+  for (const [how, tf] of Object.entries(clean)) {
+    assert.deepEqual(check(tf), { failures: [], advisories: [] }, how);
+    assert.match(check(tf, "other").failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:other/, how);
+  }
+  // An operator that is not a literal: not read where StringLike would cover it, and a mismatch where no operator does.
+  const variable = doc(block("var.op", "sub", SUB));
+  assert.deepEqual(check(variable).failures, []);
+  assert.match(check(variable).advisories.join("\n"), /holds a wildcard, and the operator it is under is not a literal/);
+  assert.match(check(variable, "other").failures.join("\n"), /pins default:app-\*/);
+});

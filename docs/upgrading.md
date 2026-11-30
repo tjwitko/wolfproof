@@ -1278,7 +1278,8 @@ A `:sub` condition built from a key is compared for each literal key, inline tru
 alike: a role with `for_each = toset(["app"])` whose trust pins
 `system:serviceaccount:default:${each.key}` now blocks for a ServiceAccount `default:other`, where it
 passed before with nothing said. A map's `each.value` is its literal value, and a wildcard subject is
-read as one under `StringLike` and as literal characters under `StringEquals`. A `:sub` whose interpolation cannot be resolved (a `for_each` over a
+read as one under the `StringLike` that holds it and as literal characters under `StringEquals`,
+whatever operator another condition uses; under an operator that is not a literal it is not read. A `:sub` whose interpolation cannot be resolved (a `for_each` over a
 variable, a variable with no default) is reported as not read, an advisory that blocks in factory
 mode. A trailing comment on the reference (`….json # trust`) no longer stops it being followed.
 

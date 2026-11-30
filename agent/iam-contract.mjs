@@ -204,6 +204,47 @@ const SUB_CONDITION = /system:serviceaccount:([\w.*?-]+):([\w.*?-]+)(?![\w.$*?-]
 function globMatch(pattern, name) {
   return new RegExp(`^${pattern.split("").map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("")}$`).test(name);
 }
+const OPERATOR_KEY = /(?:^|[\s{,])"?((?:For(?:All|Any)Values?:)?(?:String|Arn|Numeric|Date|Bool|Binary|IpAddress|NotIpAddress|Null)\w*)"?\s*[=:]\s*$/;
+
+/**
+ * The operator of the condition that holds the value at `at`, as written: the key its block is the
+ * value of (`StringLike = { "…:sub" = "…" }`, `"StringLike": {…}`), or the `test` of a policy
+ * document's `condition`. null when neither is a literal in view.
+ */
+function conditionOperator(text, at) {
+  const open = [];
+  const around = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      i = j;
+    } else if (c === "#" || (c === "/" && text[i + 1] === "/")) {
+      const eol = text.indexOf("\n", i);
+      i = eol < 0 ? text.length : eol;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      i = close < 0 ? text.length : close + 1;
+    } else if (c === "{") open.push(i);
+    else if (c === "}" && open.length) {
+      const start = open.pop();
+      // Closed in order, so the innermost block holding `at` is first.
+      if (start < at && at < i) around.push([start, i]);
+    }
+  }
+  for (const [start, end] of around) {
+    const before = text.slice(0, start);
+    const key = OPERATOR_KEY.exec(before);
+    if (key) return key[1];
+    if (/(?:^|[\s}])(?:condition|content)\s*$/.test(before)) return hclAttr(text.slice(start + 1, end), "test") ?? null;
+  }
+  return null;
+}
+
+/** Whether a `*` or `?` under this operator is a wildcard: true, false, or null when it is not known. */
+const wildcards = (operator) => (operator === null ? null : /^(?:For(?:All|Any)Values?:)?StringLike(?:IfExists)?$/.test(operator));
+
 // A subject with an interpolation left in it, which SUB_CONDITION cannot read and must not be taken
 // for no subject at all.
 const UNRESOLVED_SUB = /system:serviceaccount:[^"\s,\]]*\$\{/;
@@ -545,18 +586,28 @@ export function checkIrsa(projectDir) {
         const keys = roleKeys(role.body);
         const named = (keys || []).filter((k) => instanceName(role, k) === a.role);
         const texts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k).text) : [trust.text];
-        // A wildcard is one only under StringLike; under StringEquals it is the characters it is.
-        const subs = [...new Set(texts.flatMap((t) => [...t.matchAll(SUB_CONDITION)].map((x) => `${x[1]}:${x[2]}`)))];
-        const like = texts.some((t) => /\bStringLike\b/.test(t));
+        // A wildcard is one only under the StringLike that holds it; under StringEquals it is the
+        // character it is, whatever operator another condition uses.
+        const pins = texts.flatMap((t) =>
+          [...t.matchAll(SUB_CONDITION)].map((x) => {
+            const sub = `${x[1]}:${x[2]}`;
+            return { sub, like: /[*?]/.test(sub) ? wildcards(conditionOperator(t, x.index)) : false };
+          })
+        );
+        const subs = [...new Set(pins.map((p) => p.sub))];
         const expected = `${a.saNamespace}:${a.saName}`;
-        const covers = (sub) => sub === expected || (like && /[*?]/.test(sub) && globMatch(sub, expected));
+        const covers = (p) => p.sub === expected || (p.like && globMatch(p.sub, expected));
+        // A wildcard that covers it only if its operator, which is not a literal here, is StringLike.
+        const operatorUnread = pins.some((p) => p.like === null && globMatch(p.sub, expected));
         // A subject this could not resolve (`${each.key}` of a for_each it cannot read, a variable
         // with no default) was not compared: the trust was not read, which is not a pass.
         const unresolved = texts.some((t) => UNRESOLVED_SUB.test(t));
-        if (subs.some(covers)) {
+        if (pins.some(covers)) {
           /* the ServiceAccount can assume it */
         } else if (unresolved) {
           unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "its :sub condition holds an interpolation this check could not resolve" });
+        } else if (operatorUnread) {
+          unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "its :sub condition holds a wildcard, and the operator it is under is not a literal this check could read" });
         } else if (subs.length > 0) {
           mismatchedSubject.push({ ...a, roleFile: role.file, expected, found: subs });
         }
