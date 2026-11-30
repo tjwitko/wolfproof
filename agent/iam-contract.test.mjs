@@ -536,7 +536,6 @@ test("a wildcard in a :sub is one only under the StringLike that holds it", () =
     json: json(`"StringLike": {"oidc.example:aud": "sts*"}, "StringEquals": {"oidc.example:sub": "${SUB}"}`),
     document: doc(block('"StringEquals"', "sub", SUB), block('"StringLike"', "aud", "sts.amazonaws.com")),
     "document, the other way round": doc(block('"StringLike"', "aud", "sts.amazonaws.com"), block('"StringEquals"', "sub", SUB)),
-    "StringNotLike": inline(`StringNotLike = { ${sub} }\n      StringLike = { ${aud} }`),
   };
   for (const [how, tf] of Object.entries(blocks)) assert.match(check(tf).failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:app-web/, how);
   const clean = {
@@ -550,11 +549,13 @@ test("a wildcard in a :sub is one only under the StringLike that holds it", () =
     assert.deepEqual(check(tf), { failures: [], advisories: [] }, how);
     assert.match(check(tf, "other").failures.join("\n"), /pins default:app-\*, but the ServiceAccount is default:other/, how);
   }
-  // An operator that is not a literal: not read where StringLike would cover it, and a mismatch where no operator does.
-  const variable = doc(block("var.op", "sub", SUB));
-  assert.deepEqual(check(variable).failures, []);
-  assert.match(check(variable).advisories.join("\n"), /holds a wildcard, and the operator it is under is not a literal/);
-  assert.match(check(variable, "other").failures.join("\n"), /pins default:app-\*/);
+  // An operator that is not a literal, or not one this reads: not read, whichever account it is.
+  for (const tf of [doc(block("var.op", "sub", SUB)), inline(`StringNotLike = { ${sub} }\n      StringLike = { ${aud} }`)]) {
+    for (const sa of ["app-web", "other"]) {
+      assert.deepEqual(check(tf, sa).failures, []);
+      assert.match(check(tf, sa).advisories.join("\n"), /its :sub condition is under (?:an operator that is not a literal|StringNotLike, which this check does not read)/);
+    }
+  }
 });
 
 // From the reviewer's comments on a9ea02e.
@@ -594,4 +595,103 @@ test("a for_each role's name built from a variable with a default is the annotat
   assert.match(check("web", "prod-app").failures.join("\n"), /pins default:app, but the ServiceAccount is default:web/);
   assert.match(check("app", "prod-other").failures.join("\n"), /name a role this project does not define/);
   assert.match(check("app", "prod-app", "").failures.join("\n"), /name a role this project does not define/);
+});
+
+// From the fifth review: the trust was one text, and a `:sub` anywhere in it that named the account was
+// enough. What decides is the statement: its effect, and every condition of it on the `:sub`.
+const policies = (statements) => {
+  // Each statement: { effect, action, principal, conditions: [[operator, key, values]] }.
+  const st = (x) => ({ effect: "Allow", action: "sts:AssumeRoleWithWebIdentity", principal: "Federated", conditions: [], ...x });
+  const list = (vs) => `[${vs.map((v) => JSON.stringify(v)).join(", ")}]`;
+  const inline = statements.map(st).map((x) => `{\n      Effect = "${x.effect}"\n      Action = "${x.action}"\n      Principal = { ${x.principal} = aws_iam_openid_connect_provider.eks.arn }\n      Condition = {\n${x.conditions.map(([op, key, vs]) => `        "${op}" = { "\${replace(aws_iam_openid_connect_provider.eks.url, "https://", "")}:${key}" = ${vs.length === 1 ? JSON.stringify(vs[0]) : list(vs)} }\n`).join("")}      }\n    }`);
+  const json = statements.map(st).map((x) => {
+    const c = {};
+    for (const [op, key, vs] of x.conditions) c[op] = { ...c[op], [`oidc.example:${key}`]: vs };
+    return { Effect: x.effect, Action: x.action, Principal: { [x.principal]: "arn:aws:iam::123456789012:oidc-provider/oidc.example" }, ...(x.conditions.length ? { Condition: c } : {}) };
+  });
+  const document = statements.map(st).map((x) => `  statement {\n    effect = "${x.effect}"\n    actions = ["${x.action}"]\n    principals {\n      type = "${x.principal}"\n      identifiers = [aws_iam_openid_connect_provider.eks.arn]\n    }\n${x.conditions.map(([op, key, vs]) => `    condition {\n      test = "${op}"\n      variable = "\${local.oidc}:${key}"\n      values = ${list(vs)}\n    }\n`).join("")}  }\n`);
+  const role = (expr) => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = ${expr}\n}\n`;
+  return {
+    inline: role(`jsonencode({\n    Statement = [${inline.join(", ")}]\n  })`),
+    "one object": statements.length === 1 ? role(`jsonencode({ Statement = ${inline[0]} })`) : null,
+    json: role(`<<EOF\n${JSON.stringify({ Version: "2012-10-17", Statement: json }, null, 1)}\nEOF`),
+    "a string": role(JSON.stringify(JSON.stringify({ Version: "2012-10-17", Statement: json }))),
+    document: `data "aws_iam_policy_document" "trust" {\n${document.join("")}}\n${role("data.aws_iam_policy_document.trust.json")}`,
+  };
+};
+const subs = (...names) => names.map((n) => `system:serviceaccount:default:${n}`);
+const verdictOf = (tf, sa = "app-web") => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + tf }, iamContractFailures);
+const inEachForm = (statements, fn) => {
+  for (const [how, tf] of Object.entries(policies(statements))) if (tf !== null) fn(verdictOf(tf), `${how}: ${JSON.stringify(statements)}`);
+};
+const clean = (statements) => inEachForm(statements, (r, how) => assert.deepEqual(r, { failures: [], advisories: [] }, how));
+const blocks = (statements, re) => inEachForm(statements, (r, how) => assert.match(r.failures.join("\n"), re, how));
+const notRead = (statements, re) => inEachForm(statements, (r, how) => {
+  assert.deepEqual(r.failures, [], how);
+  assert.match(r.advisories.join("\n"), re, how);
+});
+const AUD = ["StringEquals", "aud", ["sts.amazonaws.com"]];
+
+test("every condition on the :sub has to allow the ServiceAccount, and any one value of each", () => {
+  blocks([{ conditions: [["StringLike", "sub", subs("app-*")], ["StringEquals", "sub", subs("app-x")]] }], /pins default:app-\*, default:app-x, but the ServiceAccount is default:app-web/);
+  blocks([{ conditions: [["StringEquals", "sub", subs("app-web")], ["StringLike", "sub", subs("other-*")]] }], /but the ServiceAccount is default:app-web/);
+  clean([{ conditions: [["StringLike", "sub", subs("app-*")], ["StringEquals", "sub", subs("app-web")]] }]);
+  clean([{ conditions: [["StringEquals", "sub", subs("other", "app-web")], ["StringLike", "aud", ["sts.*"]]] }]);
+  clean([{ conditions: [["ForAnyValue:StringLike", "sub", subs("app-*")]] }]);
+  clean([{ conditions: [AUD] }]);
+  // One statement of several is enough, and neither of two that name others is.
+  clean([{ conditions: [["StringEquals", "sub", subs("other")]] }, { conditions: [["StringEquals", "sub", subs("app-web")]] }]);
+  blocks([{ conditions: [["StringEquals", "sub", subs("other")]] }, { conditions: [["StringEquals", "sub", subs("third")]] }], /pins default:other, default:third/);
+});
+
+test("only an Allow lets a pod in, and a Deny that covers it keeps it out", () => {
+  const me = { conditions: [["StringEquals", "sub", subs("app-web")]] };
+  blocks([{ effect: "Deny", ...me }], /has only Deny statements, and only an Allow lets a pod in/);
+  blocks([{ ...me }, { effect: "Deny", ...me }], /refuses ServiceAccount default:app-web in a Deny statement/);
+  blocks([{ ...me }, { effect: "Deny", conditions: [["StringLike", "sub", subs("app-*")]] }], /refuses ServiceAccount default:app-web/);
+  blocks([{ ...me }, { effect: "Deny", conditions: [["StringNotEquals", "sub", subs("other")]] }], /refuses ServiceAccount default:app-web/);
+  blocks([{ ...me }, { effect: "Deny" }], /refuses ServiceAccount default:app-web/);
+  // Whether the other condition holds is not known here.
+  notRead([{ ...me }, { effect: "Deny", conditions: [["StringEquals", "sub", subs("app-web")], AUD] }], /a Deny statement in it may refuse this ServiceAccount/);
+  clean([{ ...me }, { effect: "Deny", conditions: [["StringEquals", "sub", subs("other")]] }]);
+  clean([{ ...me }, { effect: "Deny", conditions: [["StringNotEquals", "sub", subs("app-web")]] }]);
+  clean([{ ...me }, { effect: "Deny", conditions: [["StringNotEquals", "aud", ["sts.amazonaws.com"]]] }]);
+  clean([{ ...me }, { effect: "Deny", action: "sts:TagSession", ...me }]);
+  // The Federated half in an Allow for a different call, and the call only in a Deny.
+  blocks([{ action: "sts:AssumeRole" }, { effect: "Deny", conditions: [["StringEquals", "sub", subs("other")]] }], /names a Federated principal but allows sts:AssumeRole/);
+});
+
+test("an operator this check does not read leaves the trust not read, whichever account it names", () => {
+  for (const op of ["StringNotEquals", "StringNotLike", "ForAllValues:StringNotEquals", "ArnLike"]) {
+    for (const name of ["app-web", "other"]) notRead([{ conditions: [[op, "sub", subs(name)]] }], new RegExp(`its :sub condition is under ${op}, which this check does not read`));
+  }
+  // With one that is read and does not hold, the pod is out whatever the other says.
+  blocks([{ conditions: [["StringNotEquals", "sub", subs("x")], ["StringEquals", "sub", subs("other")]] }], /but the ServiceAccount is default:app-web/);
+});
+
+test("a trust whose statements, effect or conditions are not written out is not read", () => {
+  const role = (expr, rest = "") => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = ${expr}\n${rest}}\n`;
+  const allow = (condition, effect = '"Allow"') => `{ Effect = ${effect}, Action = "sts:AssumeRoleWithWebIdentity", Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }, Condition = ${condition} }`;
+  const mine = '{ StringEquals = { "o:sub" = "system:serviceaccount:default:app-web" } }';
+  for (const [tf, why] of [
+    [role(`jsonencode({ Statement = [${allow(mine, "var.effect")}] })`), /a statement's effect is not a literal/],
+    [role(`jsonencode({ Statement = [${allow(`merge(local.c, ${mine})`)}] })`), /a condition of it is not written out/],
+    [role(`jsonencode({ Statement = [${allow('{ StringEquals = { (local.key) = "system:serviceaccount:default:app-web" } }')}] })`), /a condition's key is not a literal/],
+    [role(`jsonencode({ Statement = [${allow('{ StringEquals = { "o:sub" = "system:serviceaccount:default:other" } }')}, local.more] })`), /one of its statements is not written out/],
+    [role(`jsonencode({ Statement = [${allow('{ StringEquals = { "o:sub" = [local.sub] } }')}] })`), /an interpolation this check could not resolve/],
+  ]) {
+    assert.deepEqual(verdictOf(tf).failures, [], tf);
+    assert.match(verdictOf(tf).advisories.join("\n"), why, tf);
+  }
+  // Another policy in the role is not its trust.
+  const inlinePolicy = '  inline_policy {\n    policy = jsonencode({ Statement = [{ Effect = "Deny", Action = "*" }] })\n  }\n';
+  assert.deepEqual(verdictOf(role(`jsonencode({ Statement = [${allow(mine)}] })`, inlinePolicy)), { failures: [], advisories: [] });
+});
+
+test("a trust that nests or repeats without end is read in no time", () => {
+  for (const t of ['"${', "{", "(", "Statement = [", "statement {\n", '"a${"', "StringEquals = {\n", "a = {}\n", "<<", 'a "b" ']) {
+    const started = Date.now();
+    verdictOf(`resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({ Statement = [{ Action = "sts:AssumeRoleWithWebIdentity", Principal = { Federated = "x" }, Condition = { ${t.repeat(30_000)} } }] })\n}\n`);
+    assert.ok(Date.now() - started < 5000, `${t}: ${Date.now() - started} ms`);
+  }
 });

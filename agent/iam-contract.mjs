@@ -9,6 +9,7 @@ import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
+import { trustStatements, subjectAllowed } from "./trust-statements.mjs";
 import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -198,7 +199,7 @@ function resolveInterpolation(value, defaults) {
 // names a ServiceAccount that does not exist cannot be assumed by anything -- correct shape, wrong
 // subject. Graded on a deliverable whose conditions said "webhook-receiver" while every manifest
 // and every pod used "webhook-receiver-sa".
-const SUB_CONDITION = /system:serviceaccount:([\w.*?-]+):([\w.*?-]+)(?![\w.$*?-])/g;
+const SUBJECT = "system:serviceaccount:";
 
 /**
  * Whether `name` matches an IAM StringLike pattern: `*` any run of characters, `?` one. Walked, with
@@ -226,50 +227,40 @@ function globMatch(pattern, name) {
   return p === pattern.length;
 }
 
-const OPERATOR_KEY = /(?:^|[\s{,])"?((?:For(?:All|Any)Values?:)?(?:String|Arn|Numeric|Date|Bool|Binary|IpAddress|NotIpAddress|Null)\w*)"?\s*[=:]\s*$/;
+// The actions and the principals a Deny has to have to refuse a pod, as far as its text says.
+const REFUSES_ACTION = /sts:AssumeRoleWithWebIdentity|sts:AssumeRole\*|sts:\*|"\*"/;
+const REFUSES_PRINCIPAL = /\bFederated\b|"\*"/;
 
 /**
- * The operator of the condition that holds the value at `at`, as written: the key its block is the
- * value of (`StringLike = { "…:sub" = "…" }`, `"StringLike": {…}`), or the `test` of a policy
- * document's `condition`. null when neither is a literal in view.
+ * Whether a trust policy lets `subject` in: { verdict: "in" | "out" | "refused" | "unread", why,
+ * subjects }, `subjects` the ones its Allow statements name. Any one Allow statement does, with every
+ * condition of it on the `:sub` held, unless a Deny refuses it.
  */
-function conditionOperator(text, at) {
-  const open = [];
-  const around = [];
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      let j = i + 1;
-      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
-      i = j;
-    } else if (c === "#" || (c === "/" && text[i + 1] === "/")) {
-      const eol = text.indexOf("\n", i);
-      i = eol < 0 ? text.length : eol;
-    } else if (c === "/" && text[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      i = close < 0 ? text.length : close + 1;
-    } else if (c === "{") open.push(i);
-    else if (c === "}" && open.length) {
-      const start = open.pop();
-      // Closed in order, so the innermost block holding `at` is first.
-      if (start < at && at < i) around.push([start, i]);
-    }
+function admits(policy, subject) {
+  const { statements, unread } = trustStatements(policy);
+  if (!statements.length) return { verdict: "unread", why: "its statements are not written out where this check reads them", subjects: [] };
+  const allows = statements.filter((st) => st.effect !== "Deny");
+  const whole = allows.filter((st) => FEDERATED_PRINCIPAL.test(st.text) && WEB_IDENTITY.test(st.text));
+  const judged = (whole.length ? whole : allows).map((st) => {
+    const r = subjectAllowed(st, subject, globMatch);
+    return st.effect === null && r.result !== false ? { result: null, why: "a statement's effect is not a literal this check could read" } : r;
+  });
+  const subjects = allows.flatMap((st) => st.conditions.filter((c) => c.sub).flatMap((c) => c.values.map((v) => v.replace(SUBJECT, ""))));
+  const unreadOf = (why) => ({ verdict: "unread", why, subjects });
+  for (const st of statements.filter((x) => x.effect === "Deny" && REFUSES_ACTION.test(x.text) && REFUSES_PRINCIPAL.test(x.text))) {
+    const r = subjectAllowed(st, subject, globMatch, { negated: true });
+    if (r.result === false) continue;
+    const others = st.conditions.some((c) => c.sub === false);
+    const about = st.conditions.some((c) => c.sub !== false);
+    if (r.result === true && !others) return { verdict: "refused", why: null, subjects };
+    if (about) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
   }
-  for (const [start, end] of around) {
-    const before = text.slice(0, start);
-    const key = OPERATOR_KEY.exec(before);
-    if (key) return key[1];
-    if (/(?:^|[\s}])(?:condition|content)\s*$/.test(before)) return hclAttr(text.slice(start + 1, end), "test") ?? null;
-  }
-  return null;
+  if (judged.some((x) => x.result === true)) return { verdict: "in", why: null, subjects };
+  const maybe = judged.find((x) => x.result === null);
+  if (maybe) return unreadOf(maybe.why);
+  if (unread) return unreadOf("one of its statements is not written out where this check reads it");
+  return { verdict: "out", why: null, subjects };
 }
-
-/** Whether a `*` or `?` under this operator is a wildcard: true, false, or null when it is not known. */
-const wildcards = (operator) => (operator === null ? null : /^(?:For(?:All|Any)Values?:)?StringLike(?:IfExists)?$/.test(operator));
-
-// A subject with an interpolation left in it, which SUB_CONDITION cannot read and must not be taken
-// for no subject at all.
-const UNRESOLVED_SUB = /system:serviceaccount:[^"\s,\]]*\$\{/;
 
 /** aws_iam_role blocks, with the text of each so its trust policy can be read. */
 function terraformRoles(projectDir) {
@@ -485,10 +476,10 @@ function trustOf(role, docs, defaults, k = {}) {
   let expr = attrExpression(role.body, "assume_role_policy")?.trim() ?? null;
   if (expr && !expr.includes("\n")) expr = expr.replace(/\s+(?:#|\/\/).*$/, "").trim();
   const ref = expr ? TRUST_DOCUMENT_REF.exec(expr) : null;
-  if (!ref) return { text: resolveInterpolation(withKey(role.body, k.key, k.index, k.value), defaults), expr, followed: null };
+  if (!ref) return { text: resolveInterpolation(withKey(role.body, k.key, k.index, k.value), defaults), policy: resolveInterpolation(withKey(attrExpression(role.body, "assume_role_policy") ?? "", k.key, k.index, k.value), defaults), expr, followed: null };
   const dir = path.dirname(role.file);
   const doc = docs.get(`${dir}\0${ref[1]}`);
-  if (!doc) return { text: "", expr, followed: null, missing: true };
+  if (!doc) return { text: "", policy: "", expr, followed: null, missing: true };
   // A literal index names the key; `[each.key]` or `[count.index]` names the role instance's own.
   // `[each.value]` names the value of the role's own key, which is the key only for a set.
   const key = ref[2] ?? (ref[4] && /^each\.key$/.test(ref[4].trim()) ? k.key : ref[4] && /^each\.value$/.test(ref[4].trim()) ? k.value : undefined);
@@ -501,7 +492,7 @@ function trustOf(role, docs, defaults, k = {}) {
     const other = docs.get(`${dir}\0${inc[1]}`);
     if (other) text += `\n${documentText(other, inc[2], inc[3])}`;
   }
-  return { text: resolveInterpolation(text, defaults), expr, followed: doc };
+  return { text: resolveInterpolation(text, defaults), policy: resolveInterpolation(text, defaults), expr, followed: doc };
 }
 
 // ServiceAccounts declared through Terraform rather than as YAML. A project managing its cluster
@@ -594,10 +585,19 @@ export function checkIrsa(projectDir) {
       unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "a policy document not defined beside the role" });
       continue;
     }
-    const federated = FEDERATED_PRINCIPAL.test(trust.text);
-    const webIdentity = WEB_IDENTITY.test(trust.text);
+    // What lets a pod in is an Allow statement, so the two halves are looked for in those. A policy
+    // whose statements are not found here (a module output, a local) is judged on its text, as it was.
+    const { statements } = trustStatements(trust.policy);
+    const allows = statements.filter((st) => st.effect !== "Deny");
+    if (statements.length && !allows.length) {
+      broken.push({ ...a, roleFile: role.file, reason: "has only Deny statements, and only an Allow lets a pod in", hasOidcProvider });
+      continue;
+    }
+    const allowText = statements.length ? allows.map((st) => st.text).join("\n") : trust.text;
+    const federated = FEDERATED_PRINCIPAL.test(allowText);
+    const webIdentity = WEB_IDENTITY.test(allowText);
     if (webIdentity && federated) {
-      // Right shape, wrong subject. The condition pins one ServiceAccount by name; if that is not
+      // Right shape, wrong subject. The conditions pin the ServiceAccount by name; if that is not
       // the ServiceAccount carrying the annotation, the projected token's `sub` never matches and
       // the role cannot be assumed. Only checked when this annotation came from a ServiceAccount
       // object, since a pod-template annotation does not tell us the account's own name.
@@ -607,31 +607,18 @@ export function checkIrsa(projectDir) {
         // annotated name when the name is built from the key.
         const keys = roleKeys(role.body);
         const named = (keys || []).filter((k) => instanceName(role, k, defaults) === a.role);
-        const texts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k).text) : [trust.text];
-        // A wildcard is one only under the StringLike that holds it; under StringEquals it is the
-        // character it is, whatever operator another condition uses.
-        const pins = texts.flatMap((t) =>
-          [...t.matchAll(SUB_CONDITION)].map((x) => {
-            const sub = `${x[1]}:${x[2]}`;
-            return { sub, like: /[*?]/.test(sub) ? wildcards(conditionOperator(t, x.index)) : false };
-          })
-        );
-        const subs = [...new Set(pins.map((p) => p.sub))];
+        const policies = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k).policy) : [trust.policy];
         const expected = `${a.saNamespace}:${a.saName}`;
-        const covers = (p) => p.sub === expected || (p.like && globMatch(p.sub, expected));
-        // A wildcard that covers it only if its operator, which is not a literal here, is StringLike.
-        const operatorUnread = pins.some((p) => p.like === null && globMatch(p.sub, expected));
-        // A subject this could not resolve (`${each.key}` of a for_each it cannot read, a variable
-        // with no default) was not compared: the trust was not read, which is not a pass.
-        const unresolved = texts.some((t) => UNRESOLVED_SUB.test(t));
-        if (pins.some(covers)) {
+        const verdicts = policies.map((p) => admits(p, `${SUBJECT}${expected}`));
+        const not = (v) => verdicts.find((x) => x.verdict === v);
+        if (not("in")) {
           /* the ServiceAccount can assume it */
-        } else if (unresolved) {
-          unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "its :sub condition holds an interpolation this check could not resolve" });
-        } else if (operatorUnread) {
-          unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "its :sub condition holds a wildcard, and the operator it is under is not a literal this check could read" });
-        } else if (subs.length > 0) {
-          mismatchedSubject.push({ ...a, roleFile: role.file, expected, found: subs });
+        } else if (not("unread")) {
+          unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: not("unread").why });
+        } else if (not("refused")) {
+          broken.push({ ...a, roleFile: role.file, reason: `refuses ServiceAccount ${expected} in a Deny statement`, hasOidcProvider });
+        } else {
+          mismatchedSubject.push({ ...a, roleFile: role.file, expected, found: [...new Set(verdicts.flatMap((v) => v.subjects))] });
         }
       }
       continue;
@@ -642,7 +629,7 @@ export function checkIrsa(projectDir) {
     // principal paired with plain sts:AssumeRole names the right party for the wrong call --
     // graded on a real deliverable, where reporting it as "no recognisable principal" would have
     // sent someone looking for a missing principal that was already there.
-    const svc = servicePrincipal(trust.text);
+    const svc = servicePrincipal(allowText);
     // A half that is missing from the text may be behind something this check does not follow: a
     // variable, a local, a module output. Then the trust was not read, which is not the same as
     // naming neither, and it is reported as not read. Only two cases are: no principal of any kind
@@ -650,8 +637,8 @@ export function checkIrsa(projectDir) {
     // principal is wrong for a pod whatever the action, and a Federated one with a literal STS
     // action other than sts:AssumeRoleWithWebIdentity is wrong as written, so neither is taken for
     // unread.
-    const principalUnseen = !federated && !svc && !OTHER_PRINCIPAL.test(trust.text);
-    const actionUnseen = federated && !STS_ACTION.test(trust.text);
+    const principalUnseen = !federated && !svc && !OTHER_PRINCIPAL.test(allowText);
+    const actionUnseen = federated && !STS_ACTION.test(allowText);
     if ((principalUnseen || actionUnseen) && UNFOLLOWED_REFERENCE.test(trust.followed ? trust.text : trust.expr ?? "")) {
       unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: trust.followed ? `data.aws_iam_policy_document.${trust.followed.label}, whose principal or action is a reference` : "a reference this check does not follow" });
       continue;

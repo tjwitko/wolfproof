@@ -1279,9 +1279,15 @@ alike: a role with `for_each = toset(["app"])` whose trust pins
 `system:serviceaccount:default:${each.key}` now blocks for a ServiceAccount `default:other`, where it
 passed before with nothing said. A map's `each.value` is its literal value, and a wildcard subject is
 read as one under the `StringLike` that holds it and as literal characters under `StringEquals`,
-whatever operator another condition uses; under an operator that is not a literal it is not read. A `:sub` whose interpolation cannot be resolved (a `for_each` over a
+whatever operator another condition uses. A `:sub` whose interpolation cannot be resolved (a `for_each` over a
 variable, a variable with no default) is reported as not read, an advisory that blocks in factory
 mode. A trailing comment on the reference (`….json # trust`) no longer stops it being followed.
+
+A trust is judged by its statements, inline and in documents alike. Can turn a passing run red: every
+condition on the `:sub` has to allow the ServiceAccount, a trust with only `Deny` statements lets nobody
+in, and a `Deny` that covers the ServiceAccount keeps it out. A `:sub` under an operator this does not
+read (`StringNotEquals`), or a statement, effect or condition that is not written out, is reported as
+not read.
 
 A configuration using `terraform-aws-modules/eks`, which creates the cluster's OIDC provider while
 `enable_irsa` is on, or any other module, is no longer told it has no
