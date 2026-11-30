@@ -200,10 +200,32 @@ function resolveInterpolation(value, defaults) {
 // and every pod used "webhook-receiver-sa".
 const SUB_CONDITION = /system:serviceaccount:([\w.*?-]+):([\w.*?-]+)(?![\w.$*?-])/g;
 
-/** Whether `name` matches an IAM StringLike pattern: `*` any run of characters, `?` one. */
+/**
+ * Whether `name` matches an IAM StringLike pattern: `*` any run of characters, `?` one. Walked, with
+ * one place to go back to, and not made a regular expression: the pattern is the project's, and a
+ * few stars in one took minutes to fail.
+ */
 function globMatch(pattern, name) {
-  return new RegExp(`^${pattern.split("").map((c) => (c === "*" ? ".*" : c === "?" ? "." : c.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("")}$`).test(name);
+  let p = 0;
+  let n = 0;
+  let star = -1;
+  let from = 0;
+  while (n < name.length) {
+    if (pattern[p] === "*") {
+      star = p++;
+      from = n;
+    } else if (p < pattern.length && (pattern[p] === "?" || pattern[p] === name[n])) {
+      p++;
+      n++;
+    } else if (star >= 0) {
+      p = star + 1;
+      n = ++from;
+    } else return false;
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
 }
+
 const OPERATOR_KEY = /(?:^|[\s{,])"?((?:For(?:All|Any)Values?:)?(?:String|Arn|Numeric|Date|Bool|Binary|IpAddress|NotIpAddress|Null)\w*)"?\s*[=:]\s*$/;
 
 /**
@@ -445,10 +467,10 @@ export function roleKeys(body) {
 }
 
 /** The name a role instance has for a key, when its `name` is built from each.key or count.index. */
-function instanceName(role, k) {
+function instanceName(role, k, defaults) {
   const raw = role.rawName ?? attrExpression(role.body, "name")?.trim();
   if (!raw) return null;
-  const named = withKey(raw, k.key, k.index, k.value).replace(/^"|"$/g, "");
+  const named = resolveInterpolation(withKey(raw, k.key, k.index, k.value).replace(/^"|"$/g, ""), defaults);
   return /\$\{|\beach\.|\bcount\./.test(named) ? null : named;
 }
 
@@ -562,7 +584,7 @@ export function checkIrsa(projectDir) {
   for (const a of annotated.filter((x) => x.role)) {
     const role =
       roles.find((r) => r.name === a.role || r.label === a.role) ??
-      roles.find((r) => (roleKeys(r.body) || []).some((k) => instanceName(r, k) === a.role));
+      roles.find((r) => (roleKeys(r.body) || []).some((k) => instanceName(r, k, defaults) === a.role));
     if (!role) {
       unmatched.push(a);
       continue;
@@ -584,7 +606,7 @@ export function checkIrsa(projectDir) {
         // for_each or count is compared key by key, and only the keys whose instance carries the
         // annotated name when the name is built from the key.
         const keys = roleKeys(role.body);
-        const named = (keys || []).filter((k) => instanceName(role, k) === a.role);
+        const named = (keys || []).filter((k) => instanceName(role, k, defaults) === a.role);
         const texts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k).text) : [trust.text];
         // A wildcard is one only under the StringLike that holds it; under StringEquals it is the
         // character it is, whatever operator another condition uses.

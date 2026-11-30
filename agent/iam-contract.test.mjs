@@ -556,3 +556,42 @@ test("a wildcard in a :sub is one only under the StringLike that holds it", () =
   assert.match(check(variable).advisories.join("\n"), /holds a wildcard, and the operator it is under is not a literal/);
   assert.match(check(variable, "other").failures.join("\n"), /pins default:app-\*/);
 });
+
+// From the reviewer's comments on a9ea02e.
+test("a subject of many stars is matched in no time", () => {
+  const roleFor = (sub) =>
+    `resource "aws_iam_role" "app" {\n  name               = "app"\n  assume_role_policy = jsonencode({\n    Statement = [{\n      Action    = "sts:AssumeRoleWithWebIdentity"\n      Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }\n      Condition = { StringLike = { "oidc.example:sub" = "system:serviceaccount:default:${sub}" } }\n    }]\n  })\n}\n`;
+  const check = (sub, sa) => run({ "k8s/sa.yaml": appSa(sa), "terraform/main.tf": OIDC + roleFor(sub) }, iamContractFailures);
+  // A regular expression took 31 s for five of these stars against 120 characters.
+  const started = Date.now();
+  assert.match(check(`${"*a".repeat(20)}*b`, "a".repeat(200)).failures.join("\n"), /but the ServiceAccount is default:a+/);
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+  for (const [sub, sa, covers] of [
+    ["*", "app", true],
+    ["app-*", "app-", true],
+    ["a*p?w*b", "app-web", true],
+    ["*a*a*b", "xaab", true],
+    ["**app**", "app", true],
+    ["app?", "app", false],
+    ["*-web", "app-webb", false],
+    ["a*bc", "abcbd", false],
+    ["a*bc", "abcbc", true],
+    // A dot is itself, as in an ARN's host or a namespaced name.
+    ["a.*", "abc", false],
+  ]) {
+    const r = check(sub, sa);
+    assert.equal(r.failures.length, covers ? 0 : 1, `${sub} ${sa}`);
+  }
+});
+
+test("a for_each role's name built from a variable with a default is the annotated one", () => {
+  const tf = (fallback) =>
+    `variable "prefix" {\n  type = string\n${fallback}}\n` +
+    OIDC +
+    'resource "aws_iam_role" "app" {\n  for_each = toset(["app", "web"])\n  name     = "${var.prefix}-${each.key}"\n  assume_role_policy = jsonencode({\n    Statement = [{\n      Action    = "sts:AssumeRoleWithWebIdentity"\n      Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }\n      Condition = { StringEquals = { "oidc.example:sub" = "system:serviceaccount:default:${each.key}" } }\n    }]\n  })\n}\n';
+  const check = (sa, role, fallback = '  default = "prod"\n') => run({ "k8s/sa.yaml": appSa(sa).replace("role/app", `role/${role}`), "terraform/main.tf": tf(fallback) }, iamContractFailures);
+  assert.deepEqual(check("app", "prod-app"), { failures: [], advisories: [] });
+  assert.match(check("web", "prod-app").failures.join("\n"), /pins default:app, but the ServiceAccount is default:web/);
+  assert.match(check("app", "prod-other").failures.join("\n"), /name a role this project does not define/);
+  assert.match(check("app", "prod-app", "").failures.join("\n"), /name a role this project does not define/);
+});
