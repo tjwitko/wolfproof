@@ -487,7 +487,8 @@ install reads; a file read both with the constraint and without it is checked at
 lowest version is named as not checked: one with no version (`jinja2`), one with no lower bound
 (`flask<2`), and a URL, a path, a VCS reference or an editable install, printed without a URL's user,
 password, token or query. Every `requirements*.txt` in the tree is read, and every file one names
-with `-r`; a line this does not read makes its file one that was not read, named with the reason.
+with `-r`, where that is a `.txt`, `.in` or `.pip` file inside the project; a line this does not read
+makes its file one that was not read, named with the reason.
 The CVEs found are reported without blocking, as above: pip installs the highest version a range
 allows, which may be past the fix. In factory mode the requirements named as not checked, and a
 requirements file not read, are not-checked, and block.

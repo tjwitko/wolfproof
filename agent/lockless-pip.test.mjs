@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -108,7 +108,51 @@ test("an include or a constraints file that was not read is named, by its path i
     ["../../out.txt", "named by svc/requirements.txt with -c, and outside the project"],
   ]);
   const bad = unread({ "requirements.txt": "-c pins.txt\nflask>=1\n", "pins.txt": "--frobnicate\nflask==2.0\n" });
-  assert.deepEqual(bad, [["pins.txt", "named by requirements.txt with -c, and line 1: an option this rule does not read: --frobnicate"]]);
+  assert.deepEqual(bad, [["pins.txt", "named by requirements.txt with -c, and line 1 is not one this rule reads"]]);
   // Once, though two installs read the file that names it.
   assert.equal(unread({ "requirements.txt": "-c gone.txt\nflask>=1\n", "requirements-dev.txt": "-r requirements.txt\n" }).length, 1);
+});
+
+// From the reviewer's comment on afe95c0.
+test("an include or a constraints file that is a link out of the project is not read, and nothing of it is printed", () => {
+  const outside = mkdtempSync(path.join(tmpdir(), "outside-"));
+  try {
+    writeFileSync(path.join(outside, "host.txt"), `${MARK} a line of a file of the machine's\n`);
+    writeFileSync(path.join(outside, "pins.txt"), "flask==0.5\n");
+    for (const [line, link, to, shown, flag] of [
+      ["-r link.txt", "link.txt", "host.txt", "link.txt", "-r"],
+      ["-c link.txt", "link.txt", "host.txt", "link.txt", "-c"],
+      ["-c link.txt", "link.txt", "pins.txt", "link.txt", "-c"],
+      ["-r sub/host.txt", "sub", "", "sub/host.txt", "-r"],
+    ]) {
+      const got = inDir({ "requirements.txt": `${line}\nflask>=0.1\n` }, (dir) => {
+        symlinkSync(path.join(outside, to), path.join(dir, link));
+        return requirementsToCheck(dir);
+      });
+      assert.ok(!JSON.stringify(got).includes(MARK), line);
+      assert.deepEqual(got.filter((e) => e.unread).map((e) => [e.manifest, e.unread]), [[shown, `named by requirements.txt with ${flag}, and outside the project`]], line);
+      assert.deepEqual(got[0].checked, [{ name: "flask", version: "0.1", constrained: false }], line);
+    }
+    // Nor one of the project's own that is no requirements file, or a line of one this does not read.
+    for (const [line, name, text, why] of [
+      ["-r .env", ".env", `VALUE=${MARK}\n`, "not read: it is not a .txt, .in or .pip file"],
+      ["-c .env", ".env", `VALUE=${MARK}\n`, "not read: it is not a .txt, .in or .pip file"],
+      ["-r notes.txt", "notes.txt", `some ${MARK}, in words\n`, null],
+      ["-c notes.txt", "notes.txt", `--option ${MARK}\n`, "line 1 is not one this rule reads"],
+    ]) {
+      const got = inDir({ "requirements.txt": `${line}\nflask>=0.1\n`, [name]: text }, requirementsToCheck);
+      assert.ok(!JSON.stringify(got).includes(MARK), line);
+      const [e] = got.filter((x) => x.unread);
+      assert.equal(e.manifest, name);
+      assert.ok(why === null ? e.unread === "line 1 is not one this rule reads" : e.unread.endsWith(`, and ${why}`), e.unread);
+    }
+    // One that stays inside is read.
+    const inside = inDir({ "requirements.txt": "-r link.txt\n", "base.txt": "flask>=1\n" }, (dir) => {
+      symlinkSync("base.txt", path.join(dir, "link.txt"));
+      return requirementsToCheck(dir);
+    });
+    assert.deepEqual(inside[1].checked, [{ name: "flask", version: "1", constrained: false }]);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
 });

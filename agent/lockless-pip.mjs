@@ -19,7 +19,7 @@
 // environment markers and extras are read as it reads them, and a line it does not read makes the
 // file one this did not read, named with the reason. Direct requirements only, as for npm: what a
 // package requires in turn is not named anywhere a requirements file can be read.
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
@@ -78,6 +78,14 @@ const specifiers = (spec) => {
   return m ? m[1].trim() : "";
 };
 
+function realpathOf(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Every requirements file to read: each requirements*.txt in the tree, and each file one of them
  * names with `-r`. Returns [{ manifest, checked: [{ name, version, constrained }], unresolved:
@@ -89,7 +97,11 @@ export function requirementsToCheck(projectDir) {
   const parse = (rel) => {
     if (!parsed.has(rel)) {
       const text = readProjectFile(projectDir, rel);
-      parsed.set(rel, typeof text === "string" ? parseRequirements(text, rel) : { error: text.unread });
+      const p = typeof text === "string" ? parseRequirements(text, rel) : { error: text.unread };
+      // What is wrong with a line is said with the line, and -r and -c can name any file here (`-r .env`):
+      // of one that is not a requirements file by its name, only that it was not read as one.
+      if (p.error && typeof text === "string" && !roots.includes(rel)) p.error = `${/^line \d+/.exec(p.error)?.[0] ?? "a line of it"} is not one this rule reads`;
+      parsed.set(rel, p);
     }
     return parsed.get(rel);
   };
@@ -99,16 +111,26 @@ export function requirementsToCheck(projectDir) {
     const rel = path.posix.normalize(path.posix.join(path.posix.dirname(from), p));
     return isUrl(p) || rel.startsWith("../") || path.posix.isAbsolute(p) ? null : rel;
   };
+  // A link out of the project is outside it, as its path would be: what is wrong with a line of a file
+  // is printed with the line, and a link can name any file of the machine's.
+  const root = realpathOf(projectDir);
+  const within = (t) => {
+    const real = realpathOf(path.join(projectDir, t));
+    return real === null ? null : root !== null && (real === root || real.startsWith(root + path.sep));
+  };
+  // Nor is a file that is not one of requirements by its name: what it holds is printed as requirements
+  // (`-r .env`).
+  const ofRequirements = (t) => /\.(?:txt|in|pip)$/i.test(t);
   const inProject = (from, p) => {
     const t = target(from, p);
-    return t && existsSync(path.join(projectDir, t)) ? t : null;
+    return t && within(t) && ofRequirements(t) ? t : null;
   };
   // What a file names with -r or -c and this did not read, once each, a URL without its credentials.
   const notRead = new Map();
   const leaveOut = (from, inc, why) => {
     const t = target(from, inc.path);
     const key = `${inc.type}\0${from}\0${inc.path}`;
-    const reason = why ?? (isUrl(inc.path) ? "a URL, which is not read" : t ? "not found" : "outside the project");
+    const reason = why ?? (isUrl(inc.path) ? "a URL, which is not read" : !t || within(t) === false ? "outside the project" : within(t) === null ? "not found" : "not read: it is not a .txt, .in or .pip file");
     if (!notRead.has(key)) notRead.set(key, { manifest: t ?? withoutCredentials(inc.path), checked: [], unresolved: [], pinned: 0, unread: `named by ${from} with ${inc.type === "constraint" ? "-c" : "-r"}, and ${reason}` });
   };
   // The pins a file's constraints make, followed through the constraints files they name.
