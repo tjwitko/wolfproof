@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
-import { pytestSummary, pytestMissingPackages, declaredPythonPackages, installStep } from "./python-missing.mjs";
+import { pytestSummary, pytestMissingPackages, declaredPythonPackages, installStep, topLevelFound } from "./python-missing.mjs";
 import { verdictFor } from "./test-execution.mjs";
 import { classifyAdvisory } from "../lib/advisory-classes.mjs";
 
@@ -96,7 +96,7 @@ test("a missing module counts as this machine's only when the project declares i
   const files = { ...STORE, "requirements.txt": "boto3\nPyYAML\nopencv-python-headless\n" };
   inDir(files, (dir) => {
     // By its own name, and through an import name that differs (yaml is PyYAML, cv2 is OpenCV).
-    for (const [mod, pkg] of [["boto3", "boto3"], ["yaml", "pyyaml"], ["cv2", "opencv-python-headless"], ["boto3.session", "boto3"]]) {
+    for (const [mod, pkg] of [["boto3", "boto3"], ["yaml", "pyyaml"], ["cv2", "opencv-python-headless"]]) {
       const r = pytestMissingPackages(out(mod), dir);
       assert.equal(r.missing.length, 2, mod);
       assert.deepEqual(r.missing[0].packages, [pkg], mod);
@@ -218,8 +218,15 @@ test("a missing submodule of an installed package is not a missing package", () 
     const v = verdictFor(ran(dir, FAILED_RUN.replaceAll("'boto3'", "'json.nonexistent'"), { failed: 2, passed: 1, total: 3 }));
     assert.match(v.failures[0], /No module named 'json\.nonexistent': not counted as a package this machine lacks, because its top-level package is installed here/);
     assert.doesNotMatch(v.failures[0], /declares it/);
-    // A package that is not installed, dotted or not, still counts.
-    const absent = pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", "'boto3.session'"), dir);
-    assert.equal(absent.missing.length, 2);
+  });
+  // A package that is not installed, dotted or not, still counts. A dotted name is asked of this
+  // machine's python3, so the package is one no machine has: CI's python3 finds a boto3.
+  inDir({ ...STORE, "requirements.txt": "wolfproof-absent-zq7\n" }, (dir) => {
+    for (const mod of ["wolfproof_absent_zq7", "wolfproof_absent_zq7.session"]) assert.equal(pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", `'${mod}'`), dir).missing.length, 2, mod);
+  });
+  // A lookup that fails is no answer, and is not "not found".
+  assert.deepEqual([topLevelFound("json"), topLevelFound("wolfproof_absent_zq7"), topLevelFound("__main__")], [true, false, null]);
+  inDir({ ...STORE, "requirements.txt": "boto3\n" }, (dir) => {
+    assert.equal(pytestMissingPackages(FAILED_RUN, dir).missing.length, 2);
   });
 });

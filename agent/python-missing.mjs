@@ -161,14 +161,16 @@ export function pytestSummary(output) {
  * project, so the project's own modules are not found. null when it cannot say. Nothing is imported:
  * find_spec of a top-level name reads no code of the package.
  */
-function topLevelFound(name) {
-  const r = spawnSync("python3", ["-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", name], {
+export function topLevelFound(name) {
+  // "Not found" has an exit code of its own: python exits 1 for an error in the lookup, which is no
+  // answer, and must not count the module as missing.
+  const r = spawnSync("python3", ["-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 3)", name], {
     cwd: tmpdir(),
     encoding: "utf8",
     timeout: 20_000,
     env: { ...process.env, ...NO_BYTECODE },
   });
-  return r.status === 0 ? true : r.status === 1 ? false : null;
+  return r.status === 0 ? true : r.status === 3 ? false : null;
 }
 
 /** The manifests that declare the package `module` is imported as, or null. */
