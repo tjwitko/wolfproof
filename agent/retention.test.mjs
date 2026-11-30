@@ -1075,7 +1075,7 @@ test("a short TTL names the writes that are short, and an unread attribute_name 
   const [short] = find(ORDERS_TF, { "app/a.py": write(90), "app/b.py": write(30), "app/c.py": write(30), "app/d.py": write(45) });
   assert.match(short, /items expire 30 day\(s\) .* \(app\/b\.py:2, app\/c\.py:2\)/);
   const unread = (value) => ORDERS_TF.replace('"expires_at"', value);
-  for (const value of ["local.ttl_attr", "var.ttl_attr"]) {
+  for (const value of ["local.ttl_attr", "var.ttl_attr", '"${var.prefix}_expires"', '"${local.ttl_attr}"']) {
     const [f] = find(unread(value), { "app/a.py": write(90) });
     assert.match(f, /could not establish — its attribute_name could not be read.* write `attribute_name` in the `ttl` block as a string, or as a variable with a default/);
     assert.doesNotMatch(f, /int\(time\.time\(\)\)/);

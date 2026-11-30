@@ -311,7 +311,10 @@ export function checkRetention(projectDir, { requiredDays } = {}) {
       .filter((ttl) => hclBool(ttl, "enabled") === true)
       .map((ttl) => {
         const ref = /\battribute_name\s*=\s*var\.(\w+)/.exec(ttl);
-        return { label: r.label, attr: hclAttr(ttl, "attribute_name") ?? (ref && vars.has(ref[1]) ? String(vars.get(ref[1])) : null) };
+        // A name built from something else (`"${var.prefix}_expires"`) is not one the source can be searched for.
+        const written = hclAttr(ttl, "attribute_name");
+        const literal = written && !/[$%]\{/.test(written) ? written : null;
+        return { label: r.label, attr: literal ?? (ref && vars.has(ref[1]) ? String(vars.get(ref[1])) : null) };
       })
   );
   for (const { label, attr } of ttls) {
