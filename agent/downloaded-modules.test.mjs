@@ -9,7 +9,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { localTools, UNAVAILABLE } from "./agent-loop.mjs";
-import { downloadedPaths, trackedDownloads } from "./downloaded-modules.mjs";
+import { downloadedPaths, downloadedLine, trackedDownloads } from "./downloaded-modules.mjs";
 
 const RUFF = spawnSync("ruff", ["--version"]).status === 0;
 const M = ".external_modules/github.com/acme/mod/0123abc";
@@ -210,4 +210,16 @@ test("ruff reads the project's files and not the downloaded ones, in .terraform 
   project({ tracked: { ".external_modules/own/a.py": "x = 1\n" }, files: { ".external_modules/a,app.py/b.py": F401 } }, (dir) => {
     assert.match(buildCheck(dir), /STATIC ERRORS/);
   });
+});
+
+test("what was left out is named, and only what would have been read", () => {
+  const files = { ...BAD, [`infra/${M}/x.py`]: "x = 1\n", [`${M}/README.md`]: "x\n", ".terraform/modules/m/a.py": "x = 1\n", ".terraform/modules/m/a.js": "x\n" };
+  project({ files }, (dir) => {
+    assert.match(downloadedLine(dir), /^build check: 5 file\(s\) under \.external_modules, \.terraform, infra\/\.external_modules were not read: git does not track them/);
+  });
+  project({ files, repo: false }, (dir) => assert.match(downloadedLine(dir), /^build check: 5 file\(s\) under .* this is not a git repository/));
+  project({ tracked: files }, (dir) => assert.equal(downloadedLine(dir), null));
+  project({ files: { [`${M}/README.md`]: "x\n" } }, (dir) => assert.equal(downloadedLine(dir), null));
+  // One new file beside committed ones.
+  project({ tracked: { [`${M}/own.js`]: "const x = 1;\n" }, files: { [`${M}/new.js`]: "const = ;\n" } }, (dir) => assert.match(downloadedLine(dir), /^build check: 1 file\(s\) under \.external_modules were/));
 });

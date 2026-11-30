@@ -13,8 +13,8 @@ const CLI = fileURLToPath(new URL("./validate.mjs", import.meta.url));
 const M = ".external_modules/github.com/acme/mod/0123abc";
 const MODULE = { [`${M}/package.py`]: "def (:\n", [`${M}/examples/index.js`]: "const = ;\n" };
 
-/** build_check's findings: `tracked` committed, then `staged` added to the index, then `files` written. */
-function buildFindings({ tracked = {}, staged = {}, files = {}, submodule = null }) {
+/** build_check's findings and advisories: `tracked` committed, then `staged` added to the index, then `files` written. */
+function build({ tracked = {}, staged = {}, files = {}, submodule = null }) {
   const top = realpathSync(mkdtempSync(path.join(tmpdir(), "downloaded-cli-")));
   const proj = path.join(top, "proj");
   const git = (cwd, ...a) => {
@@ -49,15 +49,19 @@ function buildFindings({ tracked = {}, staged = {}, files = {}, submodule = null
     const r = spawnSync(process.execPath, [CLI, proj, path.join(proj, "task.txt"), "--json"], { encoding: "utf8", timeout: 300_000, maxBuffer: 1 << 26 });
     const doc = JSON.parse(r.stdout);
     assert.ok(doc.validatorsRun.includes("build_check"), r.stdout.slice(0, 400));
-    return doc.findings.map((f) => (typeof f === "string" ? f : f.message)).filter((m) => m.startsWith("build_check:")).join("\n");
+    const texts = (xs, prefix) => xs.map((f) => (typeof f === "string" ? f : f.message)).filter((m) => m.startsWith(prefix)).join("\n");
+    return { findings: texts(doc.findings, "build_check:"), advisories: texts(doc.advisories, "build check:") };
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
 }
 
 test("a downloaded module's errors are not the project's, and a committed file's are, through the CLI", () => {
-  assert.equal(buildFindings({ files: MODULE }), "");
-  const own = buildFindings({ tracked: MODULE });
+  const downloaded = build({ files: MODULE });
+  assert.equal(downloaded.findings, "");
+  assert.match(downloaded.advisories, /^build check: 2 file\(s\) under \.external_modules were not read: git does not track them/);
+  const { findings: own, advisories } = build({ tracked: MODULE });
+  assert.equal(advisories, "");
   assert.match(own, /package\.py/);
   assert.match(own, /examples\/index\.js/);
 });
@@ -65,8 +69,8 @@ test("a downloaded module's errors are not the project's, and a committed file's
 // The same for a ruff error alone, committed every way a project can commit one.
 const F401 = "import os\n";
 test("an unused import blocks where it is the project's, and not where it is a download, through the CLI", { skip: spawnSync("ruff", ["--version"]).status !== 0 && "ruff is not installed" }, () => {
-  assert.equal(buildFindings({ files: { [`${M}/package.py`]: F401 } }), "");
-  assert.equal(buildFindings({ files: { ".terraform/modules/m/package.py": F401 } }), "");
+  assert.equal(build({ files: { [`${M}/package.py`]: F401 } }).findings, "");
+  assert.equal(build({ files: { ".terraform/modules/m/package.py": F401 } }).findings, "");
   for (const [how, p] of Object.entries({
     committed: { tracked: { [`${M}/package.py`]: F401 } },
     staged: { staged: { [`${M}/package.py`]: F401 } },
@@ -74,5 +78,5 @@ test("an unused import blocks where it is the project's, and not where it is a d
     submodule: { submodule: { "package.py": F401 } },
     "in .terraform": { tracked: { ".terraform/modules/m/package.py": F401 } },
   }))
-    assert.match(buildFindings(p), /STATIC ERRORS[\s\S]*package\.py/, how);
+    assert.match(build(p).findings, /STATIC ERRORS[\s\S]*package\.py/, how);
 });

@@ -100,3 +100,34 @@ export function ruffExcludes(paths) {
     .filter(([p, kind]) => !p.includes(",") && (kind === "dir" || /\.(?:pyi?|pyw|ipynb)$/.test(p)))
     .flatMap(([p]) => ["--extend-exclude", p.replace(/[\\*?[\]{}]/g, "\\$&")]);
 }
+
+/**
+ * The advisory that names what build_check left out as downloaded, or null: the files it would
+ * otherwise have read, which are Python, JavaScript and Go under .external_modules/, and Python under
+ * .terraform/, whose other files no version read. A file the author has written there and not yet
+ * added to git is among them, so it is named and not passed in silence.
+ */
+export function downloadedLine(projectDir) {
+  let files = 0;
+  const dirs = new Set();
+  const count = (full, top, kind) => {
+    if (kind === "dir") {
+      for (const e of list(full)) if (!NOT_ENTERED.has(e.name)) count(path.join(full, e.name), top, e.isDirectory() ? "dir" : "file");
+      return;
+    }
+    if (!(top.endsWith(".terraform") ? /\.py$/ : /\.(?:py|[mc]?js|go)$/).test(full)) return;
+    files++;
+    dirs.add(top);
+  };
+  for (const [full, kind] of downloadedPaths(projectDir)) {
+    const parts = path.relative(projectDir, full).split(path.sep);
+    const top = parts.slice(0, parts.findIndex((x) => DOWNLOAD_DIRS.includes(x)) + 1).join("/");
+    count(full, top, kind);
+  }
+  if (!files) return null;
+  const named = [...dirs].sort();
+  const where = `${named.slice(0, 5).join(", ")}${named.length > 5 ? `, +${named.length - 5} more` : ""}`;
+  return inRepository(projectDir)
+    ? `build check: ${files} file(s) under ${where} were not read: git does not track them, so they are taken for modules a tool downloaded. One that is the project's own is read once it is added to git.`
+    : `build check: ${files} file(s) under ${where} were not read: this is not a git repository, so modules a tool downloaded cannot be told from the project's own files.`;
+}
