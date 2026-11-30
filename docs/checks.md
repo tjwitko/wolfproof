@@ -490,7 +490,8 @@ A requirement with no lowest version is named as not checked: one with no versio
 no lower bound (`flask<2`), and a URL, a VCS reference, or a path that is not a directory of the project,
 printed without a URL's user, password, token or query. One whose version is not one this reads is named
 alone. A directory of the project (`-e .`, `./lib`) is its own code, and is neither. Every
-`requirements*.txt` in the tree is read, a link to one included, and every file one names with `-r`, where
+`requirements*.txt` in the tree is read, and every `.txt` in a directory named `requirements` that holds a
+requirement; either is a dependency manifest on its own. A link to one is included, and so is every file one names with `-r`, where
 that is a `.txt`, `.in` or `.pip` file inside the project, and so is what it leads to if it is a link; a line
 this does not read is named by its number, and the rest of its file is judged. Direct requirements only: what
 osv-scanner resolves for them is not reported.
