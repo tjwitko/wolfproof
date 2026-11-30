@@ -70,3 +70,20 @@ test("a requirements file that cannot be read, or a -r that names nothing, is na
     ["missing.txt", "named by requirements.txt with -r, and not found"],
   ]);
 });
+
+// From the reviewer's comment on 824c860: pip applies a constraint to the whole install.
+test("a constraint applies to every file the same install reads, and a file read on its own is checked so too", () => {
+  const at = (files, manifest) => inDir(files, requirementsToCheck).find((e) => e.manifest === manifest);
+  const U = (version, constrained) => ({ name: "urllib3", version, constrained });
+  const constraints = { "constraints.txt": "urllib3==1.26.18\n" };
+  // Named by the root, for a file the root includes; through two includes; and the other way up.
+  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\n-c constraints.txt\n", "base.txt": "urllib3>=1.0\n" }, "base.txt").checked, [U("1.26.18", true)]);
+  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0 });
+  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\nurllib3>=1.0\n", "base.txt": "-c constraints.txt\n" }, "requirements.txt").checked, [U("1.26.18", true)]);
+  // Installed under a constraint by one file, and without it by another or on its own: both.
+  assert.deepEqual(at({ ...constraints, "requirements-dev.txt": "-r requirements.txt\n-c constraints.txt\n", "requirements.txt": "urllib3>=1.0\n" }, "requirements.txt").checked.map((c) => c.version).sort(), ["1.0", "1.26.18"]);
+  const both = at({ ...constraints, "requirements-a.txt": "-r base.txt\n-c constraints.txt\n", "requirements-b.txt": "-r base.txt\n", "base.txt": "urllib3\n" }, "base.txt");
+  assert.deepEqual([both.checked, both.unresolved], [[U("1.26.18", true)], ["urllib3"]]);
+  // Files that name each other are each read once.
+  assert.deepEqual(inDir({ "requirements.txt": "-r base.txt\nflask>=1\n", "base.txt": "-r requirements.txt\nurllib3>=1.0\n" }, requirementsToCheck).map((e) => e.manifest), ["requirements.txt", "base.txt"]);
+});

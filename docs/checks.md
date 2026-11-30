@@ -482,7 +482,8 @@ the scanner resolves to minimum-satisfying versions no real install produces.
 osv-scanner matches only what a `requirements*.txt` pins (`==` or `===`). A requirement written as a
 range is checked at the lowest version its range allows, as a `package.json` with no lockfile is:
 `flask>=0.1` and `flask~=0.1` as 0.1, `flask==0.1.*` as 0.1, `flask>0.1` as 0.1.1. A pin in a
-constraints file the requirements file names with `-c` is the version checked. A requirement with no
+constraints file the requirements file names with `-c` is the version checked, in every file the same
+install reads; a file read both with the constraint and without it is checked at both. A requirement with no
 lowest version is named as not checked: one with no version (`jinja2`), one with no lower bound
 (`flask<2`), and a URL, a path, a VCS reference or an editable install, printed without a URL's user,
 password, token or query. Every `requirements*.txt` in the tree is read, and every file one names

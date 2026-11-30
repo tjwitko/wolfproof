@@ -82,9 +82,7 @@ const specifiers = (spec) => {
  * [text], pinned, unread? }], `pinned` the number osv-scanner reads itself.
  */
 export function requirementsToCheck(projectDir) {
-  const queue = pythonFiles(projectDir).manifests.filter((m) => m.endsWith(".txt") && /requirements/i.test(m));
-  const seen = new Set(queue);
-  const out = [];
+  const roots = pythonFiles(projectDir).manifests.filter((m) => m.endsWith(".txt") && /requirements/i.test(m));
   const parsed = new Map();
   const parse = (rel) => {
     if (!parsed.has(rel)) {
@@ -115,25 +113,44 @@ export function requirementsToCheck(projectDir) {
     }
     return pins;
   };
-  for (let i = 0; i < queue.length; i++) {
-    const manifest = queue[i];
+  // The files one `pip install -r <root>` reads: the root and what it names with -r, and what those do.
+  const missing = [];
+  const closure = (root) => {
+    const files = [root];
+    for (let i = 0; i < files.length; i++) {
+      for (const inc of parse(files[i]).includes || []) {
+        if (inc.type !== "requirement") continue;
+        const t = target(files[i], inc.path);
+        if (t && files.includes(t)) continue;
+        if (t && existsSync(path.join(projectDir, t))) files.push(t);
+        else if (!missing.some((m) => m.from === files[i] && m.path === inc.path)) missing.push({ from: files[i], path: inc.path, t });
+      }
+    }
+    return files;
+  };
+  // pip applies a constraint to the whole install, whichever file names it, so a file is read once for
+  // each install that reads it: on its own when it is one of the roots, and under each root that names
+  // it. A name one of those pins and another does not is checked at both.
+  const order = [];
+  const installs = new Map();
+  for (const root of roots) {
+    const files = closure(root);
+    const pins = new Map(files.flatMap((f) => [...constraintPins(f)]));
+    for (const f of files) {
+      if (!installs.has(f)) {
+        installs.set(f, []);
+        order.push(f);
+      }
+      installs.get(f).push(pins);
+    }
+  }
+  const out = [];
+  for (const manifest of order) {
     const r = parse(manifest);
     if (r.error) {
       out.push({ manifest, checked: [], unresolved: [], pinned: 0, unread: r.error });
       continue;
     }
-    for (const inc of r.includes) {
-      if (inc.type !== "requirement") continue;
-      const t = target(manifest, inc.path);
-      if (t && seen.has(t)) continue;
-      if (!t || !existsSync(path.join(projectDir, t))) {
-        out.push({ manifest: inc.path, checked: [], unresolved: [], pinned: 0, unread: `named by ${manifest} with -r, and ${t ? "not found" : "outside the project"}` });
-        continue;
-      }
-      seen.add(t);
-      queue.push(t);
-    }
-    const pins = constraintPins(manifest);
     const entry = { manifest, checked: [], unresolved: [], pinned: 0 };
     for (const d of r.deps) {
       if (d.editable || d.source?.type !== "registry") {
@@ -146,12 +163,16 @@ export function requirementsToCheck(projectDir) {
         entry.pinned++;
         continue;
       }
-      if (pins.has(key)) entry.checked.push({ name: d.name, version: pins.get(key), constrained: true });
-      else if (low.version) entry.checked.push({ name: d.name, version: low.version, constrained: false });
-      else entry.unresolved.push(withoutCredentials(d.spec.replace(/\s*;.*$/, "").replace(/\s+/g, "")));
+      for (const pins of installs.get(manifest)) {
+        const one = pins.has(key) ? { name: d.name, version: pins.get(key), constrained: true } : low.version ? { name: d.name, version: low.version, constrained: false } : null;
+        const unresolved = withoutCredentials(d.spec.replace(/\s*;.*$/, "").replace(/\s+/g, ""));
+        if (one && !entry.checked.some((c) => c.name === one.name && c.version === one.version && c.constrained === one.constrained)) entry.checked.push(one);
+        else if (!one && !entry.unresolved.includes(unresolved)) entry.unresolved.push(unresolved);
+      }
     }
     out.push(entry);
   }
+  for (const m of missing) out.push({ manifest: m.path, checked: [], unresolved: [], pinned: 0, unread: `named by ${m.from} with -r, and ${m.t ? "not found" : "outside the project"}` });
   return out;
 }
 
