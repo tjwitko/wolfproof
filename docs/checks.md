@@ -358,10 +358,12 @@ resolve, `- grace`) leaves it not established. A variable is read when every ass
 in the file is the same expression; a second value, one like `exp -= …`, a parameter or a loop variable
 of that name, or one unpacked from several, leaves it not established too.
 
-A write is read where its key is the attribute's name written out, or a constant the application
-source assigns that name (`TTL_ATTR = "expires_at"`, then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
-`[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`), and a property of that name (`order.expires_at = …`) and a
-field's default (`expires_at: int = Field(default_factory=…)`) are writes. One changed in place
+A write is read where its key is the attribute's name written out, or a name the application
+source gives it (`TTL_ATTR = "expires_at"`, or under another by `import { TTL_KEY as k }`; one as common
+as `name` counts in its own file, its Go package and where it is imported), then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
+`[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`, and a property of that name (`order.expires_at = …`), a shorthand
+property (`{ id, expires_at }`), a parameter's default that is a time and a field's default
+(`expires_at: int = Field(default_factory=…)`) are writes. One changed in place
 (`item["expires_at"] -= …`) leaves the horizon not established. A declaration is not a write: a type
 (`expires_at: number | null`), a default of `None`, or a column or field call that sets no value
 (`Column(Integer)`). Nor is writing `None` or `null`, which deletes nothing. What a string holds is not code, so a docstring or a template that shows a write is not one.
@@ -373,7 +375,8 @@ since a write through it may not be among those read: handed to a call (`setattr
 `row.get("expires_at")`, a local given one (`expires_at = int(row["expires_at"])`), a filter, a list of
 names. So does a mention in a language whose expressions
 this does not read (Kotlin, Rust, Scala, Ruby, PHP and others), a source file that could not be read, or
-one over 8 MB that mentions it. A key built any other way, or a field a mapper gives the attribute's name
+one over 8 MB that mentions it. A shell script is not read: a table's TTL is configured there by the same
+name, and an item written with the AWS CLI is not seen. A key built any other way, or a field a mapper gives the attribute's name
 (a Go `dynamodbav` tag, C# `DynamoDBProperty`, Java `DynamoDbAttribute`, a pydantic `alias`, a pynamodb
 `attr_name`), is not read: a pass means every write of those kinds was read, not every writer there is.
 The shortest write counts, and at or beyond the period records are kept for it and

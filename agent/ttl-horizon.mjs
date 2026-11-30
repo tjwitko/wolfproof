@@ -883,52 +883,108 @@ function declaresField(expr) {
   });
 }
 
+// Names so common that another file's is another variable: `name = "expires_at"` in a schema module.
+const COMMON = new Set(["name", "names", "key", "keys", "field", "fields", "column", "col", "attr", "attribute", "prop", "property", "id", "type", "value", "val", "label", "title", "path", "text", "item", "data", "sort", "order", "k", "v", "n", "s", "x", "f", "c", "p", "a", "e", "t", "it"]);
+
 /**
- * Identifiers the application source assigns the attribute's name as a string literal
- * (`TTL_ATTR = "expires_at"`, `const Keys = { … }` is not one): a write keyed by one, or by a
- * qualified name ending in one (`keys.TTL_ATTR`), is a write of the attribute. Returns { all, in(file) }.
- * A constant, as its name says it is, counts everywhere; any other variable (`name = "expires_at"`)
- * where it is assigned, where it is imported by name, and as its module's (`schema.name`).
+ * Identifiers that hold the attribute's name: assigned it as a string literal (`TTL_ATTR =
+ * "expires_at"`, `self.ttl_attr = "expires_at"`; `const Keys = { … }` is not one), or imported under
+ * another name (`import { TTL_KEY as k }`). A write keyed by one, or by a qualified name ending in one
+ * (`keys.TTL_ATTR`), is a write of the attribute. Returns { names, in(file) }: every one of them, and
+ * those that count unqualified in a file. That is all of them, but for a name as common as `name`,
+ * which counts in its own file, its Go package, and where it is imported; and an alias, in its own.
  */
 function keyConstants(files, attr) {
-  const constants = new Set();
-  const variables = [];
-  const re = new RegExp(`(?:^|[\\s;])(?:(?:export|const|let|var|final|static|private|public|readonly|val)\\s+)*(?:[\\w.<>?]+\\s+)?([A-Za-z_]\\w*)\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?=\\s*["'\`]${escape(attr)}["'\`]`, "gm");
-  for (const f of files) {
-    for (const m of f.code.matchAll(re)) {
-      if (/^[A-Z]/.test(m[1]) || /^_[A-Z]/.test(m[1])) constants.add(m[1]);
-      else variables.push({ name: m[1], rel: f.rel, stem: path.basename(f.rel).replace(/\.\w+$/, "") });
-    }
+  const held = [];
+  const add = (v) => held.some((h) => h.name === v.name && h.rel === v.rel) || held.push(v);
+  const re = new RegExp(`(?:^|[\\s;({])(?:(?:export|const|let|var|final|static|private|public|protected|internal|readonly|val)\\s+)*(?:[\\w.<>?]+\\s+)?(?:[A-Za-z_]\\w*\\.)*([A-Za-z_]\\w*)\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?:?=\\s*["'\`]${escape(attr)}["'\`]`, "gm");
+  for (const f of files) if (f.code.includes(attr)) for (const m of f.code.matchAll(re)) add({ name: m[1], rel: f.rel });
+  for (let pass = 0; pass < 3; pass++) {
+    const known = [...new Set(held.map((h) => h.name))];
+    if (!known.length) break;
+    const aliased = new RegExp(`(?<!\\w)(?:${known.map(escape).join("|")})\\s+as\\s+([A-Za-z_$]\\w*)`, "g");
+    const before = held.length;
+    for (const f of files) if (known.some((k) => f.code.includes(k))) for (const m of f.code.matchAll(aliased)) add({ name: m[1], rel: f.rel, alias: true });
+    if (held.length === before) break;
   }
-  const seenIn = (f) => {
-    const own = variables.filter(
-      (v) => v.rel === f.rel || new RegExp(`\\bimport\\b(?:[^\\n;]{0,400}|\\s*[({][^)}]{0,2000})(?<![\\w.])${escape(v.name)}(?!\\w)|\\{[^}\\n]{0,400}(?<![\\w.])${escape(v.name)}(?!\\w)[^}\\n]{0,400}\\}\\s*=\\s*require|(?<![\\w.])${escape(v.stem)}\\.${escape(v.name)}(?!\\w)`).test(f.code)
-    );
-    return new Set([...constants, ...own.map((v) => v.name)]);
+  const dirOf = (rel) => path.dirname(rel);
+  const counts = (v, f) => {
+    if (v.rel === f.rel) return true;
+    if (v.alias) return false;
+    if (!COMMON.has(v.name)) return true;
+    if (f.rel.endsWith(".go") && v.rel.endsWith(".go") && dirOf(v.rel) === dirOf(f.rel)) return true;
+    const n = escape(v.name);
+    const stem = escape(path.basename(v.rel).replace(/\.\w+$/, ""));
+    return new RegExp(`\\bimport\\b(?:[^\\n;]{0,400}|\\s*[({][^)}]{0,2000})(?<![\\w.])${n}(?!\\w)|\\{[^}\\n]{0,400}(?<![\\w.])${n}(?!\\w)[^}\\n]{0,400}\\}\\s*=\\s*require|\\bfrom\\s+[\\w.]*${stem}\\s+import\\s+\\*`).test(f.code);
   };
-  return { all: constants, variables, in: seenIn };
+  const names = new Set(held.filter((v) => !v.alias).map((v) => v.name));
+  return { held, names, in: (f) => new Set(held.filter((v) => counts(v, f)).map((v) => v.name)) };
+}
+
+/** The text after the bracket that closes the one at `from`. */
+const afterBracket = (code, from) => code.slice(matching(code, from), matching(code, from) + 40);
+const CONTROL = /^(?:if|while|for|foreach|switch|catch|return|with)$/;
+
+/** Whether the "(" `around` opens a list of parameters: of a `def` or `function`, an arrow, or a method. */
+function ofParameters(code, around, ext) {
+  if (around?.c !== "(") return false;
+  if (/\b(?:def|function|func)\s*\*?\s*(?:\([^()]*\)\s*)?[\w$]*\s*(?:<[^<>()]*>)?\s*$/.test(code.slice(Math.max(0, around.from - 200), around.from))) return true;
+  if (ext === ".py" || CONTROL.test(around.name ?? "")) return false;
+  const after = afterBracket(code, around.from);
+  if (/^[ \t]*(?:=>|\{)/.test(after)) return true;
+  // A method's or an arrow's return type, and not the other branch of a conditional.
+  return /^[ \t]*:[ \t]*\w[\w.<>[\]| ,]*(?:=>|\{)/.test(after) && !/\?[^?.\n]*$/.test(code.slice(Math.max(0, around.from - 200), around.from).split("\n").at(-1));
 }
 
 /**
- * Whether a bare `name:` or `name =` can be a write where it is: not the middle of a conditional
- * (`a ? expires_at : b`), nor a parameter's type or default.
+ * What a bare `name:` or `name =` is where it is: "write"; "parameter", whose default is a write when it
+ * is a time; or null for the middle of a conditional (`a ? expires_at : b`).
  */
 function bareWrite(code, at, ext) {
-  if (ext !== ".py" && /\?\s*$/.test(code.slice(Math.max(0, at - 40), at))) return false;
+  if (ext !== ".py" && /\?\s*$/.test(code.slice(Math.max(0, at - 40), at))) return null;
   const around = enclosing(code, at);
-  if (around?.c !== "(") return true;
-  if (/\b(?:def|function|func)\s*\*?\s*[\w$]*\s*$/.test(code.slice(Math.max(0, around.from - 100), around.from))) return false;
-  if (ext === ".py" || /^(?:if|while|for|switch|catch|return)$/.test(around.name ?? "")) return true;
-  return !/^\s*(?:=>|\{)/.test(code.slice(matching(code, around.from), matching(code, around.from) + 40));
+  if (JAVASCRIPT.has(ext) && around?.c === "{" && ofPattern(code, around, ext)) return null;
+  return ofParameters(code, around, ext) ? "parameter" : "write";
+}
+
+/** Whether the "{" `around` opens a pattern, which takes names apart: `const { expires_at } = row`, a parameter, an import. */
+function ofPattern(code, around, ext) {
+  const before = code.slice(Math.max(0, around.from - 200), around.from);
+  if (/\b(?:import|export)\s*$|\bimport\s+[\w$]+\s*,\s*$/.test(before)) return true;
+  if (/^\s*(?:=(?![=>])|from\b|of\b)/.test(afterBracket(code, around.from))) return true;
+  // Inside another pattern, or a list of parameters.
+  let outer = enclosing(code, around.from);
+  for (let i = 0; i < 4 && outer && (outer.c === "{" || outer.c === "["); i++) {
+    if (/^\s*(?:=(?![=>])|of\b)/.test(afterBracket(code, outer.from))) return true;
+    outer = enclosing(code, outer.from);
+  }
+  // A default in a list of parameters is not a pattern's: `(o = { expires_at: 1 }) =>`.
+  return outer?.c === "(" && ofParameters(code, outer, ext) && !/=\s*$/.test(before);
+}
+
+/**
+ * Whether the name at `at` is a shorthand property of an object (`{ id, expires_at }`), a write of the
+ * variable of that name. A pattern (`const { expires_at } = row`, a parameter, an import), an enum and a
+ * component's `{expires_at}` have the same text.
+ */
+function shorthand(code, at, length, ext) {
+  if (!JAVASCRIPT.has(ext) || !/[{,]\s*$/.test(code.slice(Math.max(0, at - 200), at)) || !/^\s*[,}]/.test(code.slice(at + length, at + length + 200))) return false;
+  const around = enclosing(code, at);
+  if (around?.c !== "{") return false;
+  const before = code.slice(Math.max(0, around.from - 200), around.from);
+  if (/\b(?:const|let|var|enum\s+\w+|type\s+\w+\s*=|interface\s+\w+)\s*$/.test(before) || /(?:[^=]>|[\w"'])$|\w=$/.test(before)) return false;
+  return !ofPattern(code, around, ext);
 }
 
 // What converts a value and keeps it.
 const CONVERTS = /\b(?:int|float|str|Number|parseInt|String|Decimal|BigInt|await)\b|[()\s]/g;
 
-/** Whether `expr` only reads the attribute: `int(row["expires_at"])`, `item.get("expires_at", 0)`, `order.expires_at`. */
+/** Whether `expr` only reads the attribute: `int(row["expires_at"])`, `item.get("expires_at", 0)`, `r["Item"]["expires_at"]["N"]`, `item?.expires_at ?? 0`. */
 function readsAttribute(expr, attr) {
   const a = escape(attr);
-  return new RegExp(`^[A-Za-z_$][\\w$.]*(?:\\[["'\`]${a}["'\`]\\]|\\.get\\w*["'\`]${a}["'\`](?:,(?:None|null|undefined|0|""|''))?|\\.${a})(?:\\.[nNsS]|\\[["'][NS]["']\\])?$`).test(expr.replace(CONVERTS, ""));
+  const step = `(?:\\??\\.[A-Za-z_$][\\w$]*|(?:\\?\\.)?\\[(?:["'][^"'\\]]*["']|\\d+)\\]|\\.get["'][^"']*["'](?:,\\{\\})?)`;
+  const last = `(?:(?:\\?\\.)?\\[["'\`]${a}["'\`]\\]|\\.get\\w*["'\`]${a}["'\`](?:,(?:None|null|undefined|0|""|''))?|\\??\\.${a})`;
+  return new RegExp(`^[A-Za-z_$][\\w$]*${step}*?${last}(?:\\??\\.[nNsS]|\\[["'][NS]["']\\])?(?:(?:\\?\\?|\\|\\||or)(?:0|None|null|undefined|""|''))?$`).test(expr.replace(CONVERTS, ""));
 }
 
 // More writes than this in one file are not read: writesIn gives null.
@@ -937,14 +993,20 @@ const MAX_WRITES = 2000;
 // Where the attribute's name is written as a key: `"expires_at": `, `['expires_at'] = `,
 // `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment); and
 // a constant holding the name in each place a key can be, qualified or not.
-function writesIn(code, attr, keys = new Set(), ext = "", text = code) {
+function writesIn(code, attr, keys = { in: new Set(), names: new Set() }, ext = "", text = code) {
   const a = escape(attr);
   const out = [];
   const seen = new Set();
-  const keyForms = [...keys].flatMap((k) => {
-    const n = `(?:[A-Za-z_]\\w*\\.)*${escape(k)}`;
+  const Q = "(?:[A-Za-z_]\\w*\\.)";
+  const keyForms = [...new Set([...keys.in, ...keys.names])].flatMap((k) => {
+    // Qualified, a name counts anywhere; unqualified, where it is in scope.
+    const n = `${Q}${keys.in.has(k) ? "*" : "+"}${escape(k)}`;
+    const key = new RegExp(`(?<![\\w."'])${n}\\s*:(?!:)\\s*`, "g");
+    // A constant's, or a key of a Python or Go dict or map: elsewhere it is a type's, an argument's or
+    // an object's own.
+    key.accept = (at) => /^_?[A-Z]/.test(k) || ((ext === ".py" || ext === ".go") && enclosing(code, at)?.c === "{");
     return [
-      new RegExp(`(?<![\\w."'])${n}\\s*:(?!:)\\s*`, "g"),
+      key,
       // `item[KEY] = `, and an object's computed key; `if row[KEY]:` is neither.
       new RegExp(`\\[\\s*${n}\\s*\\]\\s*=(?!=)\\s*`, "g"),
       new RegExp(`(?<=[{,]\\s{0,200})\\[\\s*${n}\\s*\\]\\s*:\\s*`, "g"),
@@ -965,7 +1027,7 @@ function writesIn(code, attr, keys = new Set(), ext = "", text = code) {
   ];
   // Changed in place (`item["expires_at"] -= …`, `order.expires_at -= …`): a write whose value is not
   // the expression after it, so none this reads.
-  const names = [`["'\`]${a}["'\`]\\s*\\]`, `(?<![\\w"'])${a}`, ...[...keys].map((k) => `\\[\\s*(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\s*\\]`)];
+  const names = [`["'\`]${a}["'\`]\\s*\\]`, `(?<![\\w"'])${a}`, ...[...new Set([...keys.in, ...keys.names])].map((k) => `\\[\\s*${Q}${keys.in.has(k) ? "*" : "+"}${escape(k)}\\s*\\]`)];
   for (const n of names) {
     for (const m of code.matchAll(new RegExp(`${n}\\s*(?:(?:[-+*/%|&^]|\\*\\*|//|<<|>>)=|\\+\\+|--)`, "g"))) {
       seen.add(m.index + m[0].length);
@@ -973,13 +1035,29 @@ function writesIn(code, attr, keys = new Set(), ext = "", text = code) {
       out.push({ at: m.index + m[0].length, start: m.index, line: lineAt(code, m.index), expr: m[0].trim(), inPlace: true });
     }
   }
+  let looked = 0;
   for (const re of [...forms, ...bare]) {
     for (const m of code.matchAll(re)) {
       const at = m.index + m[0].length;
-      if (seen.has(at) || (re === bare[0] && !bareWrite(code, m.index, ext))) continue;
+      if (seen.has(at) || (re.accept && !re.accept(m.index))) continue;
+      if (++looked > 4 * MAX_WRITES) return null;
+      const kind = re === bare[0] ? bareWrite(code, m.index, ext) : "write";
+      if (kind === null) continue;
       seen.add(at);
       if (seen.size > MAX_WRITES) return null;
-      out.push({ at, start: m.index, line: lineAt(code, m.index), expr: expressionAt(text, at, ext).trim(), bare: bare.includes(re) });
+      out.push({ at, start: m.index, line: lineAt(code, m.index), expr: expressionAt(text, at, ext).trim(), bare: bare.includes(re), parameter: kind === "parameter" });
+    }
+  }
+  // A shorthand property: the variable of that name.
+  if (JAVASCRIPT.has(ext)) {
+    for (const m of code.matchAll(new RegExp(`(?<![\\w."'\`$])${a}(?![\\w$])`, "g"))) {
+      if (++looked > MAX_WRITES) return null;
+      if (!shorthand(code, m.index, m[0].length, ext)) continue;
+      const at = m.index + m[0].length;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      if (seen.size > MAX_WRITES) return null;
+      out.push({ at, start: m.index, line: lineAt(code, m.index), expr: attr, bare: true });
     }
   }
   return out;
@@ -995,7 +1073,7 @@ const NOT_A_WRITE = /^\s*(?:import|from|using|require|export\s+\{)|\b(?:import|f
  * Uses of the key constants in `text` that are neither a write this reads nor a known read: passing
  * one to a function (`update(item, TTL_ATTR, v)`), say. The write they may make is not read.
  */
-function unreadKeyUses(code, keys, writes) {
+function unreadKeyUses(code, keys, writes, ext) {
   const spans = writes.map((w) => [w.start, w.at]).sort((x, y) => x[0] - y[0]);
   const inWrite = (at) => {
     let lo = 0;
@@ -1007,7 +1085,8 @@ function unreadKeyUses(code, keys, writes) {
     }
     return spans.slice(Math.max(0, lo - 4), lo).some(([from, to]) => at >= from && at < to);
   };
-  for (const k of keys) {
+  for (const k of new Set([...keys.in, ...[...keys.names].filter((n) => !COMMON.has(n))])) {
+    const constant = /^_?[A-Z]/.test(k);
     const re = new RegExp(`(?<![\\w."'])(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\b`, "g");
     for (const m of code.matchAll(re)) {
       const start = m.index;
@@ -1022,6 +1101,10 @@ function unreadKeyUses(code, keys, writes) {
       // An import's list, on lines of its own.
       const list = /[({,]\s*$/.test(before) || /^\s*,/.test(after) ? enclosing(code, start) : null;
       if (list && list.c !== "[" && /\bimport\s*$/.test(code.slice(Math.max(0, list.from - 40), list.from))) continue;
+      // Another thing of that name: a type's, an argument's or an object's own (`ttlKey: string`).
+      if (!constant && /^\s*\??:(?!:)/.test(after)) continue;
+      // An import's alias, `ttlKey as k`.
+      if (/^\s+as\s+\w/.test(after)) continue;
       // A write this reads.
       if (inWrite(start)) continue;
       // Reads: `.get(KEY`, `item[KEY]` with no assignment after, a comparison, `KEY in item`.
@@ -1216,8 +1299,16 @@ export function ttlHorizon(projectDir, attr, { months = false } = {}) {
     if (!read.has(f)) read.set(f, codeAndStrings(f.text, path.extname(f.rel), attr));
     return read.get(f);
   };
-  const keyed = keyConstants(parsed.filter((f) => f.text.includes(attr)).map((f) => ({ rel: f.rel, code: codeOf(f).code })), attr);
-  for (const f of huge) if (mentions(f.full, [attr, ...keyed.all])) unreadFiles.push(f.rel);
+  // Read once for those that hold the name, and again for those that may use one of theirs by another.
+  const naming = parsed.filter((f) => f.text.includes(attr));
+  const first = keyConstants(naming.map((f) => ({ rel: f.rel, code: codeOf(f).code })), attr);
+  const using = new Set(parsed.filter((f) => f.text.includes(attr) || [...first.names].some((k) => f.text.includes(k))));
+  const keyed = first.names.size ? keyConstants([...using].map((f) => ({ rel: f.rel, code: codeOf(f).code })), attr) : first;
+  const common = keyed.held.filter((v) => COMMON.has(v.name) && !v.alias);
+  for (const f of huge) {
+    const stems = [...new Set(common.map((v) => path.basename(v.rel).replace(/\.\w+$/, "")))];
+    if (mentions(f.full, [attr, ...[...keyed.names].filter((n) => !COMMON.has(n))]) || (common.length && mentions(f.full, stems) && mentions(f.full, common.map((v) => v.name)))) unreadFiles.push(f.rel);
+  }
   const named = new RegExp(`(?<!\\w)${escape(attr)}(?!\\w)`);
   for (const f of files.filter((x) => NOT_PARSED.has(path.extname(x.rel)))) {
     const code = f.text.includes(attr) ? withoutComments(f.text, path.extname(f.rel)) : "";
@@ -1225,9 +1316,8 @@ export function ttlHorizon(projectDir, attr, { months = false } = {}) {
     if (at >= 0) unreadUses.push({ file: f.rel, k: attr, line: lineAt(code, at), why: `mentions \`${attr}\` in a language this check does not read, so a write in it may not be among those it read` });
   }
   for (const f of parsed) {
-    if (!f.text.includes(attr) && ![...keyed.all].some((k) => f.text.includes(k)) && !keyed.variables.some((v) => f.text.includes(v.name))) continue;
-    const keys = keyed.in({ rel: f.rel, code: codeOf(f).code });
-    if (!f.text.includes(attr) && ![...keys].some((k) => f.text.includes(k))) continue;
+    if (!using.has(f)) continue;
+    const keys = { in: keyed.in({ rel: f.rel, code: codeOf(f).code }), names: keyed.names };
     // Comments blanked, so a comment's `.AddDays(90)` is not read as part of the expiry, and what is
     // looked for is looked for in the code: a docstring or a template that shows a write is not one.
     const ext = path.extname(f.rel);
@@ -1243,7 +1333,7 @@ export function ttlHorizon(projectDir, attr, { months = false } = {}) {
       if (!held.has(name)) held.set(name, variableExpression(code, name, ext, text));
       return held.get(name);
     };
-    for (const use of unreadKeyUses(code, keys, found)) unreadUses.push({ file: f.rel, ...use });
+    for (const use of unreadKeyUses(code, keys, found, ext)) unreadUses.push({ file: f.rel, ...use });
     for (const use of unreadNameUses(code, strings, attr, found)) unreadUses.push({ file: f.rel, ...use });
     for (const w of found) {
       if (w.inPlace) {
@@ -1260,7 +1350,11 @@ export function ttlHorizon(projectDir, attr, { months = false } = {}) {
       if (w.bare && readsAttribute(expr, attr)) continue;
       // A variable named after the key, or any other bare identifier: the one expression it holds.
       if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = heldBy(expr) ?? expr;
+      // What the variable holds may be read of the attribute too.
+      if (w.bare && readsAttribute(expr, attr)) continue;
       const seconds = offsetSeconds(expr, consts.forExpression(expr));
+      // A parameter's default is a write when it is a time; another is only the parameter's.
+      if (w.parameter && seconds === null) continue;
       writes.push({ file: f.rel, line: w.line, expr: expr.trim().slice(0, 160), days: seconds === null ? null : seconds / 86400 });
     }
   }

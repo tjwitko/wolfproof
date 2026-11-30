@@ -1294,3 +1294,104 @@ test("a variable that holds the name counts where it is in scope, and a constant
 test("a mention in a language this does not read is named by the line it is on", () => {
   assert.match(expiry({ ...KEPT_90, "app/b.rb": "# expires_at is set here\n# and here\n\nitem = { expires_at: x }\n" })[0], /app\/b\.rb:4 mentions/);
 });
+
+// From the sixth review: a lower-case name for the attribute, in another file; a default written by a
+// shorthand property; and reads that were writes.
+const oneDay = (files, how) => {
+  const f = expiry({ ...KEPT_90, ...files });
+  assert.match(f[0] ?? "", /items expire 1 day\(s\)|deletes items on a horizon this check could not establish/, how ?? JSON.stringify(files));
+};
+const PY_DAY = "int(time.time()) + 86400";
+const JS_DAY = "Math.floor(Date.now() / 1000) + 86400";
+
+test("a name for the attribute counts in another file, however it is written", () => {
+  const goKey = { "k.go": 'package p\n\nconst ttlAttr = "expires_at"\n' };
+  const pyKey = { "k.py": 'ttl_attr = "expires_at"\n' };
+  const jsKey = { "src/k.js": 'export const ttlKey = "expires_at";\n' };
+  for (const files of [
+    { ...goKey, "b.go": "package p\n\nfunc f() {\n\tm := map[string]int64{ttlAttr: time.Now().AddDate(0, 0, 1).Unix()}\n}\n" },
+    { ...goKey, "b.go": "package p\n\nfunc f() {\n\titem[ttlAttr] = time.Now().AddDate(0, 0, 1).Unix()\n}\n" },
+    { "k.go": 'package p\n\nvar name = "expires_at"\n', "b.go": "package p\n\nfunc f() {\n\titem[name] = time.Now().AddDate(0, 0, 1).Unix()\n}\n" },
+    { ...pyKey, "b.py": `import time\nfrom k import *\nb = {ttl_attr: ${PY_DAY}}\n` },
+    { "k.py": 'name = "expires_at"\n', "b.py": `import time\nfrom k import *\nb = {name: ${PY_DAY}}\n` },
+    { ...pyKey, "b.py": `import time\nimport k as kk\nb = {kk.ttl_attr: ${PY_DAY}}\n` },
+    { "pkg/__init__.py": 'ttl_attr = "expires_at"\n', "b.py": `import time\nimport pkg\nb = {pkg.ttl_attr: ${PY_DAY}}\n` },
+    { "k.py": 'class Config:\n    ttl_attr = "expires_at"\n', "b.py": `import time\nfrom k import Config\nc = Config()\nb = {c.ttl_attr: ${PY_DAY}}\n` },
+    { "b.py": `import time\n\n\nclass R:\n    def __init__(self):\n        self.ttl_attr = "expires_at"\n\n    def put(self):\n        return {self.ttl_attr: ${PY_DAY}}\n` },
+    { ...jsKey, "src/b.js": `import * as K from "./k.js";\nexport const b = { [K.ttlKey]: ${JS_DAY} };\n` },
+    { ...jsKey, "src/b.js": `import { ttlKey as k } from "./k.js";\nexport const b = { [k]: ${JS_DAY} };\n` },
+    { "src/k.js": 'export const TTL_KEY = "expires_at";\n', "src/b.js": `import { TTL_KEY as k } from "./k.js";\nexport const b = { [k]: ${JS_DAY} };\n` },
+    { "src/k.js": 'export const TTL_KEY = "expires_at";\n', "src/b.ts": `import {\n  OTHER,\n  TTL_KEY as ttl,\n} from "./k.js";\nitem[ttl] = ${JS_DAY};\n` },
+    { "k.py": 'TTL_ATTR = "expires_at"\n', "b.py": `import time\nfrom k import TTL_ATTR as T\nb = {T: ${PY_DAY}}\n` },
+    { ...pyKey, "b.py": "import k\nwrite(item, k.ttl_attr, 1)\n" },
+    { ...jsKey, "src/b.js": 'import { ttlKey } from "./k.js";\nReflect.set(o, ttlKey, 1);\n' },
+  ]) oneDay(files);
+  // The same keys, used to read, or written at 90.
+  for (const files of [
+    { ...goKey, "b.go": "package p\n\nfunc f() {\n\tm := map[string]int64{ttlAttr: time.Now().AddDate(0, 0, 90).Unix()}\n}\n" },
+    { ...pyKey, "b.py": "import k as kk\nx = row[kk.ttl_attr]\ny = row.get(kk.ttl_attr)\n" },
+    { ...jsKey, "src/b.js": `import { ttlKey as k } from "./k.js";\nexport const b = { [k]: Math.floor(Date.now() / 1000) + 90 * 86400 };\n` },
+    { ...jsKey, "src/b.ts": "interface O {\n  ttlKey: string;\n}\nconst o = { ttlKey: 5 };\nf({ ttlKey: 1 });\n" },
+    { "k.py": 'name = "expires_at"\n', "b.py": "u = {name: email}\nU(name=name)\nname: str = 1\n" },
+    { "src/k.js": 'const name = "expires_at";\n', "src/b.js": "setForm({ ...form, [name]: value });\n" },
+    { "src/k.js": 'import { ttlKey as k } from "./c.js";\n', "src/c.js": 'export const ttlKey = "expires_at";\n', "src/b.js": "const m = { [k]: 1, k: 2 };\n" },
+  ]) keptIn({ ...KEPT_90, ...files });
+});
+
+test("a parameter's default that is a time, and a shorthand property, are writes", () => {
+  for (const files of [
+    { "src/b.js": `export const put = (id, expires_at = ${JS_DAY}) => save({ id, expires_at });\n` },
+    { "src/b.js": `function put(id, expires_at = ${JS_DAY}) {\n  return save({ id, expires_at });\n}\n` },
+    { "src/b.ts": `class R {\n  put(id: string, expires_at: number = ${JS_DAY}): Promise<void> {\n    return save({ id, expires_at });\n  }\n}\n` },
+    { "src/b.js": "export const put = (id, expires_at) => save({ id, expires_at });\n" },
+    { "src/b.js": `const f = (o = { expires_at: ${JS_DAY} }) => save(o);\n` },
+    { "src/b.js": `rows.map((r) => ({ ...r, expires_at: ${JS_DAY} }));\n` },
+    { "src/b.js": `const o = { a: { expires_at: ${JS_DAY} } };\n` },
+    { "src/b.js": `const { a } = save({ expires_at: ${JS_DAY} });\n` },
+    { "src/b.js": `const p = c ? put({ expires_at: ${JS_DAY} }) : { a: 1 };\nconst q = c ? put({ expires_at: ${JS_DAY} }) : y => y;\n` },
+    { "src/b.js": `if (put({ expires_at: ${JS_DAY} })) {\n  done();\n}\n` },
+    { "src/b.js": `put({ expires_at: ${JS_DAY} })\n{\n  done();\n}\n` },
+    { "src/b.js": `const expires_at = ${JS_DAY};\nsave({ id, expires_at });\n` },
+    { "src/b.js": `let expires_at;\nif (x) expires_at = soon();\nsave({ expires_at, id });\n` },
+    { "app/b.py": `import time\n\n\ndef put(i, expires_at=${PY_DAY}):\n    save({"id": i, "expires_at": expires_at})\n` },
+  ]) oneDay(files);
+  for (const files of [
+    { "src/b.js": "export const put = (id, expires_at = Math.floor(Date.now() / 1000) + 90 * 86400) => log(id);\n" },
+    { "src/b.js": "const expires_at = Math.floor(Date.now() / 1000) + 90 * 86400;\nsave({ id, expires_at });\n" },
+    { "src/b.js": "const { id, expires_at } = row;\nlet { expires_at: e } = row;\nshow(id);\n" },
+    { "src/b.js": "const f = ({ expires_at: e }) => e;\nconst { Item: { expires_at: x } } = r;\n" },
+    { "src/b.js": "for (const { id, expires_at } of rows) show(id);\nrows.map(({ id, expires_at }) => id);\nrows.map(({ expires_at }, i) => i);\nfunction f({ expires_at }) { return 1; }\n" },
+    { "src/b.js": 'import { id, expires_at } from "./fields.js";\nexport { id };\n' },
+    { "src/b.tsx": "export const V = ({ expires_at }: P) => <td title={expires_at}>{expires_at}</td>;\n" },
+    { "src/b.ts": "enum Field { id, expires_at }\n" },
+    { "src/b.js": "const expires_at = Number(row.expires_at);\nres.json({ id, expires_at });\n" },
+  ]) keptIn({ ...KEPT_90, ...files });
+});
+
+test("a read of the attribute through an item, or with a fallback, is not a write", () => {
+  const py = (b) => ({ ...KEPT_90, "app/b.py": `import time\n${b}\n` });
+  const js = (b) => ({ ...KEPT_90, "src/b.js": `${b}\n` });
+  for (const files of [
+    py('expires_at = r["Item"]["expires_at"]["N"]'),
+    py('expires_at = int(r["Items"][0]["expires_at"]["N"])'),
+    py('expires_at = row.get("expires_at") or 0'),
+    py('expires_at = r.get("Item", {}).get("expires_at")'),
+    js("const expires_at = item?.expires_at ?? 0;"),
+    js('const expires_at = r.Item?.["expires_at"]?.N ?? null;'),
+    js("const expires_at = Number(r.Item.expires_at.N || 0);"),
+  ]) keptIn(files);
+  for (const files of [
+    py('expires_at = r["Item"]["expires_at"]["N"] - 5'),
+    py(`expires_at = row.get("expires_at") or ${PY_DAY}`),
+    js(`const expires_at = item?.expires_at ?? ${JS_DAY};`),
+    js("const expires_at = Math.min(item.expires_at, soon);"),
+  ]) notEstablished(files);
+});
+
+test("a file too large to read is searched for every name of the attribute", () => {
+  const filler = "# x\n".repeat(2_200_000);
+  notEstablished({ ...KEPT_90, "k.py": 'ttl_attr = "expires_at"\n', "app/big.py": `from k import ttl_attr\n${filler}B = {ttl_attr: 1}\n` });
+  notEstablished({ ...KEPT_90, "limits.py": 'name = "expires_at"\n', "app/big.py": `from limits import name\n${filler}B = {name: 1}\n` });
+  keptIn({ ...KEPT_90, "limits.py": 'name = "expires_at"\n', "app/big.py": `${filler}B = {name: 1}\n` });
+  keptIn({ ...KEPT_90, "k.py": 'ttl_attr = "expires_at"\n', "app/big.py": `${filler}B = {other: 1}\n` });
+});
