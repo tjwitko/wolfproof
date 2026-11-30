@@ -599,7 +599,7 @@ function lex(text, ext) {
   let quote = null;
   let from = 0;
   // Whether a `/` here opens a regular expression: nothing it could divide is before it.
-  const opensRegex = () => /(?:^|[(,=:[!&|?{};+\-*%<>~^\n]|\b(?:return|typeof|case|in|of|do|else|void|delete|await|yield))\s*$/.test(out.slice(-40));
+  const opensRegex = (i) => /(?:^|[(,=:[!&|?{};+\-*%<>~^\n]|\b(?:return|typeof|case|in|of|do|else|void|delete|await|yield))\s*$/.test(text.slice(Math.max(0, i - 40), i).replace(/\/\*(?:(?!\*\/)[\s\S])*\*\/\s*$/, ""));
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quote) {
@@ -632,7 +632,7 @@ function lex(text, ext) {
       const stop = end < 0 ? text.length : end + 2;
       out += text.slice(i, stop).replace(/[^\n]/g, " ");
       i = stop - 1;
-    } else if (c === "/" && JAVASCRIPT.has(ext) && opensRegex()) {
+    } else if (c === "/" && JAVASCRIPT.has(ext) && opensRegex(i)) {
       // To its closing slash, on this line; with none it was a division.
       const m = /^\/(?:[^/\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\//.exec(text.slice(i, i + 500));
       out += m ? m[0] : c;
