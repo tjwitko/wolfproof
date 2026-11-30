@@ -36,10 +36,13 @@ import path from "path";
 
 import { walk, isTestFile, TEST_EXT } from "./source-files.mjs";
 
-const UNIT_SECONDS = { milliseconds: 0.001, millisecond: 0.001, seconds: 1, second: 1, minutes: 60, minute: 60, hours: 3600, hour: 3600, days: 86400, day: 86400, weeks: 604800, week: 604800, months: 30 * 86400, month: 30 * 86400, years: 365 * 86400, year: 365 * 86400 };
+// With no prototype: the names looked up in these tables come from the source read, and `constructor`
+// is a property of every other object.
+const table = (o) => Object.assign(Object.create(null), o);
+const UNIT_SECONDS = table({ milliseconds: 0.001, millisecond: 0.001, seconds: 1, second: 1, minutes: 60, minute: 60, hours: 3600, hour: 3600, days: 86400, day: 86400, weeks: 604800, week: 604800, months: 30 * 86400, month: 30 * 86400, years: 365 * 86400, year: 365 * 86400 });
 // Go's units, which are durations wherever they appear.
-const GO_UNITS = { "time.Hour": 3600, "time.Minute": 60, "time.Second": 1, "time.Millisecond": 0.001 };
-const NAMED_CHRONO = { SECONDS: "seconds", MINUTES: "minutes", HOURS: "hours", DAYS: "days", WEEKS: "weeks", MONTHS: "months", YEARS: "years" };
+const GO_UNITS = table({ "time.Hour": 3600, "time.Minute": 60, "time.Second": 1, "time.Millisecond": 0.001 });
+const NAMED_CHRONO = table({ SECONDS: "seconds", MINUTES: "minutes", HOURS: "hours", DAYS: "days", WEEKS: "weeks", MONTHS: "months", YEARS: "years" });
 
 // ---------------------------------------------------------------------------------------------
 // The grammar: tokens, then an expression tree. null where the text is not one whole expression.
@@ -264,9 +267,10 @@ function nameOf(node) {
 // current time, with the unit it is written in ("s" seconds, "ms" milliseconds, "obj" a time object).
 // Anything else is null, which makes the whole expression unreadable.
 
-const num = (v) => ({ k: "n", v });
-const dur = (s) => ({ k: "d", s });
-const inst = (s, unit) => ({ k: "i", s, unit });
+// A number that is not finite (`1e999`) is none: compared with the period it passed as long enough.
+const num = (v) => (Number.isFinite(v) ? { k: "n", v } : null);
+const dur = (s) => (Number.isFinite(s) ? { k: "d", s } : null);
+const inst = (s, unit) => (Number.isFinite(s) ? { k: "i", s, unit } : null);
 const isNum = (x) => x?.k === "n";
 const isDur = (x) => x?.k === "d";
 const isInst = (x) => x?.k === "i";
@@ -388,11 +392,11 @@ function durationCall(name, args, consts) {
 }
 
 // A shift of an instant by method: the method, and what it takes.
-const SHIFTS = {
+const SHIFTS = table({
   AddSeconds: ["seconds", 1], AddMinutes: ["minutes", 1], AddHours: ["hours", 1], AddDays: ["days", 1], AddMonths: ["months", 1], AddYears: ["years", 1],
   plusSeconds: ["seconds", 1], plusMinutes: ["minutes", 1], plusHours: ["hours", 1], plusDays: ["days", 1], plusWeeks: ["weeks", 1], plusMonths: ["months", 1], plusYears: ["years", 1],
   minusSeconds: ["seconds", -1], minusMinutes: ["minutes", -1], minusHours: ["hours", -1], minusDays: ["days", -1], minusWeeks: ["weeks", -1], minusMonths: ["months", -1], minusYears: ["years", -1],
-};
+});
 
 function call(node, consts) {
   const fnName = nameOf(node.fn);
@@ -560,32 +564,68 @@ function withoutComments(text, ext) {
   return out;
 }
 
-/** Whether `at` is inside an open bracket of Python `text`, where a newline does not end an expression. */
-function insideBrackets(text, at) {
+// What is worked out once for a file, for its last reader: each write asks, and a file may hold many.
+const once = (make) => {
+  let of = null;
+  let value = null;
+  return (text) => {
+    if (of !== text) [of, value] = [text, make(text)];
+    return value;
+  };
+};
+
+/** For each index of Python `text`, whether it is inside an open bracket, where a newline does not end an expression. */
+const bracketed = once((text) => {
+  const inside = new Uint8Array(text.length + 1);
   let depth = 0;
   let quote = null;
-  for (let i = 0; i < at; i++) {
+  for (let i = 0; i < text.length; i++) {
+    inside[i] = depth > 0 ? 1 : 0;
     const c = text[i];
     if (quote) {
-      if (c === "\\") i++;
-      else if (text.startsWith(quote, i)) {
+      if (c === "\\") {
+        i++;
+        inside[i] = depth > 0 ? 1 : 0;
+      } else if (text.startsWith(quote, i)) {
+        for (let k = 1; k < quote.length; k++) inside[i + k] = depth > 0 ? 1 : 0;
         i += quote.length - 1;
         quote = null;
       } else if (c === "\n" && quote.length === 1) quote = null;
       continue;
     }
-    const triple = TRIPLE_QUOTE.exec(text.slice(i, i + 3))?.[0];
-    if (triple) {
-      quote = triple;
-      i += 2;
-    } else if (c === '"' || c === "'") quote = c;
-    else if ("([{".includes(c)) depth++;
+    if (c === '"' || c === "'") {
+      quote = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      for (let k = 1; k < quote.length; k++) inside[i + k] = depth > 0 ? 1 : 0;
+      i += quote.length - 1;
+    } else if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) depth = Math.max(0, depth - 1);
   }
-  return depth > 0;
+  inside[text.length] = depth > 0 ? 1 : 0;
+  return inside;
+});
+
+const newlines = once((text) => {
+  const at = [];
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) at.push(i);
+  return at;
+});
+
+/** The line of `text` the index `at` is on, from 1. */
+function lineAt(text, at) {
+  const nl = newlines(text);
+  let lo = 0;
+  let hi = nl.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (nl[mid] < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo + 1;
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const MAX_EXPRESSION = 4000;
 
 /**
  * The expression that starts at `at`: up to the end of the statement or its closing bracket. A newline
@@ -594,10 +634,13 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  */
 function expressionAt(text, at, ext = "") {
   const python = ext === ".py";
-  const enclosed = python && insideBrackets(text, at);
+  const enclosed = python && bracketed(text)[at] === 1;
   let depth = 0;
   let quote = null;
-  for (let i = at; i < text.length; i++) {
+  // An expression longer than this, or with as much space in it, is not one this reads: the character
+  // that ends it is none the grammar has.
+  const stop = Math.min(text.length, at + MAX_EXPRESSION);
+  for (let i = at; i < stop; i++) {
     const c = text[i];
     if (quote) {
       if (c === quote && text[i - 1] !== "\\") quote = null;
@@ -612,12 +655,14 @@ function expressionAt(text, at, ext = "") {
     else if (c === "\n" && depth === 0) {
       if (enclosed) continue;
       const before = text.slice(at, i).trimEnd();
-      const after = text.slice(i + 1).trimStart();
-      if (python ? before.endsWith("\\") : /^[-+*/%.?:|&]/.test(after) || /[-+*/%=?:|&]$/.test(before)) continue;
+      let next = i + 1;
+      while (next < text.length && /\s/.test(text[next])) if (++next - i > MAX_EXPRESSION) return `${text.slice(at, i)}\u0000`;
+      const after = text.slice(next, next + 2);
+      if (python ? before.endsWith("\\") : /^[-+*/%.?:|&]/.test(after) || "-+*/%=?:|&".includes(before.at(-1) ?? "\n")) continue;
       return text.slice(at, i);
     }
   }
-  return text.slice(at);
+  return stop < text.length ? `${text.slice(at, stop)}\u0000` : text.slice(at);
 }
 
 /** The assignments of `name` in `region`: [{ op, at }], op "=" for a plain assignment. */
@@ -731,12 +776,16 @@ function keyConstants(files, attr) {
   return names;
 }
 
+// More writes than this in one file are not read: writesIn gives null.
+const MAX_WRITES = 2000;
+
 // Where the attribute's name is written as a key: `"expires_at": `, `['expires_at'] = `,
 // `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment); and
 // a constant holding the name in each place a key can be, qualified or not.
 function writesIn(text, attr, keys = new Set(), ext = "") {
   const a = escape(attr);
   const out = [];
+  const seen = new Set();
   const keyForms = [...keys].flatMap((k) => {
     const n = `(?:[A-Za-z_]\\w*\\.)*${escape(k)}`;
     return [
@@ -758,18 +807,25 @@ function writesIn(text, attr, keys = new Set(), ext = "") {
   const names = [`["'\`]${a}["'\`]\\s*\\]`, `(?<![\\w"'])${a}`, ...[...keys].map((k) => `\\[\\s*(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\s*\\]`)];
   for (const n of names) {
     for (const m of text.matchAll(new RegExp(`${n}\\s*(?:(?:[-+*/%|&^]|\\*\\*|//|<<|>>)=|\\+\\+|--)`, "g"))) {
-      out.push({ at: m.index + m[0].length, start: m.index, line: text.slice(0, m.index).split("\n").length, expr: m[0].trim(), inPlace: true });
+      seen.add(m.index + m[0].length);
+      if (seen.size > MAX_WRITES) return null;
+      out.push({ at: m.index + m[0].length, start: m.index, line: lineAt(text, m.index), expr: m[0].trim(), inPlace: true });
     }
   }
   for (const re of forms) {
     for (const m of text.matchAll(re)) {
       const at = m.index + m[0].length;
-      if (out.some((o) => o.at === at)) continue;
-      out.push({ at, start: m.index, line: text.slice(0, m.index).split("\n").length, expr: expressionAt(text, at, ext).trim() });
+      if (seen.has(at)) continue;
+      seen.add(at);
+      if (seen.size > MAX_WRITES) return null;
+      out.push({ at, start: m.index, line: lineAt(text, m.index), expr: expressionAt(text, at, ext).trim() });
     }
   }
   return out;
 }
+
+// What is read on each side of a key's use, to say what kind of use it is.
+const WINDOW = 500;
 
 // Uses of a key constant that do not write the attribute: its own assignment, an import, a read.
 const NOT_A_WRITE = /^\s*(?:import|from|using|require|export\s+\{)|\b(?:import|from)\b|["'`]\s*$/;
@@ -779,29 +835,41 @@ const NOT_A_WRITE = /^\s*(?:import|from|using|require|export\s+\{)|\b(?:import|f
  * one to a function (`update(item, TTL_ATTR, v)`), say. The write they may make is not read.
  */
 function unreadKeyUses(text, keys, writes) {
-  const out = [];
+  const spans = writes.map((w) => [w.start, w.at]).sort((x, y) => x[0] - y[0]);
+  const inWrite = (at) => {
+    let lo = 0;
+    let hi = spans.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (spans[mid][0] <= at) lo = mid + 1;
+      else hi = mid;
+    }
+    return spans.slice(Math.max(0, lo - 4), lo).some(([from, to]) => at >= from && at < to);
+  };
   for (const k of keys) {
     const re = new RegExp(`(?<![\\w."'])(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\b`, "g");
     for (const m of text.matchAll(re)) {
       const start = m.index;
       const end = start + m[0].length;
-      const before = text.slice(0, start);
-      const after = text.slice(end);
-      const line = text.slice(text.lastIndexOf("\n", start) + 1, text.indexOf("\n", end) === -1 ? text.length : text.indexOf("\n", end));
+      const before = text.slice(Math.max(0, start - WINDOW), start);
+      const after = text.slice(end, end + WINDOW);
+      const head = before.slice(before.lastIndexOf("\n") + 1);
+      const line = head + m[0] + after.split("\n", 1)[0];
       // The assignment that names it: `TTL_ATTR = "expires_at"`, `const TTL_ATTR = …`.
       if (/^\s*(?::\s*[\w.<>?\[\]]+\s*)?=(?!=)/.test(after)) continue;
-      if (NOT_A_WRITE.test(line.slice(0, start - (text.lastIndexOf("\n", start) + 1))) || /^\s*import\b|^\s*from\b.*\bimport\b/.test(line)) continue;
+      if (NOT_A_WRITE.test(head) || /^\s*import\b|^\s*from\b.*\bimport\b/.test(line)) continue;
       // A write this reads.
-      if (writes.some((w) => start >= w.start && start < w.at)) continue;
+      if (inWrite(start)) continue;
       // Reads: `.get(KEY`, `item[KEY]` with no assignment after, a comparison, `KEY in item`.
       if (/(?:\.get|\.pop|\.has|getItem|has|delete|del)\(\s*$/.test(before)) continue;
       if (/\[\s*$/.test(before) && /^\s*\]\s*(?!\s*(?::|=(?!=)))/.test(after) && !/^\s*\]\s*(?::|=(?!=))/.test(after)) continue;
       if (/^\s*(?:==|!=|===|!==|in\b|not\b|is\b)/.test(after) || /(?:==|!=|===|!==)\s*$/.test(before) || /\bin\s*$/.test(before)) continue;
       if (/^\s*[),\]}]?\s*(?:$|\n)/.test(after) && /\b(?:return|yield)\s*$/.test(before)) continue;
-      out.push({ k, line: text.slice(0, start).split("\n").length });
+      // One is enough: it leaves the horizon not established.
+      return [{ k, line: lineAt(text, start) }];
     }
   }
-  return out;
+  return [];
 }
 
 /** A field's default expression written as `type = default`, with `Field(default=…)` unwrapped. */
@@ -816,16 +884,19 @@ function declaredDefault(expr) {
   return e;
 }
 
+// A file the walk leaves out for its size is read here, up to this many characters; past it, only
+// whether it mentions the attribute.
+const MAX_LARGE_LENGTH = 8 * 1024 * 1024;
+
 /**
- * Whether a file the walk did not read holds one of `names`; one that cannot be read is taken to, and a
- * link to nothing or to a directory is not a file.
+ * The text of a file the walk did not read; null when there is none to read (a link to nothing, or to
+ * a directory), and undefined when it could not be read.
  */
-function mentions(full, names) {
+function largeText(full) {
   try {
-    const text = readFileSync(full, "utf8");
-    return names.some((n) => text.includes(n));
+    return readFileSync(full, "utf8");
   } catch (e) {
-    return e?.code !== "ENOENT" && e?.code !== "EISDIR";
+    return e?.code === "ENOENT" || e?.code === "EISDIR" ? null : undefined;
   }
 }
 
@@ -840,8 +911,16 @@ export function ttlHorizon(projectDir, attr) {
   const files = walk(projectDir, [], projectDir, TEST_EXT, skipped).filter((f) => isSource(f.rel, f.text));
   const writes = [];
   const unreadUses = [];
+  const unreadFiles = [];
+  const huge = [];
+  for (const f of skipped.filter((x) => isSource(x.rel, ""))) {
+    const text = largeText(f.full);
+    if (text === undefined) unreadFiles.push(f.rel);
+    else if (text !== null && text.length > MAX_LARGE_LENGTH) huge.push({ rel: f.rel, text });
+    else if (text !== null) files.push({ rel: f.rel, text });
+  }
   const keys = keyConstants(files, attr);
-  const unreadFiles = skipped.filter((f) => isSource(f.rel, "") && mentions(f.full, [attr, ...keys])).map((f) => f.rel);
+  for (const f of huge) if ([attr, ...keys].some((k) => f.text.includes(k))) unreadFiles.push(f.rel);
   for (const f of files) {
     if (!f.text.includes(attr) && ![...keys].some((k) => f.text.includes(k))) continue;
     // Comments blanked, so a comment's `.AddDays(90)` is not read as part of the expiry.
@@ -849,6 +928,15 @@ export function ttlHorizon(projectDir, attr) {
     const text = withoutComments(f.text, ext);
     const consts = fileConstants(text);
     const found = writesIn(text, attr, keys, ext);
+    if (found === null) {
+      unreadFiles.push(f.rel);
+      continue;
+    }
+    const held = new Map();
+    const heldBy = (name) => {
+      if (!held.has(name)) held.set(name, variableExpression(text, name, ext));
+      return held.get(name);
+    };
     for (const use of unreadKeyUses(text, keys, found)) unreadUses.push({ file: f.rel, ...use });
     for (const w of found) {
       if (w.inPlace) {
@@ -862,12 +950,12 @@ export function ttlHorizon(projectDir, attr) {
       let expr = declaredDefault(w.expr);
       if (expr === null || NO_EXPIRY.test(expr.trim()) || declaresField(expr.trim())) continue;
       // A variable named after the key, or any other bare identifier: the one expression it holds.
-      if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = variableExpression(text, expr, ext) ?? expr;
+      if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = heldBy(expr) ?? expr;
       const seconds = offsetSeconds(expr, consts.forExpression(expr));
       writes.push({ file: f.rel, line: w.line, expr: expr.trim().slice(0, 160), days: seconds === null ? null : seconds / 86400 });
     }
   }
-  if (unreadFiles.length) return { days: null, writes, why: `${unreadFiles[0]} mentions \`${attr}\` or a constant that holds it and was not read, for its size or because it could not be, so a write in it may not be among those read` };
+  if (unreadFiles.length) return { days: null, writes, why: `${unreadFiles[0]} could not be read, or is over ${MAX_LARGE_LENGTH / 1024 / 1024} MB and mentions \`${attr}\`, or writes it more than ${MAX_WRITES} times, so not every write in it was read; make it readable, split it, or keep it out of the project` };
   if (!writes.length && !unreadUses.length) return { days: null, writes, why: `nothing in the application source writes \`${attr}\`` };
   const unread = writes.filter((w) => w.days === null);
   if (unread.length) {

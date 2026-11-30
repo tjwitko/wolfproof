@@ -365,7 +365,7 @@ field's default (`expires_at: int = Field(default_factory=…)`) are writes. One
 (`expires_at: number | null`), a default of `None`, or a column or field call that sets no value
 (`Column(Integer)`). Nor is writing `None` or `null`, which deletes nothing. A constant holding the name that is used in any other way, such as
 passed to a function, leaves the horizon not established, since a write through it may not be among
-those read, and so does a file over 512 KB, or one that could not be read, that mentions either. A key built any other way, or a field an ORM or serializer maps to the attribute under
+those read, and so does a source file that could not be read, or one over 8 MB that mentions either. A key built any other way, or a field an ORM or serializer maps to the attribute under
 another name (`expiresAt`), is not read: a pass means every write of those kinds was read, not every
 writer there is. The shortest write counts, and at or beyond the period records are kept for it and
 then deleted; a shorter one blocks. A write is matched by the attribute's name, not by its table: where

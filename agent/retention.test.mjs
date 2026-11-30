@@ -960,7 +960,7 @@ test("a variable is read only when everything in the file gives it one value", (
 });
 
 test("a file of one mention repeated is read in no time", () => {
-  for (const t of ["exp,", "(a,", "for exp ", "a, ", "{exp,", "(", "x ", "exp = ", "exp", "for (exp "]) {
+  for (const t of ["exp,", "(a,", "for exp ", "a, ", "{exp,", "(", "x ", "exp = ", "exp", "for (exp ", "expires_at: (", "expires_at: 1,\n", "expires_at = exp\n", "'expires_at': \"a", "expires_at: 1\n+\n", "expires_at:\n\n\n\n", "A = 1\n", 'const K = "expires_at";\nf(K);\n', "/* expires_at: 1 ", "expires_at -= 1\n"]) {
     run({ "terraform/main.tf": ORDERS_TF, "src/a.js": `let exp = Math.floor(Date.now() / 1000) + 90 * 86400;\nitem.put("expires_at", exp);\n${t.repeat(Math.floor(300_000 / t.length))}\n` }, (dir) => {
       const started = Date.now();
       retentionFailures(dir, { requiredDays: 90 });
@@ -973,7 +973,7 @@ test("a file of one mention repeated is read in no time", () => {
 test("a constant of a parameter's name, a model's field, no expiry at all, and a file too large to read", () => {
   const W = 'import time\nA = {"expires_at": int(time.time()) + 90 * 86400}\n';
   const field = (line) => ({ "app/a.py": W, "app/model.py": `class Order:\n    ${line}\n` });
-  const big = (first) => ({ "app/a.py": W, "app/big.py": `${first}\n${"# x\n".repeat(150_000)}` });
+  const big = (first, n = 150_000) => ({ "app/a.py": W, "app/big.py": `${first}\n${"# x\n".repeat(n)}` });
   const cases = [
     [{ "app/a.py": 'import time\ndays = 90\n\n\ndef item(days):\n    return {"expires_at": int(time.time()) + days * 86400}\n' }, null],
     [{ "app/a.py": 'import time\ndays = 90\n\n\ndef item(days):\n    secs = days * 86400\n    return {"expires_at": int(time.time()) + secs}\n' }, null],
@@ -1002,8 +1002,14 @@ test("a constant of a parameter's name, a model's field, no expiry at all, and a
     [field("expires_at: int = Field(default_factory=lambda: int(time.time()) + 30 * 86400)"), 30],
     // Nothing but a declaration is no write.
     [{ "app/model.py": "class Order:\n    expires_at: Optional[int] = None\n" }, null],
-    [big('import time\nB = {"expires_at": int(time.time()) + 86400}'), null],
+    // Read though it is over the size the other checks read; past 8 MB, only whether it mentions it.
+    [big('import time\nB = {"expires_at": int(time.time()) + 86400}'), 1],
+    [big('LABELS = ["expires_at"]'), 90],
     [big("x = 1"), 90],
+    [big('LABELS = ["expires_at"]', 2_200_000), null],
+    [big("x = 1", 2_200_000), 90],
+    // A name defined in one is a key in the rest.
+    [{ ...big('TTL_ATTR = "expires_at"'), "app/b.py": "import time\nfrom app.big import TTL_ATTR\nB = {TTL_ATTR: int(time.time()) + 86400}\n" }, 1],
   ];
   for (const [files, days] of cases) {
     run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
@@ -1038,4 +1044,26 @@ test("a short write that may be another table's is not said to destroy these rec
   // No other table has it: the write is taken for this table's, and the finding says what it counts.
   const alone = check("", { "app/sessions.py": session("expires_at") });
   assert.match(alone[0], /destroys records before .* Every write of `expires_at` in the project's source counts/);
+});
+
+// From the reviewer's comments on 97cbd10: NaN and Infinity are not shorter than anything, so both
+// passed, and a name every object has was a unit, or threw.
+test("a number that is not finite, or a unit that is not one, gives no horizon", () => {
+  const py = (e) => ({ "app/a.py": `import time\nfrom datetime import datetime, timedelta\nN = 1e999\nA = {"expires_at": ${e}}\n` });
+  for (const files of [
+    py("int(time.time()) + 1e999"),
+    py("int(time.time()) + N"),
+    py("int(time.time()) + 1e200 * 1e200"),
+    py("int((datetime.now() + timedelta(constructor=1)).timestamp())"),
+    py("int((datetime.now() + timedelta(__proto__=1)).timestamp())"),
+    py("int((datetime.now() + timedelta(toString=1)).timestamp())"),
+    { "src/main/java/O.java": 'item.put("expires_at", Instant.now().plus(1, ChronoUnit.constructor).getEpochSecond());\n' },
+    { "src/main/java/O.java": 'item.put("expires_at", Instant.now().constructor(1).getEpochSecond());\n' },
+  ]) {
+    run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      assert.equal(f.length, 1, JSON.stringify(files));
+      assert.match(f[0], /deletes items on a horizon this check could not establish/, JSON.stringify(files));
+    });
+  }
 });

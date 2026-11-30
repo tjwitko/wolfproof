@@ -501,7 +501,7 @@ export function retentionFailures(projectDir, { requiredDays } = {}) {
   const failures = [];
   const advisories = [];
 
-  const tooShort = report.deleters.filter((d) => d.horizonDays === null || d.horizonDays < requiredDays);
+  const tooShort = report.deleters.filter((d) => d.horizonDays === null || !(d.horizonDays >= requiredDays));
   for (const d of tooShort) {
     if (d.unestablished) {
       // What would clear it, and in a form this check reads: the expiry written as the current time
