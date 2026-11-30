@@ -359,8 +359,9 @@ assignment, or one like `exp -= …`, leaves it not established too.
 
 A write is read where its key is the attribute's name written out, or a constant the application
 source assigns that name (`TTL_ATTR = "expires_at"`, then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
-`[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`), and a field's default (`expires_at: int = Field(
-default_factory=…)`) is a write. A constant holding the name that is used in any other way, such as
+`[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`), and a property of that name (`order.expires_at = …`) and a
+field's default (`expires_at: int = Field(default_factory=…)`) are writes. One changed in place
+(`item["expires_at"] -= …`) leaves the horizon not established. A constant holding the name that is used in any other way, such as
 passed to a function, leaves the horizon not established, since a write through it may not be among
 those read. A key built any other way, or a field an ORM or serializer maps to the attribute under
 another name (`expiresAt`), is not read: a pass means every write of those kinds was read, not every

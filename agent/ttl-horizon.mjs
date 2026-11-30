@@ -270,7 +270,7 @@ const isNum = (x) => x?.k === "n";
 const isDur = (x) => x?.k === "d";
 const isInst = (x) => x?.k === "i";
 
-const NOW_CALLS = new Set(["time.time", "datetime.now", "datetime.utcnow", "datetime.datetime.now", "datetime.datetime.utcnow", "datetime.datetime.utcfromtimestamp", "Date.now", "Instant.now", "ZonedDateTime.now", "OffsetDateTime.now", "LocalDateTime.now", "time.Now", "performance.now"]);
+const NOW_CALLS = new Set(["time.time", "datetime.now", "datetime.utcnow", "datetime.datetime.now", "datetime.datetime.utcnow", "Date.now", "Instant.now", "ZonedDateTime.now", "OffsetDateTime.now", "LocalDateTime.now", "time.Now"]);
 const NOW_PROPERTIES = new Set(["DateTimeOffset.UtcNow", "DateTimeOffset.Now", "DateTime.UtcNow", "DateTime.Now"]);
 // What a call on an instant gives as a number of seconds, or of milliseconds.
 const TERMINAL_SECONDS = new Set(["timestamp", "ToUnixTimeSeconds", "Unix", "getEpochSecond", "toEpochSecond"]);
@@ -398,7 +398,7 @@ function call(node, consts) {
   const argv = node.args;
   // A function or constructor by name.
   if (fnName !== null) {
-    if (NOW_CALLS.has(fnName)) return inst(0, fnName === "Date.now" || fnName === "performance.now" ? "ms" : fnName === "time.time" ? "s" : "obj");
+    if (NOW_CALLS.has(fnName)) return inst(0, fnName === "Date.now" ? "ms" : fnName === "time.time" ? "s" : "obj");
     const d = durationCall(fnName, argv, consts);
     if (d) return d;
     if (WRAPPERS.has(fnName) && argv.length >= 1) {
@@ -501,25 +501,89 @@ export function fileConstants(text) {
   return consts;
 }
 
-/** A line with a `//` or `#` comment after its code cut off, outside strings. */
-function trailingCommentCut(line) {
+// `#` starts a comment in these; in the rest `//` and `/* */` do. Python's `//` is division.
+const HASH_COMMENTS = new Set([".py", ".rb"]);
+const TRIPLE_QUOTE = /^(?:"""|''')/;
+
+/**
+ * `text` with its comments blanked, lines kept, so line numbers stay the file's. A line starting with
+ * `*` is a comment only inside a block comment that was opened: an expression can be broken before
+ * its operator.
+ */
+function withoutComments(text, ext) {
+  const hash = HASH_COMMENTS.has(ext);
+  let out = "";
   let quote = null;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
     if (quote) {
-      if (c === quote && line[i - 1] !== "\\") quote = null;
+      if (c === "\\") {
+        out += c + (text[i + 1] ?? "");
+        i++;
+      } else if (text.startsWith(quote, i)) {
+        out += quote;
+        i += quote.length - 1;
+        quote = null;
+      } else {
+        // An unclosed one-line string ends at its line.
+        if (c === "\n" && quote.length === 1 && quote !== "`") quote = null;
+        out += c;
+      }
       continue;
     }
-    if (c === '"' || c === "'" || c === "`") quote = c;
-    else if ((c === "/" && line[i + 1] === "/" && line[i - 1] !== ":") || (c === "#" && /\s/.test(line[i - 1] ?? " "))) return line.slice(0, i);
+    const triple = hash ? TRIPLE_QUOTE.exec(text.slice(i, i + 3))?.[0] : null;
+    if (triple || c === '"' || c === "'" || c === "`") {
+      quote = triple ?? c;
+      out += quote;
+      i += quote.length - 1;
+    } else if (hash ? c === "#" : text.startsWith("//", i)) {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+    } else if (!hash && text.startsWith("/*", i)) {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end < 0 ? text.length : end + 2;
+      out += text.slice(i, stop).replace(/[^\n]/g, " ");
+      i = stop - 1;
+    } else out += c;
   }
-  return line;
+  return out;
+}
+
+/** Whether `at` is inside an open bracket of Python `text`, where a newline does not end an expression. */
+function insideBrackets(text, at) {
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < at; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (text.startsWith(quote, i)) {
+        i += quote.length - 1;
+        quote = null;
+      } else if (c === "\n" && quote.length === 1) quote = null;
+      continue;
+    }
+    const triple = TRIPLE_QUOTE.exec(text.slice(i, i + 3))?.[0];
+    if (triple) {
+      quote = triple;
+      i += 2;
+    } else if (c === '"' || c === "'") quote = c;
+    else if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth = Math.max(0, depth - 1);
+  }
+  return depth > 0;
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The expression that starts at `at`: up to the end of the statement or its closing bracket. */
-function expressionAt(text, at) {
+/**
+ * The expression that starts at `at`: up to the end of the statement or its closing bracket. A newline
+ * ends it only where it ends the statement: in Python (`ext`) outside every bracket; elsewhere unless
+ * the next line starts with an operator or a `.`, or this one ends with an operator.
+ */
+function expressionAt(text, at, ext = "") {
+  const python = ext === ".py";
+  const enclosed = python && insideBrackets(text, at);
   let depth = 0;
   let quote = null;
   for (let i = at; i < text.length; i++) {
@@ -533,7 +597,14 @@ function expressionAt(text, at) {
     else if (")]}".includes(c)) {
       if (depth === 0) return text.slice(at, i);
       depth--;
-    } else if ((c === "," || c === ";" || c === "\n") && depth === 0) return text.slice(at, i);
+    } else if ((c === "," || c === ";") && depth === 0) return text.slice(at, i);
+    else if (c === "\n" && depth === 0) {
+      if (enclosed) continue;
+      const before = text.slice(at, i).trimEnd();
+      const after = text.slice(i + 1).trimStart();
+      if (python ? before.endsWith("\\") : /^[-+*/%.?:|&]/.test(after) || /[-+*/%=?:|&]$/.test(before)) continue;
+      return text.slice(at, i);
+    }
   }
   return text.slice(at);
 }
@@ -551,7 +622,7 @@ function assignmentsIn(text, name) {
  * The expression a bare variable holds at `at`: its one plain assignment in the enclosing function, or,
  * where the function has none, its one assignment in the file. Null when there is no such one.
  */
-function variableExpression(text, name, at) {
+function variableExpression(text, name, at, ext) {
   const lines = text.slice(0, at).split("\n");
   // The enclosing function starts at the last line at or above the write that begins one.
   let start = 0;
@@ -566,11 +637,11 @@ function variableExpression(text, name, at) {
   // A compound or repeated assignment in the function (`exp -= …`, two branches) is not one value.
   if (inScope.length) {
     if (inScope.length !== 1 || !/^(?:=|:=)$/.test(inScope[0].op)) return null;
-    return expressionAt(region, inScope[0].at);
+    return expressionAt(text, start + inScope[0].at, ext);
   }
   const all = assignmentsIn(text, name);
   if (all.length !== 1 || !/^(?:=|:=)$/.test(all[0].op)) return null;
-  return expressionAt(text, all[0].at);
+  return expressionAt(text, all[0].at, ext);
 }
 
 // A type where a value would be: the attribute declared, not written.
@@ -591,7 +662,7 @@ function keyConstants(files, attr) {
 // Where the attribute's name is written as a key: `"expires_at": `, `['expires_at'] = `,
 // `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment); and
 // a constant holding the name in each place a key can be, qualified or not.
-function writesIn(text, attr, keys = new Set()) {
+function writesIn(text, attr, keys = new Set(), ext = "") {
   const a = escape(attr);
   const out = [];
   const keyForms = [...keys].flatMap((k) => {
@@ -607,12 +678,22 @@ function writesIn(text, attr, keys = new Set()) {
     new RegExp(`["'\`]${a}["'\`]\\s*\\]?\\s*(?::|=(?!=)|=>)\\s*`, "g"),
     new RegExp(`\\.(?:put|Add|set|with|withNumber|item)\\(\\s*["']${a}["']\\s*,\\s*`, "g"),
     new RegExp(`(?<![\\w."'])${a}\\s*(?::(?!:)|=(?!=))\\s*`, "g"),
+    // A property: `order.expires_at = …`, `self.expires_at: int = …`.
+    new RegExp(`\\.${a}\\s*(?::\\s*[\\w.\\[\\]| ]+)?=(?![=>])\\s*`, "g"),
   ];
+  // Changed in place (`item["expires_at"] -= …`, `order.expires_at -= …`): a write whose value is not
+  // the expression after it, so none this reads.
+  const names = [`["'\`]${a}["'\`]\\s*\\]`, `(?<![\\w"'])${a}`, ...[...keys].map((k) => `\\[\\s*(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\s*\\]`)];
+  for (const n of names) {
+    for (const m of text.matchAll(new RegExp(`${n}\\s*(?:(?:[-+*/%|&^]|\\*\\*|//|<<|>>)=|\\+\\+|--)`, "g"))) {
+      out.push({ at: m.index + m[0].length, start: m.index, line: text.slice(0, m.index).split("\n").length, expr: m[0].trim(), inPlace: true });
+    }
+  }
   for (const re of forms) {
     for (const m of text.matchAll(re)) {
       const at = m.index + m[0].length;
       if (out.some((o) => o.at === at)) continue;
-      out.push({ at, start: m.index, line: text.slice(0, m.index).split("\n").length, expr: expressionAt(text, at).trim() });
+      out.push({ at, start: m.index, line: text.slice(0, m.index).split("\n").length, expr: expressionAt(text, at, ext).trim() });
     }
   }
   return out;
@@ -675,13 +756,17 @@ export function ttlHorizon(projectDir, attr) {
   const keys = keyConstants(files, attr);
   for (const f of files) {
     if (!f.text.includes(attr) && ![...keys].some((k) => f.text.includes(k))) continue;
-    // Whole-line comments blanked, not dropped, so the line numbers stay the file's; a comment after
-    // code is cut off, so its `.AddDays(90)` is not read as part of the expiry.
-    const text = f.text.split("\n").map((l) => (/^\s*(?:#|\/\/|\*|\/\*)/.test(l) ? "" : trailingCommentCut(l))).join("\n");
+    // Comments blanked, so a comment's `.AddDays(90)` is not read as part of the expiry.
+    const ext = path.extname(f.rel);
+    const text = withoutComments(f.text, ext);
     const consts = fileConstants(text);
-    const found = writesIn(text, attr, keys);
+    const found = writesIn(text, attr, keys, ext);
     for (const use of unreadKeyUses(text, keys, found)) unreadUses.push({ file: f.rel, ...use });
     for (const w of found) {
+      if (w.inPlace) {
+        writes.push({ file: f.rel, line: w.line, expr: w.expr, days: null });
+        continue;
+      }
       // A declaration, not a write: `expires_at: int` in a dataclass or a model, `expires_at: number;`.
       if (DECLARATION.test(w.expr)) continue;
       // The constant's own assignment (`TTL_ATTR: Final = "expires_at"`) names the key, and writes nothing.
@@ -689,7 +774,7 @@ export function ttlHorizon(projectDir, attr) {
       let expr = declaredDefault(w.expr);
       if (expr === null) continue;
       // A variable named after the key, or any other bare identifier: the one expression it holds.
-      if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = variableExpression(text, expr, w.at) ?? expr;
+      if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = variableExpression(text, expr, w.at, ext) ?? expr;
       const seconds = offsetSeconds(expr, consts);
       writes.push({ file: f.rel, line: w.line, expr: expr.trim().slice(0, 160), days: seconds === null ? null : seconds / 86400 });
     }

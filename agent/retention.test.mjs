@@ -880,3 +880,33 @@ test("every expiry is read whole: an offset subtracted, bounded, assigned twice 
     });
   }
 });
+
+// From the reviewer's comments on the grammar, and the neighbours found running them: text dropped
+// before the parser saw it, and two calls that are not the current time.
+test("nothing is dropped before the expression is parsed, and every assignment of the attribute is a write", () => {
+  const ninety = 'import time\nA = {"expires_at": int(time.time()) + 90 * 86400}\n';
+  const cases = [
+    [{ "app/a.py": ninety, "app/b.py": "import time\n\n\ndef f(order):\n    order.expires_at = int(time.time()) + 30 * 86400\n" }, 30],
+    [{ "app/a.py": 'import time\nA = {\n    "expires_at": int(time.time())\n    + 90\n    * 86400\n}\n' }, 90],
+    [{ "app/a.py": 'import time\nA = {\n    "expires_at": int(time.time()) + 90 * 86400\n    - 89 * 86400\n}\n' }, 1],
+    [{ "app/a.py": 'import time\nA = {\n    "expires_at": int(time.time()) + 90 * 86400\n    if keep else 5\n}\n' }, null],
+    [{ "app/a.py": 'import time\nA = {"expires_at": int(time.time()) + 90 * 86400 // 90}\n' }, 1],
+    [{ "app/a.py": 'import time\nitem = {"expires_at": int(time.time()) + 90 * 86400}\nitem["expires_at"] -= 89 * 86400\n' }, null],
+    [{ "app/a.py": ninety, "app/b.py": "def f(order):\n    order.expires_at -= 89 * 86400\n" }, null],
+    [{ "app/a.py": 'import datetime\nfrom datetime import timedelta\nA = {"expires_at": int((datetime.datetime.utcfromtimestamp(0) + timedelta(days=90)).timestamp())}\n' }, null],
+    [{ "src/a.js": "export const i = { expires_at: Math.floor((performance.now() + 90 * 86400 * 1000) / 1000) };\n" }, null],
+    // A statement ends at its line in Python, whatever the next one starts with.
+    [{ "app/a.py": 'import time\n\n\ndef f(item, x):\n    item["expires_at"] = int(time.time()) + 90 * 86400\n    if x:\n        return item\n' }, 90],
+    // A chain broken before its dots, and a block comment that holds another offset.
+    [{ "svc/O.cs": 'item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow\n    .AddDays(90) /* was\n * .AddDays(1) */\n    .ToUnixTimeSeconds().ToString() };\n' }, 90],
+  ];
+  for (const [files, days] of cases) {
+    run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      const shown = JSON.stringify(files).slice(0, 200);
+      assert.equal(f.length, days === 90 ? 0 : 1, `${shown}: ${f.join("\n")}`);
+      if (days === null) assert.match(f[0], /deletes items on a horizon this check could not establish/, shown);
+      else if (days !== 90) assert.match(f[0], new RegExp(`items expire ${days} day\\(s\\) after they are written`), shown);
+    });
+  }
+});
