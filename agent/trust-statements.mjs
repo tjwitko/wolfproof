@@ -138,6 +138,14 @@ function strings(tokens, [lo, hi]) {
   return out;
 }
 
+/** The text of tokens `lo` to `hi`, its comments left out. */
+const textOf = (tokens, lo, hi, text) => tokens.slice(lo, hi).map((k) => text.slice(k.from, k.to)).join(" ");
+
+/** Who a principal's value names: { type, values, unresolved, raw }, `raw` the value as written, its brackets left out. */
+function principal(tokens, type, value, text) {
+  return { type, ...strings(tokens, value), raw: tokens.slice(...value).filter((k) => !"[],\n".includes(k.t)).map((k) => text.slice(k.from, k.to)).join(" ") };
+}
+
 /** One condition: what it tests (`sub`, true, false, or null when its key is not known), how, and against what. */
 function condition(operator, key, list) {
   const suffix = key === null ? null : (/:([\w-]+)$/.exec(key)?.[1] ?? null);
@@ -146,8 +154,8 @@ function condition(operator, key, list) {
   return { operator, sub, key: suffix === null ? null : suffix.toLowerCase(), ...list };
 }
 
-function documentStatement(tokens, [lo, hi], text) {
-  const s = { effect: "Allow", action: { not: false, values: [], unresolved: true }, conditions: [], unread: false, text };
+function documentStatement(tokens, [lo, hi], text, source) {
+  const s = { effect: "Allow", action: null, principals: [], principalUnread: false, conditions: [], unread: false, text };
   const conditionOf = (block) => {
     const at = (n) => entries(tokens, ...block).find((e) => e.name === n && e.value);
     const [test, variable, values] = ["test", "variable", "values"].map(at);
@@ -157,6 +165,12 @@ function documentStatement(tokens, [lo, hi], text) {
   for (const e of entries(tokens, lo, hi)) {
     if (e.name === "effect" && e.value) s.effect = literal(tokens, e.value);
     else if ((e.name === "actions" || e.name === "not_actions") && e.value) s.action = { not: e.name === "not_actions", ...strings(tokens, e.value) };
+    else if (e.name === "principals" && e.block) {
+      const at = (n) => entries(tokens, ...e.block).find((x) => x.name === n && x.value);
+      const type = at("type") && literal(tokens, at("type").value);
+      if (type && at("identifiers")) s.principals.push(principal(tokens, type, at("identifiers").value, source));
+      else s.principalUnread = true;
+    } else if (e.name === "not_principals" || (e.name === "dynamic" && /^(?:not_)?principals$/.test(e.label ?? ""))) s.principalUnread = true;
     else if (e.name === "condition" && e.block) s.conditions.push(conditionOf(e.block));
     else if (e.name === "dynamic" && e.block && e.label === "condition") {
       for (const c of entries(tokens, ...e.block)) if (c.name === "content" && c.block) s.conditions.push(conditionOf(c.block));
@@ -165,12 +179,19 @@ function documentStatement(tokens, [lo, hi], text) {
   return s;
 }
 
-function objectStatement(tokens, [lo, hi], text) {
-  const s = { effect: "Allow", action: { not: false, values: [], unresolved: true }, conditions: [], unread: false, text };
+function objectStatement(tokens, [lo, hi], text, source) {
+  const s = { effect: "Allow", action: null, principals: [], principalUnread: false, conditions: [], unread: false, text };
   const object = ([a, b]) => (b - a >= 1 && tokens[a].t === "{" && tokens[a].end === b - 1 ? [a + 1, b - 1] : null);
   for (const e of entries(tokens, lo, hi)) {
     if (e.name === "Effect" && e.value) s.effect = literal(tokens, e.value);
     if ((e.name === "Action" || e.name === "NotAction") && e.value) s.action = { not: e.name === "NotAction", ...strings(tokens, e.value) };
+    if (e.name === "NotPrincipal") s.principalUnread = true;
+    if (e.name === "Principal" && e.value) {
+      const named = object(e.value);
+      if (named) for (const x of entries(tokens, ...named)) (x.value && x.name !== null ? s.principals.push(principal(tokens, x.name, x.value, source)) : (s.principalUnread = true));
+      else if (literal(tokens, e.value) === "*") s.principals.push({ type: "*", values: ["*"], unresolved: false, raw: '"*"' });
+      else s.principalUnread = true;
+    }
     if (e.name !== "Condition" || !e.value) continue;
     const operators = object(e.value);
     if (!operators) {
@@ -190,7 +211,7 @@ function objectStatement(tokens, [lo, hi], text) {
 }
 
 /**
- * The statements of a trust policy's text: { statements: [{ effect, conditions, unread, text }], unread },
+ * The statements of a trust policy's text: { statements: [{ effect, action, principals, principalUnread, conditions, unread, text }], unread },
  * `effect` "Allow", "Deny", or null when it is not a literal; `conditions` [{ operator, sub, key, values,
  * unresolved }]; `unread` when a statement, or a condition of one, is not written out here.
  */
@@ -199,18 +220,19 @@ export function trustStatements(text) {
   if (/\\"Statement\\"/.test(text)) text = text.replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/"(\s*\{)/, "$1").replace(/(\}\s*)"(?=\s*$)/, "$1");
   const tokens = tokenize(text);
   const out = { statements: [], unread: false };
-  const span = (a, b) => text.slice(tokens[a].from, tokens[Math.min(b, tokens.length - 1)].to);
-  const element = (n) => out.statements.push(objectStatement(tokens, [n + 1, Math.min(tokens[n].end, tokens.length)], span(n, tokens[n].end)));
+  // From the tokens, which leave comments out: one that names a principal or a call is not the policy.
+  const span = (a, b) => textOf(tokens, a, Math.min(b, tokens.length - 1) + 1, text);
+  const element = (n) => out.statements.push(objectStatement(tokens, [n + 1, Math.min(tokens[n].end, tokens.length)], span(n, tokens[n].end), text));
   for (let i = 0; i < tokens.length; i++) {
     const k = tokens[i];
     if (k.t === "word" && k.v === "statement" && tokens[i + 1]?.t === "{") {
       const n = i + 1;
-      out.statements.push(documentStatement(tokens, [n + 1, Math.min(tokens[n].end, tokens.length)], span(n, tokens[n].end)));
+      out.statements.push(documentStatement(tokens, [n + 1, Math.min(tokens[n].end, tokens.length)], span(n, tokens[n].end), text));
       i = tokens[n].end;
     } else if (k.t === "word" && k.v === "dynamic" && tokens[i + 1]?.v === "statement" && tokens[i + 2]?.t === "{") {
       const n = i + 2;
       const content = entries(tokens, n + 1, tokens[n].end).find((e) => e.name === "content" && e.block);
-      if (content) out.statements.push(documentStatement(tokens, content.block, span(n, tokens[n].end)));
+      if (content) out.statements.push(documentStatement(tokens, content.block, span(n, tokens[n].end), text));
       else out.unread = true;
       i = tokens[n].end;
     } else if ((k.t === "word" || k.t === "str") && k.v === "Statement" && (tokens[i + 1]?.t === "=" || tokens[i + 1]?.t === ":")) {
@@ -280,18 +302,53 @@ export function subjectAllowed(statement, subject, globMatch) {
 const CALL = "sts:AssumeRoleWithWebIdentity";
 // The audience of the token a pod is given, unless its ServiceAccount is annotated with another.
 const AUDIENCE = "sts.amazonaws.com";
+const calls = (action, globMatch) => action.values.some((v) => globMatch(v.toLowerCase(), CALL.toLowerCase()));
 
 /**
- * Whether a Deny statement refuses `subject`: true, false, or null where that depends on what this
- * check does not read. Its action is matched as IAM does, and any one condition that does not hold
- * rules it out. One on the audience can rule it out, and is not enough to say it refuses.
+ * Whether an Allow statement has a pod's shape, a Federated principal and the call a pod makes: true,
+ * false, or null where one of them is a reference, or is said by what it leaves out (NotAction,
+ * not_principals). An AWS or a Service principal is neither, whatever the call.
  */
-export function denies(statement, subject, globMatch) {
-  const { action } = statement;
-  const named = action.values.some((v) => globMatch(v.toLowerCase(), CALL.toLowerCase()));
+export function podShape(statement, globMatch) {
+  const { action, principals, principalUnread } = statement;
+  const who = principals.some((p) => p.type === "Federated") ? true : principalUnread ? null : false;
+  const what = action === null ? false : action.not ? null : calls(action, globMatch) ? true : action.unresolved ? null : false;
+  return who === false || what === false ? false : who === null || what === null ? null : true;
+}
+
+// Providers that are never a cluster's.
+const NOT_A_CLUSTER = /saml-provider\/|oidc-provider\/(?:token\.actions\.githubusercontent\.com|accounts\.google\.com|gitlab\.com|app\.terraform\.io|cognito-identity\.amazonaws\.com)|^(?:accounts\.google\.com|graph\.facebook\.com|www\.amazon\.com|cognito-identity\.amazonaws\.com)$/;
+
+/** Whether a Deny's principals cover the pod that `allows` let in: true, false, or null when that is not known. */
+function covers(statement, allows) {
+  let sure = false;
+  let maybe = statement.principalUnread || !statement.principals.length;
+  const theirs = allows.flatMap((a) => a.principals.filter((p) => p.type === "Federated"));
+  for (const p of statement.principals) {
+    // Everyone: `"*"`, and an AWS `"*"`, which is the same.
+    if (p.values.includes("*")) sure = true;
+    else if (p.type === "Federated") {
+      if (theirs.some((t) => t.raw === p.raw || p.values.some((v) => t.values.includes(v)))) sure = true;
+      else if (p.unresolved || !(theirs.length && theirs.every((t) => !t.unresolved)) ) maybe ||= p.unresolved || p.values.some((v) => !NOT_A_CLUSTER.test(v));
+    } else if (p.type === "*" || p.type === null) maybe = true;
+  }
+  return sure ? true : maybe ? null : false;
+}
+
+/**
+ * Whether a Deny statement refuses `subject`, whom `allows` let in: true, false, or null where that
+ * depends on what this check does not read. Its action is matched as IAM does, and any one condition
+ * that does not hold rules it out, as does a principal that is not the pod's. A condition on the
+ * audience can rule it out, and is not enough to say it refuses.
+ */
+export function denies(statement, subject, globMatch, allows) {
+  const action = statement.action ?? { not: false, values: [], unresolved: true };
+  const named = calls(action, globMatch);
   // NotAction: every call but the ones it names.
   if (action.not ? named : !named && !action.unresolved) return false;
-  let sure = action.not ? !action.unresolved : named;
+  const who = covers(statement, allows);
+  if (who === false) return false;
+  let sure = who === true && (action.not ? !action.unresolved : named);
   if (statement.unread) sure = false;
   for (const c of statement.conditions) {
     const value = c.sub === true ? subject : c.key === "aud" ? AUDIENCE : null;

@@ -763,3 +763,83 @@ test("a role whose count is 0 is not one the annotation can name", () => {
   assert.doesNotMatch(verdictOf(tf(0)).failures.join("\n"), /pins/);
   assert.deepEqual(verdictOf(tf(1)), { failures: [], advisories: [] });
 });
+
+// From the sixth review: what a statement's text says is not what it does.
+const PROVIDER = "aws_iam_openid_connect_provider.eks.arn";
+const inlineOf = (...statements) => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({\n    Statement = [${statements.join(", ")}]\n  })\n}\n`;
+const docOf = (...statements) => `data "aws_iam_policy_document" "trust" {\n${statements.join("")}}\nresource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = data.aws_iam_policy_document.trust.json\n}\n`;
+const SUB_ME = '"o:sub" = "system:serviceaccount:default:app-web"';
+const allowInline = ({ action = 'Action = "sts:AssumeRoleWithWebIdentity"', principal = `Principal = { Federated = ${PROVIDER} }`, extra = "" } = {}) => `{\n  Effect = "Allow"\n  ${action}\n  ${principal}\n  ${extra}\n  Condition = { StringEquals = { ${SUB_ME} } }\n}`;
+const allowDoc = ({ action = 'actions = ["sts:AssumeRoleWithWebIdentity"]', principals = `principals {\n type = "Federated"\n identifiers = [${PROVIDER}]\n }`, extra = "" } = {}) => `statement {\n ${action}\n ${principals}\n ${extra}\n condition {\n test = "StringEquals"\n variable = "o:sub"\n values = ["system:serviceaccount:default:app-web"]\n }\n}\n`;
+const isClean = (tf) => assert.deepEqual(verdictOf(tf), { failures: [], advisories: [] }, tf);
+const isBlocked = (tf, re = /./) => assert.match(verdictOf(tf).failures.join("\n"), re, tf);
+const isNotRead = (tf, re = /not read/) => {
+  assert.deepEqual(verdictOf(tf).failures, [], tf);
+  assert.match(verdictOf(tf).advisories.join("\n"), re, tf);
+};
+
+test("a comment is not a statement's action or its principal", () => {
+  for (const c of ["# not sts:AssumeRoleWithWebIdentity", "// not sts:AssumeRoleWithWebIdentity", "/* not sts:AssumeRoleWithWebIdentity */"]) {
+    isBlocked(inlineOf(allowInline({ action: 'Action = "sts:AssumeRole"', extra: c })), /allows sts:AssumeRole rather than/);
+    isBlocked(docOf(allowDoc({ action: 'actions = ["sts:AssumeRole"]', extra: c })), /allows sts:AssumeRole rather than/);
+    // And does not hide one.
+    isClean(inlineOf(allowInline({ extra: c.replace("not ", "") })));
+    isClean(docOf(allowDoc({ extra: c })));
+  }
+  for (const c of ['# type = "Federated"', "# Federated = x", '/* Federated */']) {
+    isBlocked(inlineOf(allowInline({ principal: 'Principal = { AWS = "arn:aws:iam::123456789012:root" }', extra: c })));
+    isBlocked(docOf(allowDoc({ principals: 'principals {\n type = "AWS"\n identifiers = ["arn:aws:iam::123456789012:root"]\n }', extra: c })));
+  }
+  // Nor is another string that holds the words.
+  isBlocked(inlineOf(allowInline({ action: 'Action = "sts:AssumeRole"', extra: 'Sid = "sts:AssumeRoleWithWebIdentity"' })));
+  isBlocked(docOf(allowDoc({ principals: 'principals {\n type = "AWS"\n identifiers = ["Federated"]\n }' })));
+});
+
+test("an action or a principal said by what it leaves out is not read", () => {
+  for (const call of ["sts:AssumeRoleWithWebIdentity", "sts:TagSession"]) {
+    isNotRead(inlineOf(allowInline({ action: `NotAction = "${call}"` })), /said by what it leaves out/);
+    isNotRead(docOf(allowDoc({ action: `not_actions = ["${call}"]` })), /said by what it leaves out/);
+  }
+  isNotRead(inlineOf(allowInline({ principal: `NotPrincipal = { Federated = ${PROVIDER} }` })));
+  isNotRead(docOf(allowDoc({ principals: `not_principals {\n type = "Federated"\n identifiers = [${PROVIDER}]\n }` })));
+  // Beside a statement that lets it in, or with a condition that keeps it out, what it may be does not matter.
+  isClean(inlineOf(allowInline(), allowInline({ action: 'NotAction = "s3:*"' })));
+  isBlocked(inlineOf(allowInline().replace("app-web", "other"), allowInline({ action: 'NotAction = "s3:*"' }).replace("app-web", "third")), /pins default:other, default:third/);
+  isNotRead(inlineOf(allowInline().replace("app-web", "other"), allowInline({ action: 'NotAction = "s3:*"' })));
+  // A call matched as IAM matches it.
+  for (const a of ['"sts:*"', '["sts:TagSession", "sts:AssumeRoleWith*"]', '"STS:AssumeRoleWithWebIdentity"']) isClean(inlineOf(allowInline({ action: `Action = ${a}` })));
+  isBlocked(inlineOf(allowInline({ action: 'Action = ["sts:TagSession", "sts:AssumeRoleWithSAML"]' })));
+});
+
+test("a right Allow beside a statement that is not written out is not read", () => {
+  isNotRead(inlineOf(allowInline(), "local.deny"), /one of its statements is not written out/);
+  isNotRead(docOf(allowDoc(), 'dynamic "statement" {\n for_each = var.more\n }\n'));
+  isNotRead(docOf("source_policy_documents = [module.deny.json]\n", allowDoc()));
+  isNotRead(docOf("override_policy_documents = [data.aws_iam_policy_document.gone.json]\n", allowDoc()));
+  isNotRead(docOf("source_policy_documents = [data.aws_iam_policy_document.more.json]\n", allowDoc()) + 'data "aws_iam_policy_document" "more" {\n source_policy_documents = [var.deny]\n}\n');
+  isClean(docOf("source_policy_documents = [data.aws_iam_policy_document.more.json]\n", allowDoc()) + 'data "aws_iam_policy_document" "more" {\n statement {\n actions = ["sts:AssumeRole"]\n principals {\n type = "Service"\n identifiers = ["ec2.amazonaws.com"]\n }\n }\n}\n');
+  isBlocked(docOf("source_policy_documents = [data.aws_iam_policy_document.more.json]\n", allowDoc()) + `data "aws_iam_policy_document" "more" {\n ${allowDoc({ extra: 'effect = "Deny"' })}}\n`, /refuses ServiceAccount/);
+});
+
+test("a Deny for somebody else does not refuse the pod", () => {
+  const deny = (principal, extra = "") => `{ Effect = "Deny", Action = "sts:*", ${principal}${extra} }`;
+  const denyDoc = (type, id) => `statement {\n effect = "Deny"\n actions = ["sts:*"]\n principals {\n type = "${type}"\n identifiers = [${id}]\n }\n}\n`;
+  for (const arn of ["arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com", "arn:aws:iam::123456789012:saml-provider/corp", "accounts.google.com"]) {
+    isClean(inlineOf(allowInline(), deny(`Principal = { Federated = "${arn}" }`)));
+    isClean(docOf(allowDoc(), denyDoc("Federated", `"${arn}"`)));
+  }
+  for (const [type, id] of [["AWS", "arn:aws:iam::123456789012:root"], ["Service", "ec2.amazonaws.com"]]) {
+    isClean(inlineOf(allowInline(), deny(`Principal = { ${type} = "${id}" }`)));
+    isClean(docOf(allowDoc(), denyDoc(type, `"${id}"`)));
+  }
+  // The pod's own provider, by the same name; everyone; and one that cannot be told from it.
+  isBlocked(inlineOf(allowInline(), deny(`Principal = { Federated = ${PROVIDER} }`)), /refuses ServiceAccount/);
+  isBlocked(docOf(allowDoc(), denyDoc("Federated", PROVIDER)), /refuses ServiceAccount/);
+  for (const p of ['Principal = "*"', 'Principal = { AWS = "*" }']) isBlocked(inlineOf(allowInline(), deny(p)), /refuses ServiceAccount/);
+  for (const p of ["Principal = { Federated = var.other }", 'Principal = { Federated = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/ABC" }', "Principal = var.who", 'NotPrincipal = { AWS = "arn:x" }']) isNotRead(inlineOf(allowInline(), deny(p)), /a Deny statement in it may refuse/);
+  // Two literals are the same provider or they are not.
+  const mine = "arn:aws:iam::123456789012:oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/ABC";
+  const literal = allowInline({ principal: `Principal = { Federated = "${mine}" }` });
+  isBlocked(inlineOf(literal, deny(`Principal = { Federated = ["arn:x", "${mine}"] }`)), /refuses ServiceAccount/);
+  isClean(inlineOf(literal, deny(`Principal = { Federated = "${mine}D" }`)));
+});

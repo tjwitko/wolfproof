@@ -9,7 +9,7 @@ import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
-import { trustStatements, subjectAllowed, denies } from "./trust-statements.mjs";
+import { trustStatements, subjectAllowed, denies, podShape } from "./trust-statements.mjs";
 import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -227,21 +227,16 @@ function globMatch(pattern, name) {
   return p === pattern.length;
 }
 
-// The principals a Deny has to name to refuse a pod: a federated one or everyone, or one that is a
-// reference. A Service or an AWS principal is neither.
-const REFUSES_PRINCIPAL = /\bFederated\b|"\*"|\bnot_?principals?\b/i;
-const NAMES_OTHER_PRINCIPAL = /\b(?:AWS|Service|CanonicalUser)\b/;
-
 /**
  * Whether a trust policy lets `subject` in: { verdict: "in" | "out" | "refused" | "unread", why,
  * subjects }, `subjects` the ones its Allow statements name. Any one Allow statement does, with every
  * condition of it on the `:sub` held, unless a Deny refuses it.
  */
-function admits(policy, subject) {
+function admits(policy, subject, partial) {
   const { statements, unread } = trustStatements(policy);
   if (!statements.length) return { verdict: "unread", why: "its statements are not written out where this check reads them", subjects: [] };
   const allows = statements.filter((st) => st.effect !== "Deny");
-  const whole = allows.filter((st) => FEDERATED_PRINCIPAL.test(st.text) && WEB_IDENTITY.test(st.text));
+  const whole = allows.filter((st) => podShape(st, globMatch) === true);
   const judged = whole.map((st) => {
     const r = subjectAllowed(st, subject, globMatch);
     return st.effect === null && r.result !== false ? { result: null, why: "a statement's effect is not a literal this check could read" } : r;
@@ -249,17 +244,20 @@ function admits(policy, subject) {
   const subjects = allows.flatMap((st) => st.conditions.filter((c) => c.sub).flatMap((c) => c.values.map((v) => v.replace(SUBJECT, ""))));
   const unreadOf = (why) => ({ verdict: "unread", why, subjects });
   for (const st of statements) {
-    if (st.effect !== "Deny" || (!REFUSES_PRINCIPAL.test(st.text) && NAMES_OTHER_PRINCIPAL.test(st.text))) continue;
-    const refused = denies(st, subject, globMatch);
+    if (st.effect !== "Deny") continue;
+    const refused = denies(st, subject, globMatch, whole);
     if (refused === true) return { verdict: "refused", why: null, subjects };
     if (refused === null) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
   }
+  // One that is not written out may be a Deny, or the Allow.
+  if (unread || partial) return unreadOf("one of its statements is not written out where this check reads it");
   if (judged.some((x) => x.result === true)) return { verdict: "in", why: null, subjects };
   const maybe = judged.find((x) => x.result === null);
   if (maybe) return unreadOf(maybe.why);
-  if (unread) return unreadOf("one of its statements is not written out where this check reads it");
+  if (allows.some((st) => podShape(st, globMatch) === null && subjectAllowed(st, subject, globMatch).result !== false)) return unreadOf(REFERENCE);
   return { verdict: "out", why: null, subjects };
 }
+const REFERENCE = "a statement's principal or action is a reference, or is said by what it leaves out";
 
 /** aws_iam_role blocks, with the text of each so its trust policy can be read. */
 function terraformRoles(projectDir) {
@@ -327,6 +325,15 @@ function servicePrincipal(text) {
 // whose `each.key` or `count.index` in a `:sub` condition is that key.
 const TRUST_DOCUMENT_REF = /^data\.aws_iam_policy_document\.([\w-]+)(?:\[\s*(?:"([^"]*)"|(\d+)|([^\]]+?))\s*\])?\.json$/;
 const INCLUDED_DOCUMENT = /data\.aws_iam_policy_document\.([\w-]+)(?:\[\s*(?:"([^"]*)"|(\d+)|[^\]]+?)\s*\])?\.json/g;
+const INCLUDES = /\b(?:source_policy_documents|override_policy_documents|source_json|override_json)\s*=/;
+/** Whether a document pulls in anything that is not a data document's `.json`. */
+function includesElse(text) {
+  for (const m of text.matchAll(new RegExp(INCLUDES.source, "g"))) {
+    const value = attrExpression(text.slice(m.index), m[0].replace(/\s*=$/, "")) ?? "";
+    if (value.replace(new RegExp(INCLUDED_DOCUMENT.source, "g"), "").replace(/[[\],\s]/g, "")) return true;
+  }
+  return false;
+}
 // What a trust can be built from that this check does not follow: a variable, a local, a module
 // output, an each/count value, a file read at plan time. Looked for only in the trust itself.
 const UNFOLLOWED_REFERENCE = /(?:^|[^\w."'\/:-])(?:var|local|module|data|each|count)\.[\w-]+|\b(?:file|templatefile)\s*\(/;
@@ -484,14 +491,21 @@ function trustOf(role, docs, defaults, k = {}) {
   const key = ref[2] ?? (ref[4] && /^each\.key$/.test(ref[4].trim()) ? k.key : ref[4] && /^each\.value$/.test(ref[4].trim()) ? k.value : undefined);
   const index = ref[3] ?? (ref[4] && /^count\.index$/.test(ref[4].trim()) ? k.index : undefined);
   let text = documentText(doc, key, index);
+  // What a document pulls in that is not a document beside the role, or is one's own, is not read.
+  let partial = includesElse(text);
   const seen = new Set([ref[1]]);
   for (const inc of [...text.matchAll(INCLUDED_DOCUMENT)]) {
     if (seen.has(inc[1])) continue;
     seen.add(inc[1]);
     const other = docs.get(`${dir}\0${inc[1]}`);
-    if (other) text += `\n${documentText(other, inc[2], inc[3])}`;
+    if (!other) partial = true;
+    else {
+      const theirs = documentText(other, inc[2], inc[3]);
+      if (INCLUDES.test(theirs)) partial = true;
+      text += `\n${theirs}`;
+    }
   }
-  return { text: resolveInterpolation(text, defaults), policy: resolveInterpolation(text, defaults), expr, followed: doc };
+  return { partial, text: resolveInterpolation(text, defaults), policy: resolveInterpolation(text, defaults), expr, followed: doc };
 }
 
 // ServiceAccounts declared through Terraform rather than as YAML. A project managing its cluster
@@ -587,10 +601,12 @@ export function checkIrsa(projectDir) {
     }
     // What lets a pod in is an Allow statement, so the two halves are looked for in those. A policy
     // whose statements are not found here (a module output, a local) is judged on its text, as it was.
-    const { statements, unread: statementUnread } = trustStatements(trust.policy);
+    const { statements, unread } = trustStatements(trust.policy);
+    const statementUnread = unread || trust.partial;
     const allows = statements.filter((st) => st.effect !== "Deny");
+    const shapes = allows.map((st) => podShape(st, globMatch));
     // One that is not written out may be the Allow, or the half that is missing.
-    if (statementUnread && !allows.some((st) => FEDERATED_PRINCIPAL.test(st.text) && WEB_IDENTITY.test(st.text))) {
+    if (statementUnread && !shapes.includes(true)) {
       unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "one of its statements is not written out where this check reads it" });
       continue;
     }
@@ -601,15 +617,18 @@ export function checkIrsa(projectDir) {
     const allowText = statements.length ? allows.map((st) => st.text).join("\n") : trust.text;
     const federated = FEDERATED_PRINCIPAL.test(allowText);
     const webIdentity = WEB_IDENTITY.test(allowText);
-    // Both halves in view, and in different statements: neither lets a pod in, unless what one of them
-    // lacks is a reference.
-    if (federated && webIdentity && allows.length && !allows.some((st) => FEDERATED_PRINCIPAL.test(st.text) && WEB_IDENTITY.test(st.text))) {
-      const reference = allows.some((st) => (FEDERATED_PRINCIPAL.test(st.text) ? !STS_ACTION.test(st.text) : WEB_IDENTITY.test(st.text) && !OTHER_PRINCIPAL.test(st.text) && !NAMES_OTHER_PRINCIPAL.test(st.text)));
-      if (reference) unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "a statement's principal or action is a reference" });
-      else broken.push({ ...a, roleFile: role.file, reason: "has no one Allow statement that names a Federated principal and allows sts:AssumeRoleWithWebIdentity", hasOidcProvider });
-      continue;
+    if (statements.length && !shapes.includes(true)) {
+      if (shapes.includes(null)) {
+        unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: trust.followed ? `data.aws_iam_policy_document.${trust.followed.label}, whose principal or action is a reference, or is said by what it leaves out` : REFERENCE });
+        continue;
+      }
+      // Both halves in view, and in different statements: neither lets a pod in.
+      if (federated && webIdentity) {
+        broken.push({ ...a, roleFile: role.file, reason: "has no one Allow statement that names a Federated principal and allows sts:AssumeRoleWithWebIdentity", hasOidcProvider });
+        continue;
+      }
     }
-    if (webIdentity && federated) {
+    if (statements.length ? shapes.includes(true) : webIdentity && federated) {
       // Right shape, wrong subject. The conditions pin the ServiceAccount by name; if that is not
       // the ServiceAccount carrying the annotation, the projected token's `sub` never matches and
       // the role cannot be assumed. Only checked when this annotation came from a ServiceAccount
@@ -620,9 +639,9 @@ export function checkIrsa(projectDir) {
         // annotated name when the name is built from the key.
         const keys = roleKeys(role.body);
         const named = (keys || []).filter((k) => instanceName(role, k, defaults) === a.role);
-        const policies = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k).policy) : [trust.policy];
+        const trusts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k)) : [trust];
         const expected = `${a.saNamespace}:${a.saName}`;
-        const verdicts = policies.map((p) => admits(p, `${SUBJECT}${expected}`));
+        const verdicts = trusts.map((t) => admits(t.policy, `${SUBJECT}${expected}`, t.partial));
         const not = (v) => verdicts.find((x) => x.verdict === v);
         if (not("in")) {
           /* the ServiceAccount can assume it */
