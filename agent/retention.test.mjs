@@ -1067,3 +1067,20 @@ test("a number that is not finite, or a unit that is not one, gives no horizon",
     });
   }
 });
+
+// From the reviewer's comments on 0b208bb.
+test("a short TTL names the writes that are short, and an unread attribute_name says how to clear it", () => {
+  const write = (n) => `import time\nA = {"expires_at": int(time.time()) + ${n} * 86400}\n`;
+  const find = (tf, files) => run({ "terraform/main.tf": tf, ...files }, (dir) => expiryFindings(retentionFailures(dir, { requiredDays: 90 })));
+  const [short] = find(ORDERS_TF, { "app/a.py": write(90), "app/b.py": write(30), "app/c.py": write(30), "app/d.py": write(45) });
+  assert.match(short, /items expire 30 day\(s\) .* \(app\/b\.py:2, app\/c\.py:2\)/);
+  const unread = (value) => ORDERS_TF.replace('"expires_at"', value);
+  for (const value of ["local.ttl_attr", "var.ttl_attr"]) {
+    const [f] = find(unread(value), { "app/a.py": write(90) });
+    assert.match(f, /could not establish — its attribute_name could not be read.* write `attribute_name` in the `ttl` block as a string, or as a variable with a default/);
+    assert.doesNotMatch(f, /int\(time\.time\(\)\)/);
+  }
+  // As it says.
+  assert.deepEqual(find(ORDERS_TF, { "app/a.py": write(90) }), []);
+  assert.deepEqual(find(`variable "ttl_attr" {\n  default = "expires_at"\n}\n${unread("var.ttl_attr")}`, { "app/a.py": write(90) }), []);
+});

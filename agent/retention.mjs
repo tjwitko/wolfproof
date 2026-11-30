@@ -322,7 +322,8 @@ export function checkRetention(projectDir, { requiredDays } = {}) {
       continue;
     }
     const h = ttlHorizon(projectDir, attr);
-    const where = h.writes.map((w) => `${w.file}:${w.line}`).join(", ");
+    // The writes that are this short, and not every write there is.
+    const where = h.writes.filter((w) => w.days === h.days).map((w) => `${w.file}:${w.line}`).join(", ");
     // A write names the attribute and not the table, so another table that expires by the same name
     // (a sessions table, which is no record store) may be the one a short write belongs to.
     const shared = [...new Set(ttls.filter((t) => t.attr === attr && t.label !== label).map((t) => t.label))];
@@ -506,7 +507,16 @@ export function retentionFailures(projectDir, { requiredDays } = {}) {
     if (d.unestablished) {
       // What would clear it, and in a form this check reads: the expiry written as the current time
       // plus the period, the period a number or a constant in the same file.
-      const attr = d.attr ? `\`${d.attr}\`` : "the TTL attribute";
+      // Nothing in the application clears this one: it is the Terraform that was not read.
+      if (!d.attr) {
+        failures.push(
+          `retention: ${d.what} deletes items on a horizon this check could not establish — ${d.detail}. ` +
+            `The task requires records to be kept for ${need}. To clear this, write \`attribute_name\` in the ` +
+            `\`ttl\` block as a string, or as a variable with a default, so that where the expiry is written can be read.`
+        );
+        continue;
+      }
+      const attr = `\`${d.attr}\``;
       const days = Math.ceil(requiredDays);
       failures.push(
         `retention: ${d.what} deletes items on a horizon this check could not establish — ${d.detail}. ` +
