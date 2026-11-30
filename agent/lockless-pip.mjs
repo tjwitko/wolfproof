@@ -108,6 +108,19 @@ const OSV_READS = (rel) => path.posix.basename(rel).includes("requirements");
 // The text of a requirement that is printed: longer, and only its name is.
 const MAX_SHOWN = 300;
 
+/**
+ * Whether a file read line by line is something else than requirements: prose, whose one-word lines are
+ * names by the look of them. pip takes no such file. Where nothing in it can only be a requirement's, two
+ * lines of prose are enough, or as many as there are names; otherwise it is mostly prose.
+ */
+function isProse({ deps, includes, indexes, unread }) {
+  // Not an option, or a requirement with a part this does not read: pip may read those.
+  const prose = unread.filter((u) => u.text !== undefined && !/[=<>~!]=|[@[]|--|:\/\//.test(u.text)).length;
+  const bare = deps.filter((d) => !d.editable && d.source?.type === "registry" && /^[A-Za-z0-9._-]+$/.test(d.spec.trim())).length;
+  const sure = deps.length - bare + includes.length + indexes.length;
+  return prose > 0 && (sure === 0 ? prose > 1 || prose >= bare : prose > sure + bare);
+}
+
 /** What a requirement that is not one of the registry's is printed as: where it is, without its credentials. */
 function shownLocation(d) {
   const s = d.spec.trim();
@@ -148,8 +161,7 @@ export function requirementsToCheck(projectDir) {
       if (p.unread) {
         // A directory of the project's is its own code, however it is written (`.[dev]`, `-e lib`).
         p.unread = p.unread.filter((u) => u.text === undefined || !/^\S+(?: ?;.*)?$/.test(u.text) || !isOwnCode(rel, { spec: u.text }));
-        // A file that is one of requirements only by the directory it is in, and is mostly something else.
-        if (!OSV_READS(rel) && found.manifests.includes(rel) && p.unread.length > p.deps.length + p.includes.length) parsed.set(rel, { error: linesOf(p.unread, rel) });
+        if ((found.manifests.includes(rel) || found.links.includes(rel)) && isProse(p)) parsed.set(rel, { error: linesOf(p.unread, rel) });
       }
       if (!parsed.has(rel)) parsed.set(rel, p);
     }

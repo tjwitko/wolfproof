@@ -386,3 +386,40 @@ test("the names a lockfile does not hold are the ones reported", () => {
   // What a constraint pins in one install and not another is still not pinned.
   assert.deepEqual(left("-c pins.txt\nflask\njinja2\n", { "pins.txt": "flask==0.1\n", "uv.lock": lock("jinja2") }), []);
 });
+
+// From the second review of this branch.
+test("prose is not judged by its one-word lines, and one bad line does not make a file prose", () => {
+  const read = (text, at = "requirements.txt") => inDir({ [at]: text, "base.txt": "six==1.16.0\n" }, (dir) => {
+    const entries = requirementsToCheck(dir);
+    const e = entries.find((x) => x.manifest === at);
+    return { blocks: unpinnedRequirementsFiles(dir, entries).flatMap((u) => u.unpinned), named: [...e.unresolved, ...e.checked.map((c) => c.name)], unread: e.unread };
+  });
+  for (const at of ["requirements.txt", "docs/requirements.txt", "requirements/overview.txt"]) {
+    for (const text of [
+      "The system shall respond in 2 s.\nUsers must log in.\nlogging\n",
+      "Functional\nThe system shall respond in 2 s.\nSecurity\nUsers must log in.\n",
+      "Requirements\n\nFunctional\nThe system shall respond in 2 s.\n\nSecurity\nUsers must log in.\n",
+      "# Overview\nlogging\nUsers must log in.\n",
+      "The service needs Python.\nIt logs each call.\nEach call is timed.\nPython>=3.9\n",
+    ]) {
+      const p = read(text, at);
+      assert.deepEqual([p.blocks, p.named], [[], []], `${at}: ${text}`);
+      assert.match(p.unread, /^line \d+: a requirement this rule does not read/, `${at}: ${text}`);
+    }
+    for (const [text, want] of [
+      ["flask>=0.1\njinja2\nthis is prose\n", ["flask>=0.1", "jinja2"]],
+      ["flask\njinja2\nthis is prose\n", ["flask", "jinja2"]],
+      ["flask>=0.1\nthis is prose\n", ["flask>=0.1"]],
+      ["flask>=0.1\njinja2\nthis is prose\nand so is this\n", ["flask>=0.1", "jinja2"]],
+      ["flask\njinja2\nsix==1.16.0\nthis is prose\nand so is this\n", ["flask", "jinja2"]],
+      // Lines pip may read and this does not are not prose: an option, a requirement with one.
+      ["flask>=0.1\n--new-option a\n--other-option b\n", ["flask>=0.1"]],
+      ["jinja2\n--new-option a\n--other-option b\n", ["jinja2"]],
+      ["jinja2\n{{ name }}==1.0\n{{ other }}>=2\n", ["jinja2"]],
+      ["-i https://host.example/simple\njinja2\nthis is prose\n", ["jinja2"]],
+    ]) {
+      const p = read(text, at);
+      assert.deepEqual(p.blocks, want, `${at}: ${text}`);
+    }
+  }
+});

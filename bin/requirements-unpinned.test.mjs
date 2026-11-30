@@ -106,3 +106,15 @@ test("a lockfile that does not hold one of its names leaves that name blocking, 
     p.done();
   }
 });
+
+test("a requirements.txt of prose does not block, and its lines are named as not read, through the CLI", () => {
+  const prose = project({ "requirements.txt": "The system shall respond in 2 s.\nUsers must log in.\nlogging\n" });
+  try {
+    const r = prose.gate();
+    assert.deepEqual(r.findings, []);
+    assert.doesNotMatch(r.advisories.join("\n"), /have no lowest version/);
+    assert.match(r.advisories.join("\n"), /were not read, or not all of their lines, .* — requirements\.txt: line 1: /);
+  } finally {
+    prose.done();
+  }
+});
