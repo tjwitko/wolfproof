@@ -37,7 +37,7 @@ function project(files) {
   return { dir, gate, known: () => spawnSync(process.execPath, [CLI, "known", dir], { encoding: "utf8", timeout: 300_000 }), done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-const UNPINNED = /^check_dependencies: 1 requirements file\(s\) do not pin every requirement and have no lockfile, so what they install changes as new versions are published, and what is checked is not what installs:\n {2}- requirements\.txt: flask>=0\.1, jinja2\n/m;
+const UNPINNED = /^check_dependencies: 1 requirements file\(s\) do not pin every requirement and have no lockfile that holds the rest, so what they install changes as new versions are published, and what is checked is not what installs:\n {2}- requirements\.txt: flask>=0\.1, jinja2\n/m;
 
 test("a requirements.txt that does not pin every requirement blocks, through the CLI", () => {
   const p = project({ "requirements.txt": "flask>=0.1\njinja2\nidna==3.7\n" });
@@ -55,7 +55,7 @@ test("pinned, constrained, or beside a lockfile, it does not; a snapshot holds i
   for (const files of [
     { "requirements.txt": "flask==3.0.0\njinja2===3.1.4\n" },
     { "requirements.txt": "-c constraints.txt\nflask>=0.1\n", "constraints.txt": "flask==3.0.0\n" },
-    { "requirements.txt": "flask>=0.1\njinja2\n", "poetry.lock": '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[metadata]\nlock-version = "2.0"\n' },
+    { "requirements.txt": "flask>=0.1\njinja2\n", "poetry.lock": '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[[package]]\nname = "jinja2"\nversion = "3.1.4"\n\n[metadata]\nlock-version = "2.0"\n' },
   ]) {
     const p = project(files);
     try {
@@ -93,6 +93,15 @@ test("an empty lockfile does not cover it, and a line that is not read does not 
   const p = project({ "requirements.txt": "torch==2.1.0+cu118\n-e .\n./lib\n-rbase.txt\n", "base.txt": "six==1.16.0\n", "lib/setup.py": "x = 1\n" });
   try {
     assert.ok(!p.gate().findings.some((f) => /do not pin every requirement/.test(f)));
+  } finally {
+    p.done();
+  }
+});
+
+test("a lockfile that does not hold one of its names leaves that name blocking, through the CLI", () => {
+  const p = project({ "requirements.txt": "flask>=0.1\njinja2\n", "poetry.lock": '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[metadata]\nlock-version = "2.0"\n' });
+  try {
+    assert.match(p.gate().findings.join("\n"), /do not pin every requirement and have no lockfile that holds the rest, .*:\n {2}- requirements\.txt: jinja2\n/);
   } finally {
     p.done();
   }

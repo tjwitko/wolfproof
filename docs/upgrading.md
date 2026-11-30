@@ -1317,8 +1317,8 @@ versions), and now gets the two advisories; its `requirements.txt` pins everythi
 **After v1.19.2: a requirements.txt that does not pin every requirement blocks.** It is a manifest
 with no lockfile, as a `package.json` with none has been: pip installs the highest version a range
 allows, so what it installs changes from one week to the next. Pinned means `==`, `===` or a `-c`
-pin; a `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` in its directory that locks a
-package covers it. A requirements file anywhere in the tree counts, one under `docs/` or a test's fixtures
+pin; a `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` in its directory that holds
+every name it does not pin covers it. A requirements file anywhere in the tree counts, one under `docs/` or a test's fixtures
 too, as a `package.json` does. Can turn a passing run red, **exit 1**, in both modes. `wolfproof known` holds it. Measured
 through the CLI:
 
@@ -1327,7 +1327,8 @@ through the CLI:
 | `requirements.txt` holding `flask>=0.1`, `jinja2` and `idna==3.7` | 0 | **1**: names `flask>=0.1, jinja2`, and how to pin or lock them |
 | every requirement `==` or `===` (control) | 0 | 0 |
 | `flask>=0.1` with `-c constraints.txt` pinning `flask==3.0.0` (control) | 0 | 0 |
-| the same unpinned file beside a `poetry.lock` (control) | 0 | 0 |
+| the same unpinned file beside a `poetry.lock` that holds flask and jinja2 (control) | 0 | 0 |
+| the same beside one that holds flask alone | 0 | **1**: names `jinja2` |
 | the same beside an empty `uv.lock`, or with a line this does not read | 0 | **1** |
 | held by `wolfproof known` | 0 | 0, and an advisory naming the file |
 

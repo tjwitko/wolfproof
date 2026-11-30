@@ -119,7 +119,7 @@ function shownLocation(d) {
 /**
  * Every requirements file to read: each requirements*.txt in the tree, a link to one, and each file one of
  * them names with `-r`. Returns [{ manifest, checked: [{ name, version, constrained }], pins: [{ name,
- * version }], unresolved: [text], pinned, unpinned: [text], unread? }], `pinned` the number of pins, `pins`
+ * version }], unresolved: [text], pinned, unpinned: [{ name, shown }], unread? }], `pinned` the number of pins, `pins`
  * those osv-scanner does not read, `unpinned` every requirement that is not pinned (by `==`, `===` or a `-c`
  * pin) and installs from an index or a VCS ref that moves, and `unread` why the file, or which of its
  * lines, was not read.
@@ -288,7 +288,7 @@ export function requirementsToCheck(projectDir) {
         entry.unresolved.push(shown);
         // A VCS reference to a branch, or to no ref, installs whatever it points at that day, editable or
         // not. A path, an editable one included, and an archive URL are a fixed thing.
-        if (d.source?.type === "git" && d.anything) entry.unpinned.push(shown);
+        if (d.source?.type === "git" && d.anything) entry.unpinned.push({ name: d.name ?? null, shown });
         continue;
       }
       const key = normalName("PyPI", d.name);
@@ -309,7 +309,7 @@ export function requirementsToCheck(projectDir) {
       }
       // Pinned only by `==` or `===`, or by a -c pin in every install that reads the file: anything else
       // installs the highest version the range allows on the day it is installed.
-      if ([...installs.get(manifest)].some((pins) => !pins.has(key))) entry.unpinned.push(text);
+      if ([...installs.get(manifest)].some((pins) => !pins.has(key))) entry.unpinned.push({ name: d.name, shown: text });
     }
     out.push(entry);
   }
@@ -355,44 +355,61 @@ export function scanUnpinnedRequirements(projectDir, { summarize, threshold = "h
 const PY_LOCKS = /^(?:poetry\.lock|uv\.lock|pdm\.lock|Pipfile\.lock|pylock(?:\.[^/]+)?\.toml)$/;
 const MAX_LOCK = 64 * 1024 * 1024;
 
-/** Whether a Python lockfile locks a package: one with none, or that cannot be read, locks nothing. */
-function locksAPackage(full) {
+/** The packages a Python lockfile holds, by the name PyPI has them under: none for one that cannot be read. */
+function lockedNames(full) {
+  const names = new Set();
+  const add = (n) => names.add(normalName("PyPI", n));
   try {
-    if (statSync(full).size > MAX_LOCK) return false;
+    if (statSync(full).size > MAX_LOCK) return names;
     const text = readFileSync(full, "utf8");
     if (path.basename(full) === "Pipfile.lock") {
       const lock = JSON.parse(text);
-      return [lock.default, lock.develop].some((d) => d && typeof d === "object" && Object.keys(d).length > 0);
+      for (const d of [lock.default, lock.develop]) if (d && typeof d === "object" && !Array.isArray(d)) Object.keys(d).forEach(add);
+      return names;
     }
-    // Each package's own table, and not the project itself, which uv lists among them.
-    return text
-      .split(/^[ \t]*\[\[[ \t]*packages?[ \t]*\]\][ \t]*(?:#.*)?$/m)
-      .slice(1)
-      .some((t) => /^[ \t]*name[ \t]*=/m.test(t) && !/^[ \t]*source[ \t]*=[ \t]*\{[ \t]*(?:virtual|editable)[ \t]*=/m.test(t));
+    // Each package's own table, up to the next: what it requires has names of its own. The project itself,
+    // which uv lists among them, locks nothing.
+    for (const t of text.split(/^[ \t]*\[\[[ \t]*packages?[ \t]*\]\][ \t]*(?:#.*)?\r?$/m).slice(1)) {
+      const own = t.split(/^[ \t]*\[/m, 1)[0];
+      const name = /^name[ \t]*=[ \t]*(["'])([^"'\n]+)\1/m.exec(own);
+      if (name && !/^source[ \t]*=[ \t]*\{[ \t]*(?:virtual|editable)[ \t]*=/m.test(own)) add(name[2]);
+    }
   } catch {
-    return false;
+    /* not one this can read: it holds nothing */
   }
+  return names;
 }
 
 /**
  * The requirements files that do not pin every requirement and have no Python lockfile beside them that
- * locks a package: [{ manifest, unpinned }]. pip installs the highest version a range allows, so such a file
- * installs different code from one week to the next, as a package.json with no lockfile does. A file with
- * lines that were not read is judged by the rest of them.
+ * holds the rest: [{ manifest, unpinned: [text] }], the requirements no one lockfile's names cover (the
+ * one that covers the most). pip installs the highest version a range allows, so such a file installs different
+ * code from one week to the next, as a package.json with no lockfile does. A file with lines that were
+ * not read is judged by the rest of them.
  */
 export function unpinnedRequirementsFiles(projectDir, entries) {
   const known = new Map();
-  const locked = (dir) => {
+  const locksIn = (dir) => {
     if (!known.has(dir)) {
       let names = [];
       try {
-        names = readdirSync(path.join(projectDir, dir)).filter((n) => PY_LOCKS.test(n));
+        names = readdirSync(path.join(projectDir, dir)).filter((n) => PY_LOCKS.test(n)).sort();
       } catch {
         /* no lockfile this can see */
       }
-      known.set(dir, names.some((n) => locksAPackage(path.join(projectDir, dir, n))));
+      known.set(dir, names.map((n) => lockedNames(path.join(projectDir, dir, n))));
     }
     return known.get(dir);
   };
-  return entries.filter((e) => e.unpinned.length && !locked(path.posix.dirname(e.manifest))).map((e) => ({ manifest: e.manifest, unpinned: e.unpinned }));
+  return entries
+    .filter((e) => e.unpinned.length)
+    .map((e) => {
+      let left = e.unpinned;
+      for (const held of locksIn(path.posix.dirname(e.manifest))) {
+        const rest = e.unpinned.filter((u) => u.name === null || !held.has(normalName("PyPI", u.name)));
+        if (rest.length < left.length) left = rest;
+      }
+      return { manifest: e.manifest, unpinned: left.map((u) => u.shown) };
+    })
+    .filter((e) => e.unpinned.length);
 }
