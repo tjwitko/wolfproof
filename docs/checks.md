@@ -641,6 +641,12 @@ Validator: `build_check`.
 
 **Covers:** Python, JavaScript, Go.
 
+**Left out:** modules a tool downloaded into the project: a file under `.external_modules/` that git
+does not track, and, for the undefined-names pass, under `.terraform/`. A file git tracks there is
+the project's own and is read, in a submodule too. Outside a git repository both directories are left out. In a
+repository git will not answer for, neither is. An advisory says how many files were left out and
+where (`build-check-downloads` in factory mode, information).
+
 ### CodeQL (opt-in)
 
 Runs only when asked for: `codeql: true` in the Action, `--codeql` on the command line. The Action
