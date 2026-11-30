@@ -695,3 +695,46 @@ test("a trust that nests or repeats without end is read in no time", () => {
     assert.ok(Date.now() - started < 5000, `${t}: ${Date.now() - started} ms`);
   }
 });
+
+// From the reviewer's comments on 60e55fe.
+test("a trust with a statement that is not written out is not read, whatever the rest says", () => {
+  const role = (list) => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({ Statement = ${list} })\n}\n`;
+  const st = (effect, action, name) => `{ Effect = "${effect}", Action = "${action}", Principal = { Federated = aws_iam_openid_connect_provider.eks.arn }, Condition = { StringEquals = { "o:sub" = "system:serviceaccount:default:${name}" } } }`;
+  for (const list of [
+    `[${st("Deny", "sts:AssumeRoleWithWebIdentity", "other")}, local.allow]`,
+    `concat([${st("Deny", "sts:AssumeRoleWithWebIdentity", "other")}], local.allow)`,
+    `[${st("Allow", "sts:AssumeRole", "app-web")}, local.allow]`,
+  ]) {
+    assert.deepEqual(verdictOf(role(list)).failures, [], list);
+    assert.match(verdictOf(role(list)).advisories.join("\n"), /were? not read|was not read/, list);
+  }
+  // With nothing left out, as it was.
+  assert.match(verdictOf(role(`[${st("Deny", "sts:AssumeRoleWithWebIdentity", "other")}]`)).failures.join("\n"), /has only Deny statements/);
+});
+
+test("StringEqualsIgnoreCase ignores case, and StringEquals does not", () => {
+  const named = (op, ...names) => [{ conditions: [[op, "sub", names.map((n) => `system:serviceaccount:${n}`)]] }];
+  clean(named("StringEqualsIgnoreCase", "Default:App-Web"));
+  clean(named("StringEqualsIgnoreCase", "default:other", "DEFAULT:APP-WEB"));
+  blocks(named("StringEqualsIgnoreCase", "Default:Other"), /but the ServiceAccount is default:app-web/);
+  blocks(named("StringEquals", "Default:App-Web"), /but the ServiceAccount is default:app-web/);
+  const me = { conditions: [["StringEquals", "sub", subs("app-web")]] };
+  blocks([{ ...me }, { effect: "Deny", conditions: [["StringEqualsIgnoreCase", "sub", ["system:serviceaccount:Default:App-Web"]]] }], /refuses ServiceAccount default:app-web/);
+  blocks([{ ...me }, { effect: "Deny", conditions: [["StringNotEqualsIgnoreCase", "sub", ["system:serviceaccount:Default:Other"]]] }], /refuses ServiceAccount default:app-web/);
+});
+
+test("a Deny counts by the action it matches and the conditions that rule it out", () => {
+  const me = { conditions: [["StringEquals", "sub", subs("app-web")]] };
+  for (const action of ["sts:Assume*", "sts:AssumeRoleWith*", "sts:*", "*", "STS:assumerolewithwebidentity", "sts:AssumeRoleWith???Identity"]) blocks([{ ...me }, { effect: "Deny", action, ...me }], /refuses ServiceAccount default:app-web/);
+  for (const action of ["sts:AssumeRole", "sts:Tag*", "sts:AssumeRoleWithSAML", "s3:*"]) clean([{ ...me }, { effect: "Deny", action, ...me }]);
+  const raw = (extra, conditions = "") => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "sts:AssumeRoleWithWebIdentity", Principal = { Federated = "arn:x" }, Condition = { StringEquals = { "o:sub" = "system:serviceaccount:default:app-web" } } }, { Effect = "Deny", Principal = { Federated = "*" }, ${extra}${conditions} }] })\n}\n`;
+  assert.match(verdictOf(raw('NotAction = "sts:TagSession"')).failures.join("\n"), /refuses ServiceAccount/);
+  assert.deepEqual(verdictOf(raw('NotAction = ["sts:AssumeRoleWithWebIdentity"]')), { failures: [], advisories: [] });
+  assert.match(verdictOf(raw("Action = var.actions")).advisories.join("\n"), /a Deny statement in it may refuse this ServiceAccount/);
+  // Conditions on something else: the audience a pod's token has rules it out or does not, and any other is not known.
+  clean([{ ...me }, { effect: "Deny", conditions: [["StringNotEquals", "aud", ["sts.amazonaws.com"]]] }]);
+  clean([{ ...me }, { effect: "Deny", conditions: [["StringEquals", "aud", ["other"]]] }]);
+  for (const c of [["StringEquals", "aud", ["sts.amazonaws.com"]], ["StringNotEquals", "aud", ["other"]], ["StringEquals", "amr", ["x"]], ["NumericLessThan", "aud", ["1"]]]) notRead([{ ...me }, { effect: "Deny", conditions: [c] }], /a Deny statement in it may refuse this ServiceAccount/);
+  // One of them false is enough to rule it out.
+  clean([{ ...me }, { effect: "Deny", conditions: [["StringEquals", "amr", ["x"]], ["StringEquals", "sub", subs("other")]] }]);
+});

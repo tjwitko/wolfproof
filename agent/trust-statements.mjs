@@ -143,11 +143,11 @@ function condition(operator, key, list) {
   const suffix = key === null ? null : (/:([\w-]+)$/.exec(key)?.[1] ?? null);
   const about = (v) => v.startsWith("system:") || v.includes("*");
   const sub = suffix !== null ? suffix.toLowerCase() === "sub" : list.unresolved || list.values.some(about) ? null : false;
-  return { operator, sub, ...list };
+  return { operator, sub, key: suffix === null ? null : suffix.toLowerCase(), ...list };
 }
 
 function documentStatement(tokens, [lo, hi], text) {
-  const s = { effect: "Allow", conditions: [], unread: false, text };
+  const s = { effect: "Allow", action: { not: false, values: [], unresolved: true }, conditions: [], unread: false, text };
   const conditionOf = (block) => {
     const at = (n) => entries(tokens, ...block).find((e) => e.name === n && e.value);
     const [test, variable, values] = ["test", "variable", "values"].map(at);
@@ -156,6 +156,7 @@ function documentStatement(tokens, [lo, hi], text) {
   };
   for (const e of entries(tokens, lo, hi)) {
     if (e.name === "effect" && e.value) s.effect = literal(tokens, e.value);
+    else if ((e.name === "actions" || e.name === "not_actions") && e.value) s.action = { not: e.name === "not_actions", ...strings(tokens, e.value) };
     else if (e.name === "condition" && e.block) s.conditions.push(conditionOf(e.block));
     else if (e.name === "dynamic" && e.block && e.label === "condition") {
       for (const c of entries(tokens, ...e.block)) if (c.name === "content" && c.block) s.conditions.push(conditionOf(c.block));
@@ -165,10 +166,11 @@ function documentStatement(tokens, [lo, hi], text) {
 }
 
 function objectStatement(tokens, [lo, hi], text) {
-  const s = { effect: "Allow", conditions: [], unread: false, text };
+  const s = { effect: "Allow", action: { not: false, values: [], unresolved: true }, conditions: [], unread: false, text };
   const object = ([a, b]) => (b - a >= 1 && tokens[a].t === "{" && tokens[a].end === b - 1 ? [a + 1, b - 1] : null);
   for (const e of entries(tokens, lo, hi)) {
     if (e.name === "Effect" && e.value) s.effect = literal(tokens, e.value);
+    if ((e.name === "Action" || e.name === "NotAction") && e.value) s.action = { not: e.name === "NotAction", ...strings(tokens, e.value) };
     if (e.name !== "Condition" || !e.value) continue;
     const operators = object(e.value);
     if (!operators) {
@@ -189,7 +191,7 @@ function objectStatement(tokens, [lo, hi], text) {
 
 /**
  * The statements of a trust policy's text: { statements: [{ effect, conditions, unread, text }], unread },
- * `effect` "Allow", "Deny", or null when it is not a literal; `conditions` [{ operator, sub, values,
+ * `effect` "Allow", "Deny", or null when it is not a literal; `conditions` [{ operator, sub, key, values,
  * unresolved }]; `unread` when a statement, or a condition of one, is not written out here.
  */
 export function trustStatements(text) {
@@ -233,14 +235,24 @@ export function trustStatements(text) {
 }
 
 const operatorName = (operator) => (operator === null ? null : (/^(?:For(?:All|Any)Values?:)?(\w+?)(?:IfExists)?$/.exec(operator)?.[1] ?? null));
+const READ_OPERATOR = /^String(Not)?(Equals|EqualsIgnoreCase|Like)$/;
+
+/** Whether one condition holds for `value`: true, false, or null with `why`. */
+function holds(c, value, globMatch) {
+  const op = READ_OPERATOR.exec(operatorName(c.operator) ?? "");
+  if (!op) return { result: null, why: `under ${c.operator === null ? "an operator that is not a literal this check could read" : `${c.operator}, which this check does not read`}` };
+  const same = { Equals: (v) => v === value, EqualsIgnoreCase: (v) => v.toLowerCase() === value.toLowerCase(), Like: (v) => globMatch(v, value) }[op[2]];
+  const match = c.values.some(same);
+  if (!match && c.unresolved) return { result: null, why: null };
+  return { result: match !== Boolean(op[1]), why: null };
+}
 
 /**
- * Whether a statement's conditions on the `:sub` hold for `subject`: true, false, or null with `why`
- * when one of them was not read. Every one has to hold. With `negated`, StringNotEquals and
- * StringNotLike are read too, for what a Deny refuses; in an Allow they say who is let in by saying who
- * is not, and are not read.
+ * Whether an Allow statement's conditions on the `:sub` hold for `subject`: true, false, or null with
+ * `why` when one of them was not read. Every one has to hold. One that says who is not let in
+ * (StringNotEquals) is not read.
  */
-export function subjectAllowed(statement, subject, globMatch, { negated = false } = {}) {
+export function subjectAllowed(statement, subject, globMatch) {
   let result = true;
   let why = null;
   const unread = (w) => {
@@ -254,17 +266,38 @@ export function subjectAllowed(statement, subject, globMatch, { negated = false 
       unread("a condition's key is not a literal this check could read");
       continue;
     }
-    const op = operatorName(c.operator);
-    const not = /^StringNot(?:Equals|Like)$/.test(op ?? "");
-    const base = not ? op.replace("Not", "") : op;
-    if (!["StringEquals", "StringEqualsIgnoreCase", "StringLike"].includes(base) || (not && !negated)) {
-      unread(`its :sub condition is under ${c.operator === null ? "an operator that is not a literal this check could read" : `${c.operator}, which this check does not read`}`);
+    if (/^StringNot/.test(operatorName(c.operator) ?? "")) {
+      unread(`its :sub condition is under ${c.operator}, which this check does not read`);
       continue;
     }
-    const match = c.values.some((v) => (base === "StringLike" ? globMatch(v, subject) : v === subject));
-    const held = match ? true : c.unresolved ? null : false;
-    if (held === null) unread("its :sub condition holds an interpolation this check could not resolve");
-    else if (held === not) result = false;
+    const h = holds(c, subject, globMatch);
+    if (h.result === null) unread(h.why ? `its :sub condition is ${h.why}` : "its :sub condition holds an interpolation this check could not resolve");
+    else if (!h.result) result = false;
   }
   return { result, why: result === null ? why : null };
+}
+
+const CALL = "sts:AssumeRoleWithWebIdentity";
+// The audience of the token a pod is given, unless its ServiceAccount is annotated with another.
+const AUDIENCE = "sts.amazonaws.com";
+
+/**
+ * Whether a Deny statement refuses `subject`: true, false, or null where that depends on what this
+ * check does not read. Its action is matched as IAM does, and any one condition that does not hold
+ * rules it out. One on the audience can rule it out, and is not enough to say it refuses.
+ */
+export function denies(statement, subject, globMatch) {
+  const { action } = statement;
+  const named = action.values.some((v) => globMatch(v.toLowerCase(), CALL.toLowerCase()));
+  // NotAction: every call but the ones it names.
+  if (action.not ? named : !named && !action.unresolved) return false;
+  let sure = action.not ? !action.unresolved : named;
+  if (statement.unread) sure = false;
+  for (const c of statement.conditions) {
+    const value = c.sub === true ? subject : c.key === "aud" ? AUDIENCE : null;
+    const result = value === null ? null : holds(c, value, globMatch).result;
+    if (result === false) return false;
+    if (result === null || c.sub !== true) sure = false;
+  }
+  return sure ? true : null;
 }

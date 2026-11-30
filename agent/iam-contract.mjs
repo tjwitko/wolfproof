@@ -9,7 +9,7 @@ import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
-import { trustStatements, subjectAllowed } from "./trust-statements.mjs";
+import { trustStatements, subjectAllowed, denies } from "./trust-statements.mjs";
 import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -227,9 +227,10 @@ function globMatch(pattern, name) {
   return p === pattern.length;
 }
 
-// The actions and the principals a Deny has to have to refuse a pod, as far as its text says.
-const REFUSES_ACTION = /sts:AssumeRoleWithWebIdentity|sts:AssumeRole\*|sts:\*|"\*"/;
-const REFUSES_PRINCIPAL = /\bFederated\b|"\*"/;
+// The principals a Deny has to name to refuse a pod: a federated one or everyone, or one that is a
+// reference. A Service or an AWS principal is neither.
+const REFUSES_PRINCIPAL = /\bFederated\b|"\*"|\bnot_?principals?\b/i;
+const NAMES_OTHER_PRINCIPAL = /\b(?:AWS|Service|CanonicalUser)\b/;
 
 /**
  * Whether a trust policy lets `subject` in: { verdict: "in" | "out" | "refused" | "unread", why,
@@ -247,13 +248,11 @@ function admits(policy, subject) {
   });
   const subjects = allows.flatMap((st) => st.conditions.filter((c) => c.sub).flatMap((c) => c.values.map((v) => v.replace(SUBJECT, ""))));
   const unreadOf = (why) => ({ verdict: "unread", why, subjects });
-  for (const st of statements.filter((x) => x.effect === "Deny" && REFUSES_ACTION.test(x.text) && REFUSES_PRINCIPAL.test(x.text))) {
-    const r = subjectAllowed(st, subject, globMatch, { negated: true });
-    if (r.result === false) continue;
-    const others = st.conditions.some((c) => c.sub === false);
-    const about = st.conditions.some((c) => c.sub !== false);
-    if (r.result === true && !others) return { verdict: "refused", why: null, subjects };
-    if (about) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
+  for (const st of statements) {
+    if (st.effect !== "Deny" || (!REFUSES_PRINCIPAL.test(st.text) && NAMES_OTHER_PRINCIPAL.test(st.text))) continue;
+    const refused = denies(st, subject, globMatch);
+    if (refused === true) return { verdict: "refused", why: null, subjects };
+    if (refused === null) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
   }
   if (judged.some((x) => x.result === true)) return { verdict: "in", why: null, subjects };
   const maybe = judged.find((x) => x.result === null);
@@ -587,8 +586,13 @@ export function checkIrsa(projectDir) {
     }
     // What lets a pod in is an Allow statement, so the two halves are looked for in those. A policy
     // whose statements are not found here (a module output, a local) is judged on its text, as it was.
-    const { statements } = trustStatements(trust.policy);
+    const { statements, unread: statementUnread } = trustStatements(trust.policy);
     const allows = statements.filter((st) => st.effect !== "Deny");
+    // One that is not written out may be the Allow, or the half that is missing.
+    if (statementUnread && !allows.some((st) => FEDERATED_PRINCIPAL.test(st.text) && WEB_IDENTITY.test(st.text))) {
+      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "one of its statements is not written out where this check reads it" });
+      continue;
+    }
     if (statements.length && !allows.length) {
       broken.push({ ...a, roleFile: role.file, reason: "has only Deny statements, and only an Allow lets a pod in", hasOidcProvider });
       continue;

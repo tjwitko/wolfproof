@@ -280,7 +280,7 @@ Validators: `manifest_contract`, `k8s_manifest`, `iam_contract`.
   `assume_role_policy`, or in the `data "aws_iam_policy_document"` it names in the role's own
   directory, including one indexed by a `for_each` key or a `count` index, whose `each.key` in a
   `:sub` condition is that key. An `Allow` statement lets the account in when every condition of it on
-  the `:sub` holds (`StringEquals`, `StringLike`) and no `Deny` covers it
+  the `:sub` holds (`StringEquals`, `StringEqualsIgnoreCase`, `StringLike`) and no `Deny` covers it
 - an attached AWS managed policy that does not exist, which `terraform plan` cannot see because it
   does not resolve managed-policy ARNs — the plan is clean and `apply` fails
 
