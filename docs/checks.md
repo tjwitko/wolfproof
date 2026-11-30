@@ -483,22 +483,28 @@ osv-scanner matches only what a `requirements*.txt` pins (`==` or `===`). A requ
 range is checked at the lowest version its range allows, as a `package.json` with no lockfile is:
 `flask>=0.1` and `flask~=0.1` as 0.1, `flask==0.1.*` as 0.1, `flask>0.1` as 0.1.1. A pin in a
 constraints file the requirements file names with `-c` is the version checked, in every file the same
-install reads; a file read both with the constraint and without it is checked at both. A requirement with no
-lowest version is named as not checked: one with no version (`jinja2`), one with no lower bound
-(`flask<2`), and a URL, a path, a VCS reference or an editable install, printed without a URL's user,
-password, token or query. Every `requirements*.txt` in the tree is read, and every file one names
-with `-r`, where that is a `.txt`, `.in` or `.pip` file inside the project; a line this does not read
-makes its file one that was not read, named with the reason.
+install reads; a file read both with the constraint and without it is checked at both. A pin is left to
+osv-scanner where it reads the file, and checked at its pin where it does not: a file without
+`requirements` in its own name (`requirements/dev.txt`), one that is a link, and `jinja2 (==2.4.1)`.
+A requirement with no lowest version is named as not checked: one with no version (`jinja2`), one with
+no lower bound (`flask<2`), and a URL, a VCS reference, or a path that is not a directory of the project,
+printed without a URL's user, password, token or query. One whose version is not one this reads is named
+alone. A directory of the project (`-e .`, `./lib`) is its own code, and is neither. Every
+`requirements*.txt` in the tree is read, a link to one included, and every file one names with `-r`, where
+that is a `.txt`, `.in` or `.pip` file inside the project, and so is what it leads to if it is a link; a line
+this does not read is named by its number, and the rest of its file is judged. Direct requirements only: what
+osv-scanner resolves for them is not reported.
 The CVEs found are reported without blocking, as above: pip installs the highest version a range
 allows, which may be past the fix. In factory mode the requirements named as not checked, and a
-requirements file not read, are not-checked, and block.
+requirements file or a line of one not read, are not-checked, and block.
 
 A `requirements*.txt` that does not pin every requirement is a manifest with no lockfile, and
 blocks: pip installs the highest version a range allows, so it installs different code from one
 week to the next, as a `package.json` with no lockfile does. Pinned means `==` or `===`, or a pin in
 a constraints file that every install reading it names with `-c`; a VCS reference to a branch, or to no
 ref, is not pinned, editable or not, and a path or an archive URL is not a range. A `poetry.lock`, `uv.lock`, `pdm.lock`,
-`Pipfile.lock` or `pylock.toml` in its directory covers it, whatever it holds. The finding names the requirements that
+`Pipfile.lock` or `pylock.toml` in its directory that locks a package covers it, whichever it locks; one with no
+packages, or that cannot be read, does not. A file with a line that was not read is judged by the rest. The finding names the requirements that
 are not pinned, and says how to clear it: pin them (`pip freeze`), or generate a lock (`pip-compile`,
 `uv pip compile`). A [snapshot](configuration.md#known-findings) can hold it; held, it is an advisory
 on every run.

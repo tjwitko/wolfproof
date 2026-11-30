@@ -1299,10 +1299,13 @@ were read as packages with no version and checked against nothing, and the run s
 either, at the root or nested. A ranged requirement is now checked at the lowest version its range
 allows, as a `package.json` with no lockfile is, and one with no lowest version is named as not
 checked. Both are advisories, so a verdict in the default mode does not move; in factory mode the
-requirements named as not checked block. Measured through the CLI:
+requirements named as not checked block. A pin in a file osv-scanner does not read (one without
+`requirements` in its own name, or a link) is checked at its pin, and reported as any pin is. Measured
+through the CLI:
 
 | The change | v1.19.2 | now |
 |---|---|---|
+| `requirements.txt` a link to `real/deps.txt`, or `requirements/dev.txt` beside a `requirements.txt`, holding `jinja2==2.4.1` | exit 0, no line about it | exit 0; its high CVEs reported without blocking |
 | `requirements.txt` holding `flask>=0.1` and `jinja2`, at the root or in `svc/` | exit 0, no line about either | exit 0; flask checked at 0.1, its high CVEs reported without blocking; `jinja2` named as not checked |
 | `idna<2` and `lib @ git+https://<user>:<token>@github.com/corp/lib.git@v1.0.0` | exit 0, nothing | exit 0; both named as not checked, the reference without its credentials |
 
@@ -1314,8 +1317,9 @@ versions), and now gets the two advisories; its `requirements.txt` pins everythi
 **After v1.19.2: a requirements.txt that does not pin every requirement blocks.** It is a manifest
 with no lockfile, as a `package.json` with none has been: pip installs the highest version a range
 allows, so what it installs changes from one week to the next. Pinned means `==`, `===` or a `-c`
-pin; a `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` in its directory covers
-it. Can turn a passing run red, **exit 1**, in both modes. `wolfproof known` holds it. Measured
+pin; a `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` in its directory that locks a
+package covers it. A requirements file anywhere in the tree counts, one under `docs/` or a test's fixtures
+too, as a `package.json` does. Can turn a passing run red, **exit 1**, in both modes. `wolfproof known` holds it. Measured
 through the CLI:
 
 | The change | v1.19.2 | now |
@@ -1324,6 +1328,7 @@ through the CLI:
 | every requirement `==` or `===` (control) | 0 | 0 |
 | `flask>=0.1` with `-c constraints.txt` pinning `flask==3.0.0` (control) | 0 | 0 |
 | the same unpinned file beside a `poetry.lock` (control) | 0 | 0 |
+| the same beside an empty `uv.lock`, or with a line this does not read | 0 | **1** |
 | held by `wolfproof known` | 0 | 0, and an advisory naming the file |
 
 Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, six

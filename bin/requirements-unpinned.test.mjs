@@ -76,3 +76,24 @@ test("pinned, constrained, or beside a lockfile, it does not; a snapshot holds i
     p.done();
   }
 });
+
+test("an empty lockfile does not cover it, and a line that is not read does not take it out, through the CLI", () => {
+  for (const files of [
+    { "requirements.txt": "flask>=0.1\njinja2\n", "uv.lock": "" },
+    { "requirements.txt": "flask>=0.1\njinja2\nthis is prose\n" },
+    { "requirements.txt": "flask>=0.1\njinja2\n-rbase.txt\n", "base.txt": "six==1.16.0\n" },
+  ]) {
+    const p = project(files);
+    try {
+      assert.match(p.gate().findings.join("\n"), UNPINNED, JSON.stringify(files));
+    } finally {
+      p.done();
+    }
+  }
+  const p = project({ "requirements.txt": "torch==2.1.0+cu118\n-e .\n./lib\n-rbase.txt\n", "base.txt": "six==1.16.0\n", "lib/setup.py": "x = 1\n" });
+  try {
+    assert.ok(!p.gate().findings.some((f) => /do not pin every requirement/.test(f)));
+  } finally {
+    p.done();
+  }
+});
