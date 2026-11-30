@@ -62,7 +62,7 @@ test("a file read with a constraint and without it is reported at both versions,
   const cves = r.advisories.find((a) => /checked at the lowest version each range allows/.test(a)) ?? "";
   assert.match(cves, /jinja2@2\.4\.1 in requirements\.txt: /, r.out.slice(0, 600));
   assert.doesNotMatch(cves, /jinja2@2\.4\.1 in requirements\.txt \(its -c pin\)/);
-  assert.match(cves, /jinja2@2\.10(?:\.0)? in requirements\.txt \(its -c pin\): |\+\d+ more/);
+  assert.match(cves, /jinja2@2\.10(?:\.0)? in requirements\.txt \(its -c pin\): /);
   assert.doesNotMatch(cves, /jinja2@2\.10(?:\.0)? in requirements\.txt: /);
   assert.match(r.advisories.join("\n"), /https:\/\/host\.example\/more\.txt: named by requirements-dev\.txt with -r, and a URL, which is not read/);
   assert.ok(!r.out.includes(MARK), "the token is printed");

@@ -38,6 +38,12 @@ test("the lowest version a requirement's specifiers allow", () => {
     ["", { none: "no version" }],
     ["<2", { none: "no lower bound" }],
     ["!=1.0", { none: "no lower bound" }],
+    [">=0", { none: "no lower bound" }],
+    [">=0.0,<2", { none: "no lower bound" }],
+    [">0", { none: "no lower bound" }],
+    ["==0.*", { none: "no lower bound" }],
+    [">=0,>=1.2", { version: "1.2" }],
+    [">=0.0.1", { version: "0.0.1" }],
     [">=abc", { none: "a version this check does not read" }],
   ]) assert.deepEqual(lowestPep440(spec), want, spec);
 });

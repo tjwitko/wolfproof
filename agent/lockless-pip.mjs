@@ -58,7 +58,8 @@ export function lowestPep440(spec) {
     if (op === "==" && !wild) return { pinned: v };
     let l = null;
     if (op === ">=" || op === "~=" || (op === "==" && wild)) l = v;
-    else if (op === ">") {
+    // `>0`, as `>=0` below, is any version there is.
+    else if (op === ">" && nums(v).some((x) => x > 0)) {
       // The next release past it: one more in its last place, as npm's `>` is read.
       const n = nums(v);
       while (n.length < 3) n.push(0);
@@ -67,7 +68,8 @@ export function lowestPep440(spec) {
     }
     if (l && (!low || compare(l, low) > 0)) low = l;
   }
-  return low ? { version: low } : { none: "no lower bound" };
+  // `>=0` allows every version, and 0 is not one that installs.
+  return low && nums(low).some((x) => x > 0) ? { version: low } : { none: "no lower bound" };
 }
 
 /** The specifiers of a requirement line: what follows its name and extras, before a marker. */
