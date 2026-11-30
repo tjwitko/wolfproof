@@ -19,6 +19,14 @@ const GIT_ENV = [
   "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 ];
 
+/**
+ * A path as it is compared. A file's name on disk can differ from the one git lists and be the same
+ * file: macOS finds a name in another case or Unicode form (A.py committed and a.py on disk, an "é"
+ * composed in git and decomposed on disk), and git status is clean. Two names that fold together on a
+ * system that tells them apart are both read, which is the safe direction.
+ */
+export const foldPath = (p) => p.normalize("NFD").toUpperCase().toLowerCase().normalize("NFC");
+
 /** Whether `dir` or a directory above it holds a `.git`. */
 function inRepository(dir) {
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
@@ -28,7 +36,7 @@ function inRepository(dir) {
 }
 
 /**
- * The absolute paths git tracks under a download directory in `projectDir`. An empty set outside a
+ * The absolute paths git tracks under a download directory in `projectDir`, folded (foldPath). An empty set outside a
  * repository: there the directories are skipped by name. Null when there is a repository and git
  * could not answer (a directory another user owns, no git on PATH), and then nothing is skipped.
  */
@@ -37,10 +45,10 @@ export function trackedDownloads(projectDir) {
   // that is checked out, and lists the directory alone for one that is not.
   const env = { ...process.env };
   for (const k of GIT_ENV) delete env[k];
-  const specs = DOWNLOAD_DIRS.flatMap((d) => [`:(glob)${d}/**`, `:(glob)**/${d}/**`]);
+  const specs = DOWNLOAD_DIRS.flatMap((d) => [`:(glob,icase)${d}/**`, `:(glob,icase)**/${d}/**`]);
   const r = spawnSync("git", ["-C", projectDir, "ls-files", "--recurse-submodules", "-z", "--", ...specs], { encoding: "utf8", env, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) return inRepository(projectDir) ? null : new Set();
-  return new Set(r.stdout.split("\0").filter(Boolean).map((f) => path.join(projectDir, f)));
+  return new Set(r.stdout.split("\0").filter(Boolean).map((f) => foldPath(path.join(projectDir, f))));
 }
 
 /**
@@ -66,8 +74,8 @@ export function downloadedPaths(projectDir) {
   const holding = new Set();
   for (const f of tracked) for (let d = path.dirname(f); !holding.has(d) && path.dirname(d) !== d; d = path.dirname(d)) holding.add(d);
   const split = (dir) => {
-    if (tracked.has(dir)) return;
-    if (!holding.has(dir)) {
+    if (tracked.has(foldPath(dir))) return;
+    if (!holding.has(foldPath(dir))) {
       out.set(dir, "dir");
       return;
     }
@@ -75,7 +83,7 @@ export function downloadedPaths(projectDir) {
       if (e.name === ".git") continue; // a submodule's own
       const full = path.join(dir, e.name);
       if (e.isDirectory()) split(full);
-      else if (!tracked.has(full)) out.set(full, "file");
+      else if (!tracked.has(foldPath(full))) out.set(full, "file");
     }
   };
   for (const dir of found) split(dir);

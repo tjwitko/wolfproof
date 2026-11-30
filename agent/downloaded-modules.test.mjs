@@ -9,7 +9,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { localTools, UNAVAILABLE } from "./agent-loop.mjs";
-import { downloadedPaths, downloadedLine, trackedDownloads } from "./downloaded-modules.mjs";
+import { downloadedPaths, downloadedLine, foldPath, trackedDownloads } from "./downloaded-modules.mjs";
 
 const RUFF = spawnSync("ruff", ["--version"]).status === 0;
 const M = ".external_modules/github.com/acme/mod/0123abc";
@@ -139,7 +139,7 @@ test("a file committed in a submodule is the project's own, in a submodule there
     // One that is not checked out is listed as its directory alone; what stands there is still read.
     const clone = path.join(top, "clone");
     git(top, "clone", "-q", dir, clone);
-    assert.deepEqual([...trackedDownloads(clone)], [path.join(clone, ".external_modules/sub")]);
+    assert.deepEqual([...trackedDownloads(clone)], [foldPath(path.join(clone, ".external_modules/sub"))]);
     writeFileSync(path.join(clone, ".external_modules/sub/b.js"), "const = ;\n");
     assert.deepEqual(rel(clone), []);
   });
@@ -151,7 +151,7 @@ test("git's pathspec variables do not change which files are the project's", () 
       const was = process.env[k];
       process.env[k] = "1";
       try {
-        assert.deepEqual([...trackedDownloads(dir)], [path.join(dir, M, "b.js")], k);
+        assert.deepEqual([...trackedDownloads(dir)], [foldPath(path.join(dir, M, "b.js"))], k);
       } finally {
         if (was === undefined) delete process.env[k];
         else process.env[k] = was;
@@ -168,7 +168,7 @@ test("git's environment in a hook for another repository does not change whose f
     process.env.GIT_DIR = path.join(other, ".git");
     process.env.GIT_INDEX_FILE = path.join(other, ".git", "index");
     try {
-      assert.deepEqual([...trackedDownloads(dir)], [path.join(dir, M, "b.js")]);
+      assert.deepEqual([...trackedDownloads(dir)], [foldPath(path.join(dir, M, "b.js"))]);
     } finally {
       for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -222,4 +222,26 @@ test("what was left out is named, and only what would have been read", () => {
   project({ files: { [`${M}/README.md`]: "x\n" } }, (dir) => assert.equal(downloadedLine(dir), null));
   // One new file beside committed ones.
   project({ tracked: { [`${M}/own.js`]: "const x = 1;\n" }, files: { [`${M}/new.js`]: "const = ;\n" } }, (dir) => assert.match(downloadedLine(dir), /^build check: 1 file\(s\) under \.external_modules were/));
+});
+
+// On macOS a committed file can be on disk under another case or Unicode form than git lists, with a
+// clean git status. Where names are told apart, the two are two files and both are read.
+test("a committed file whose name on disk differs in case or Unicode form is the project's own", () => {
+  const E = "\u00e9";
+  for (const [committed, onDisk] of [
+    [`${M}/Own.js`, `${M}/own.js`],
+    [`.external_modules/${E.normalize("NFC")}/own.js`, `.external_modules/${E.normalize("NFD")}/own.js`],
+    [`.external_modules/${E.normalize("NFD")}/own.js`, `.external_modules/${E.normalize("NFC")}/own.js`],
+    ["App/.External_Modules/own.js", "app/.external_modules/own.js"],
+  ]) {
+    project({ tracked: { [committed]: "const = ;\n" } }, (dir, { shim }) => {
+      shim("ruff", 0);
+      const text = readFileSync(path.join(dir, committed), "utf8");
+      rmSync(path.join(dir, committed.split("/")[0]), { recursive: true });
+      mkdirSync(path.dirname(path.join(dir, onDisk)), { recursive: true });
+      writeFileSync(path.join(dir, onDisk), text);
+      assert.match(buildCheck(dir), /javascript SYNTAX ERRORS:\n.*own\.js/, committed);
+      assert.equal(downloadedLine(dir), null, committed);
+    });
+  }
 });
