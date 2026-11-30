@@ -114,8 +114,9 @@ const MAX_SHOWN = 300;
  * lines of prose are enough, or as many as there are names; otherwise it is mostly prose.
  */
 function isProse({ deps, includes, indexes, unread }) {
-  // Not an option, or a requirement with a part this does not read: pip may read those.
-  const prose = unread.filter((u) => u.text !== undefined && !/[=<>~!]=|[@[]|--|:\/\//.test(u.text)).length;
+  // Not an option, or a requirement with a part this does not read (an option of its own, a variable, a
+  // Windows path): pip may read those. By the line as written, since an option is taken off before.
+  const prose = unread.filter((u) => u.text !== undefined && !/[=<>~!]=|[@[$\\]|--|:\/\//.test(u.line)).length;
   const bare = deps.filter((d) => !d.editable && d.source?.type === "registry" && /^[A-Za-z0-9._-]+$/.test(d.spec.trim())).length;
   const sure = deps.length - bare + includes.length + indexes.length;
   return prose > 0 && (sure === 0 ? prose > 1 || prose >= bare : prose > sure + bare);

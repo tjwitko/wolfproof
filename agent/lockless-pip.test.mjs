@@ -417,6 +417,13 @@ test("prose is not judged by its one-word lines, and one bad line does not make 
       ["jinja2\n--new-option a\n--other-option b\n", ["jinja2"]],
       ["jinja2\n{{ name }}==1.0\n{{ other }}>=2\n", ["jinja2"]],
       ["-i https://host.example/simple\njinja2\nthis is prose\n", ["jinja2"]],
+      // From the third review: a variable, an option of one requirement's, and a Windows path.
+      ["django\nrequests\n${PKG}\n${OTHER}\n", ["django", "requests"]],
+      ["django\nrequests\n$PKG and more\n$OTHER and more\n", ["django", "requests"]],
+      ["django\nrequests\nflask --global-option='a b'\nsix --global-option='a b'\n", ["django", "requests"]],
+      ['django\nrequests\nflask --hash="a b c"\nsix --config-settings="x y z"\n', ["django", "requests"]],
+      ["django\nrequests\nlib\\x\n..\\lib\\y\n", ["django", "requests"]],
+      ["django\n-e lib\\x\n-e lib\\y\n", ["django"]],
     ]) {
       const p = read(text, at);
       assert.deepEqual(p.blocks, want, `${at}: ${text}`);
