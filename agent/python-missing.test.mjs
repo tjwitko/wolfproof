@@ -281,3 +281,38 @@ test("an undotted name counts only when this python3 does not find it", () => {
     assert.equal(at("wolfproof_absent_zq7", { isFound: () => null }).missing.length, 0);
   });
 });
+
+// From the reviewer's comment on 60bfbf4: a comma is part of a requirement, and each was cut at one.
+test("setup.cfg's lists are read as setuptools reads them", () => {
+  const cfg = `[metadata]
+name = mine
+
+[options]
+install_requires =
+    # runtime
+    requests[security,socks]>=2
+    attrs>=1,<2
+    urllib3 (>=1.21,<2)
+    zope.interface!=5.0,>=4 ; python_version < "3.9"
+    six  # compat
+tests_require = pytest>=7,<9; coverage[toml,extra]
+python_requires = >=3.8, <4
+
+[options.extras_require]
+dev = black; flake8>=3,<5
+all =
+    isort
+files = file: requirements-extra.txt
+
+[flake8]
+ignore = E501, W503
+`;
+  inDir({ "setup.cfg": cfg }, (dir) =>
+    assert.deepEqual([...declaredPythonPackages(dir).declared.keys()].sort(), ["attrs", "black", "coverage", "flake8", "isort", "pytest", "requests", "six", "urllib3", "zope-interface"])
+  );
+  inDir({ "setup.cfg": "[options]\ninstall_requires =\n    boto3[crt,sso]>=1.34,<2\n", "tests/test_store.py": "x = 1\n" }, (dir) => {
+    assert.equal(pytestMissingPackages(FAILED_RUN, dir, NONE).missing.length, 2);
+    // What a requirement's extras name is not a package it declares.
+    assert.equal(pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", "'sso'"), dir, NONE).missing.length, 0);
+  });
+});

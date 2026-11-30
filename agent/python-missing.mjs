@@ -68,14 +68,17 @@ export const IMPORT_DISTRIBUTIONS = {
 
 
 // setup.cfg is not read by the dependency rule. Its [options] install_requires and tests_require,
-// and every key of [options.extras_require], are dangling lists of PEP 508 requirements.
+// and every key of [options.extras_require], are lists as setuptools reads them: one requirement to a
+// line, or, on a single line, separated by ";". A comma is part of a requirement
+// (`requests[security,socks]>=2,<3`).
 function setupCfgPackages(text, rel) {
-  const out = [];
+  const values = [];
   let section = null;
   let key = null;
   for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/\s+[#;].*$/, "");
-    const head = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+    if (/^\s*[#;]/.test(raw)) continue;
+    const line = raw.replace(/\s+#.*$/, "");
+    const head = /^\[([^\]]+)\]\s*$/.exec(line);
     if (head) {
       section = head[1].trim();
       key = null;
@@ -83,14 +86,16 @@ function setupCfgPackages(text, rel) {
     }
     const kv = /^([A-Za-z0-9_.-]+)\s*[=:]\s*(.*)$/.exec(line);
     const wanted = (k) => (section === "options" && (k === "install_requires" || k === "tests_require")) || section === "options.extras_require";
-    let value = null;
     if (kv) {
       key = wanted(kv[1]) ? kv[1] : null;
-      value = kv[2];
-    } else if (key && /^\s+\S/.test(line)) value = line;
-    if (!key || value === null) continue;
-    for (const item of value.split(";")[0].split(",")) {
-      const r = item.trim() ? pyRequirement(item.trim(), rel) : null;
+      if (key) values.push([kv[2].trim()]);
+    } else if (key && /^\s+\S/.test(line)) values.at(-1).push(line.trim());
+  }
+  const out = [];
+  for (const lines of values) {
+    for (const item of lines.length > 1 ? lines : lines[0].split(";")) {
+      // `file: requirements.txt` names a file, which is read where it is.
+      const r = item.trim() && !/^(?:file|attr):/.test(item.trim()) ? pyRequirement(item.trim(), rel) : null;
       if (r?.name) out.push(r.name);
     }
   }
