@@ -119,7 +119,43 @@ export function declaredPythonPackages(projectDir) {
   return { declared, own };
 }
 
-const NO_MODULE = /\b(?:ModuleNotFoundError|ImportError): No module named '([\w.]+)'/;
+// The whole of an error, not a part of one: an assertion's message can hold these words
+// (`AssertionError: ModuleNotFoundError: No module named 'boto3'`). What may follow is what Python
+// itself adds for a dotted name.
+const NO_MODULE = /^(?:ModuleNotFoundError|ImportError): No module named '([\w.]+)'(?:; '[\w.]+' is not a package)?\s*$/;
+
+/**
+ * Where a summary line's id can end: [{ id, message }], each a " - " outside the id or the end of the
+ * line. A parametrized id's brackets hold any text, a " - " and a "]" included, so an id that has
+ * opened a bracket ends only at a "]", and a line can be read more than one way.
+ */
+function splits(text, kind) {
+  const out = [];
+  const name = Math.max(text.indexOf("::"), 0);
+  // A collection error's id is a file, with no "::"; one further on is the message's.
+  const first = kind === "ERROR" ? text.indexOf(" - ") : -1;
+  if (first >= 0 && first < name) out.push({ id: text.slice(0, first), message: text.slice(first + 3) });
+  for (let at = text.indexOf(" - ", name); at >= 0; at = text.indexOf(" - ", at + 1)) {
+    const id = text.slice(0, at);
+    if (!id.slice(name).includes("[")) return [...out, { id, message: text.slice(at + 3) }];
+    if (id.endsWith("]")) out.push({ id, message: text.slice(at + 3) });
+  }
+  return out.length ? out : [{ id: text, message: "" }];
+}
+
+/**
+ * The error a collection section ends with: the first of the last run of "E " lines, before anything
+ * the module printed. An assertion's message can hold a line of any text, and an error raised while
+ * handling another is the last of them.
+ */
+function collectionError(section) {
+  const lines = section.split(/^-+ Captured /m)[0].split("\n");
+  let last = null;
+  lines.forEach((l, i) => {
+    if (/^E\s/.test(l) && !/^E\s/.test(lines[i - 1] ?? "")) last = l;
+  });
+  return last === null ? "" : last.replace(/^E\s+/, "");
+}
 
 /**
  * pytest's short summary (`-rfE`): each FAILED or ERROR line, with the module it could not import
@@ -135,23 +171,25 @@ export function pytestSummary(output) {
   const tail = [...text.matchAll(/^[^\n]*\b\d+ (?:failed|passed|errors?|skipped)\b[^\n]*$/gm)].pop()?.[0] ?? "";
   const errors = Number(/(\d+) errors?\b/.exec(tail)?.[1] ?? 0);
   if (summary < 0) return { lines, errors, interrupted: /Interrupted: \d+ errors? during collection/.test(text) };
-  // The id runs to " - " or the end of the line: a parametrized id holds spaces (`test_x[a b]`).
-  for (const m of text.slice(summary).matchAll(/^(FAILED|ERROR) (.+?)(?: - (.*))?$/gm)) {
+  for (const m of text.slice(summary).matchAll(/^(FAILED|ERROR) (.+)$/gm)) {
     let module = null;
-    const own = m[3] && NO_MODULE.exec(m[3]);
+    // Read one way only: a line whose id could end in two places is not taken for a missing package.
+    const ways = splits(m[2], m[1]);
+    const [{ id, message }] = ways;
+    const own = ways.length === 1 && NO_MODULE.exec(message);
     if (own) module = own[1];
-    else if (!m[3] && m[1] === "ERROR") {
-      const at = text.search(new RegExp(`^_+ ERROR collecting ${m[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} _+$`, "m"));
+    else if (!message && m[1] === "ERROR") {
+      const at = text.search(new RegExp(`^_+ ERROR collecting ${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} _+$`, "m"));
       if (at >= 0) {
         const eol = text.indexOf("\n", at);
         const rest = eol < 0 ? "" : text.slice(eol + 1);
         const next = rest.search(/^_{3,} |^=+ short test summary info/m);
         const section = next >= 0 ? rest.slice(0, next) : rest;
-        const e = /^E\s+(?:ModuleNotFoundError|ImportError): No module named '([\w.]+)'/m.exec(section);
+        const e = NO_MODULE.exec(collectionError(section));
         if (e) module = e[1];
       }
     }
-    lines.push({ kind: m[1], id: m[2], module });
+    lines.push({ kind: m[1], id, module });
   }
   return { lines, errors, interrupted: /Interrupted: \d+ errors? during collection/.test(text) };
 }
@@ -197,9 +235,9 @@ export function installStep(manifest) {
 /**
  * The run's FAILED and ERROR lines, each marked `missing` when it is a declared package this Python
  * does not have, with `unmapped` the modules that were missing and are no declared package, and
- * `installed` those whose top-level package this python3 finds (a wrong import, not a missing package).
+ * `installed` those whose top-level package this python3 finds, or could not be asked about.
  */
-export function pytestMissingPackages(output, projectDir) {
+export function pytestMissingPackages(output, projectDir, { isFound = topLevelFound } = {}) {
   const { lines, errors, interrupted } = pytestSummary(output);
   if (!lines.some((l) => l.module)) return { lines, errors, interrupted, missing: [], unmapped: [], installed: [] };
   const { declared, own } = declaredPythonPackages(projectDir);
@@ -213,17 +251,18 @@ export function pytestMissingPackages(output, projectDir) {
       l.ownModule = true;
       continue;
     }
-    // Python names only the top level when the package is missing, so a dotted name means its parent
-    // was found: `numpy.nonexistent` is a wrong import in the project. (A namespace package such as
-    // `google` can be found while one of its distributions is not; that one blocks.)
-    if (l.module.includes(".")) {
-      if (!found.has(top)) found.set(top, topLevelFound(top));
+    const d = declaringManifests(l.module, declared);
+    // Counted only when this python3 does not find the top-level package. A dotted name whose package
+    // is found is a wrong import in the project (`numpy.nonexistent`), and an undotted one that is
+    // found is not missing, whatever the failure says. (A namespace package such as `google` can be
+    // found while one of its distributions is not; that one blocks.)
+    if (d || l.module.includes(".")) {
+      if (!found.has(top)) found.set(top, isFound(top));
       if (found.get(top) !== false) {
         installed.add(l.module);
         continue;
       }
     }
-    const d = declaringManifests(l.module, declared);
     if (d) Object.assign(l, { missing: true, packages: d.packages, manifests: d.manifests });
     else unmapped.add(top);
   }

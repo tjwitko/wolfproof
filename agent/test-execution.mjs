@@ -415,8 +415,8 @@ function unmappedNote(r) {
         `or a known import name.`
       : "") +
     (inst.length
-      ? `\n  No module named ${inst.map((m) => `'${m}'`).join(", ")}: not counted as a package this machine lacks, because its ` +
-        `top-level package is installed here, so the name is a wrong import, not a missing package.`
+      ? `\n  No module named ${inst.map((m) => `'${m}'`).join(", ")}: not counted as a package this machine lacks, because ` +
+        `the python3 this check ran finds the package, or could not be asked about it.`
       : "")
   );
 }

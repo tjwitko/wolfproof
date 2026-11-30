@@ -53,6 +53,8 @@ const COLLECTION_RUN = [
 const STORE = { "requirements.txt": "boto3\n", "app/__init__.py": "", "app/store.py": "x = 1\n", "tests/test_store.py": "def test_x():\n    pass\n" };
 
 /** A run as runSuite returns one, with pytest's output and the counts it printed. */
+// The machine these outputs came from has none of the packages; the real lookup is asked on its own below.
+const NONE = { isFound: () => false };
 const ran = (dir, output, counts) => ({
   ran: true,
   label: "pytest",
@@ -60,7 +62,7 @@ const ran = (dir, output, counts) => ({
   counts,
   failing: [...output.matchAll(/^FAILED\s+(\S+)/gm)].map((m) => m[1]),
   output,
-  python: pytestMissingPackages(output, dir),
+  python: pytestMissingPackages(output, dir, NONE),
 });
 
 test("pytest's summary: each failure and error, with the module it could not import", () => {
@@ -97,19 +99,19 @@ test("a missing module counts as this machine's only when the project declares i
   inDir(files, (dir) => {
     // By its own name, and through an import name that differs (yaml is PyYAML, cv2 is OpenCV).
     for (const [mod, pkg] of [["boto3", "boto3"], ["yaml", "pyyaml"], ["cv2", "opencv-python-headless"]]) {
-      const r = pytestMissingPackages(out(mod), dir);
+      const r = pytestMissingPackages(out(mod), dir, NONE);
       assert.equal(r.missing.length, 2, mod);
       assert.deepEqual(r.missing[0].packages, [pkg], mod);
     }
     // Not declared: named as not mapped, not counted.
-    const undeclared = pytestMissingPackages(out("botocore"), dir);
+    const undeclared = pytestMissingPackages(out("botocore"), dir, NONE);
     assert.deepEqual([undeclared.missing.length, undeclared.unmapped], [0, ["botocore"]]);
     // The project's own package: never this machine's.
-    const own = pytestMissingPackages(out("app.store"), dir);
+    const own = pytestMissingPackages(out("app.store"), dir, NONE);
     assert.deepEqual([own.missing.length, own.unmapped, own.lines[0].ownModule], [0, [], true]);
   });
   // A module the project provides is its own even when a package of that name is declared.
-  inDir({ ...STORE, "boto3/__init__.py": "" }, (dir) => assert.equal(pytestMissingPackages(FAILED_RUN, dir).missing.length, 0));
+  inDir({ ...STORE, "boto3/__init__.py": "" }, (dir) => assert.equal(pytestMissingPackages(FAILED_RUN, dir, NONE).missing.length, 0));
 });
 
 test("every failure a declared package this Python lacks: could not run, never a pass", () => {
@@ -168,7 +170,7 @@ test("the install step for each kind of manifest", () => {
 test("a missing module named like an object's own property does not crash the check", () => {
   inDir(STORE, (dir) => {
     for (const mod of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
-      const r = pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", `'${mod}'`), dir);
+      const r = pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", `'${mod}'`), dir, NONE);
       assert.deepEqual([r.missing.length, r.unmapped], [0, [mod]], mod);
     }
   });
@@ -215,8 +217,8 @@ test("a missing submodule of an installed package is not a missing package", () 
   inDir({ ...STORE, "requirements.txt": "boto3\njson\n" }, (dir) => {
     const own = pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", "'json.nonexistent'"), dir);
     assert.deepEqual([own.missing.length, own.unmapped, own.installed], [0, [], ["json.nonexistent"]]);
-    const v = verdictFor(ran(dir, FAILED_RUN.replaceAll("'boto3'", "'json.nonexistent'"), { failed: 2, passed: 1, total: 3 }));
-    assert.match(v.failures[0], /No module named 'json\.nonexistent': not counted as a package this machine lacks, because its top-level package is installed here/);
+    const v = verdictFor({ ...ran(dir, FAILED_RUN, { failed: 2, passed: 1, total: 3 }), python: own });
+    assert.match(v.failures[0], /No module named 'json\.nonexistent': not counted as a package this machine lacks, because the python3 this check ran finds the package/);
     assert.doesNotMatch(v.failures[0], /declares it/);
   });
   // A package that is not installed, dotted or not, still counts. A dotted name is asked of this
@@ -227,6 +229,55 @@ test("a missing submodule of an installed package is not a missing package", () 
   // A lookup that fails is no answer, and is not "not found".
   assert.deepEqual([topLevelFound("json"), topLevelFound("wolfproof_absent_zq7"), topLevelFound("__main__")], [true, false, null]);
   inDir({ ...STORE, "requirements.txt": "boto3\n" }, (dir) => {
-    assert.equal(pytestMissingPackages(FAILED_RUN, dir).missing.length, 2);
+    assert.equal(pytestMissingPackages(FAILED_RUN, dir, NONE).missing.length, 2);
+  });
+});
+
+// From the fourth review: an assertion's message can hold the words of an import error, and so can a
+// parametrized id. Only an error that is one counts, and only for a package this python3 does not find.
+test("a failure whose message or id mentions a missing module is not a missing package", () => {
+  const MISSING = "ModuleNotFoundError: No module named 'boto3'";
+  inDir(STORE, (dir) => {
+    for (const [line, id] of [
+      [`tests/t.py::test_a - AssertionError: ${MISSING}`, "tests/t.py::test_a"],
+      [`tests/t.py::test_a - Failed: ${MISSING}`, "tests/t.py::test_a"],
+      [`tests/t.py::test_a - ${MISSING} (while loading the plugin)`, "tests/t.py::test_a"],
+      [`tests/t.py::test_a - mine.${MISSING}`, "tests/t.py::test_a"],
+      [`tests/t.py::test_a[a - ${MISSING}] - AssertionError: assert 1 == 2`, `tests/t.py::test_a[a - ${MISSING}]`],
+      [`tests/t.py::test_a[x] - ${MISSING}] - AssertionError: assert 1 == 2`, "tests/t.py::test_a[x]"],
+      // A bracketed id cut short has no end to find.
+      [`tests/t.py::test_a[a - ${MISSING}`, `tests/t.py::test_a[a - ${MISSING}`],
+    ]) {
+      const [l] = pytestSummary(`= short test summary info =\nFAILED ${line}\n1 failed in 0.1s\n`).lines;
+      assert.deepEqual([l.id, l.module], [id, null], line);
+    }
+    // These are: a plain id, one with spaces, one with a " - " and a "[" in its brackets.
+    for (const id of ["tests/t.py::test_a", "tests/t.py::test_a[a b]", "tests/t.py::test_a[a - b [c]", "tests/a - b/t.py::test_a"]) {
+      const [l] = pytestSummary(`= short test summary info =\nFAILED ${id} - ${MISSING}\n1 failed in 0.1s\n`).lines;
+      assert.deepEqual([l.id, l.module], [id, "boto3"], id);
+    }
+    const dotted = pytestSummary("= short test summary info =\nFAILED t.py::a - ModuleNotFoundError: No module named 'zq.b'; 'zq' is not a package\n");
+    assert.equal(dotted.lines[0].module, "zq.b");
+    // A collection error with a message of its own, and one whose section only mentions the words.
+    const [c] = pytestSummary(`= short test summary info =\nERROR t.py - ValueError: a::b - ${MISSING}\n`).lines;
+    assert.deepEqual([c.id, c.module], ["t.py", null]);
+    for (const section of [
+      `t.py:1: in <module>\nE   AssertionError: one\nE   ${MISSING}\n`,
+      `t.py:1: in <module>\nE   ${MISSING}\n\nDuring handling of the above exception, another exception occurred:\nt.py:3: in <module>\nE   RuntimeError: no client\n`,
+      `t.py:1: in <module>\nE   RuntimeError: no client\n------- Captured stdout -------\nE   ${MISSING}\n`,
+    ]) {
+      const out = `____ ERROR collecting t.py ____\n${section}=== short test summary info ===\nERROR t.py\n!!! Interrupted: 1 error during collection !!!\n`;
+      assert.equal(pytestSummary(out).lines[0].module, null, section);
+    }
+  });
+});
+
+test("an undotted name counts only when this python3 does not find it", () => {
+  inDir({ ...STORE, "requirements.txt": "json\nwolfproof-absent-zq7\n" }, (dir) => {
+    const at = (mod, opts) => pytestMissingPackages(FAILED_RUN.replaceAll("'boto3'", `'${mod}'`), dir, opts);
+    assert.deepEqual([at("json").missing.length, at("json").installed], [0, ["json"]]);
+    assert.equal(at("wolfproof_absent_zq7").missing.length, 2);
+    // Not asked, not counted.
+    assert.equal(at("wolfproof_absent_zq7", { isFound: () => null }).missing.length, 0);
   });
 });
