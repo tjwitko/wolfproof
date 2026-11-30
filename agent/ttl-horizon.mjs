@@ -35,6 +35,7 @@
 import { readFileSync, statSync, openSync, readSync, closeSync } from "fs";
 import path from "path";
 
+import { ignoredByGit } from "./coverage.mjs";
 import { walk, isTestFile } from "./source-files.mjs";
 
 // The languages whose expressions the grammar holds. In the rest, a mention of the attribute's name may
@@ -1287,7 +1288,12 @@ export function ttlHorizon(projectDir, attr, { months = false } = {}) {
   const unreadUses = [];
   const unreadFiles = [];
   const huge = [];
-  for (const f of skipped.filter((x) => isSource(x.rel, ""))) {
+  for (const f of skipped.filter((x) => x.directory || isSource(x.rel, ""))) {
+    // A directory git ignores and tracks nothing under, such as a container's, holds none of the project's.
+    if (f.directory) {
+      if (!ignoredByGit(projectDir, f.rel)) unreadFiles.push(`${f.rel}/`);
+      continue;
+    }
     const text = largeText(f.full);
     if (text === undefined) unreadFiles.push(f.rel);
     else if (text === HUGE) huge.push(f);

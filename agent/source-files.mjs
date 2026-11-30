@@ -56,13 +56,15 @@ export function isTestFile(rel, text = "") {
 
 /**
  * Every readable source file under `dir` with one of `exts`, as [{ rel, text }]. One that was not read,
- * for its size or because it could not be, is added to `unread` as { rel, full } when that is given.
+ * for its size or because it could not be, is added to `unread` as { rel, full } when that is given, and a
+ * directory that could not be listed as { rel, full, directory: true }.
  */
 export function walk(dir, acc = [], root = dir, exts = READ_EXT, unread = null) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (e) {
+    if (e?.code !== "ENOENT") unread?.push({ rel: path.relative(root, dir) || ".", full: dir, directory: true });
     return acc;
   }
   for (const e of entries) {

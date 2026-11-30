@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { chmodSync, symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
+import { spawnSync } from "child_process";
 
 import { taskRetentionRequirement, checkRetention, retentionFailures } from "./retention.mjs";
 
@@ -1394,4 +1395,21 @@ test("a file too large to read is searched for every name of the attribute", () 
   notEstablished({ ...KEPT_90, "limits.py": 'name = "expires_at"\n', "app/big.py": `from limits import name\n${filler}B = {name: 1}\n` });
   keptIn({ ...KEPT_90, "limits.py": 'name = "expires_at"\n', "app/big.py": `${filler}B = {name: 1}\n` });
   keptIn({ ...KEPT_90, "k.py": 'ttl_attr = "expires_at"\n', "app/big.py": `${filler}B = {other: 1}\n` });
+});
+
+// From the reviewer's comment on 0b78df9. The gate is exit 3 on such a directory; the check says it too.
+test("a directory that cannot be listed leaves the horizon not established, unless git ignores it", { skip: process.getuid?.() === 0 && "root reads every directory" }, () => {
+  const hidden = { "hidden/b.py": 'import time\nB = {"expires_at": int(time.time()) + 86400}\n' };
+  const find = (files, git) =>
+    run({ "terraform/main.tf": ORDERS_TF, ...KEPT_90, ...hidden, ...files }, (dir) => {
+      if (git) for (const a of [["init", "-q"], ["add", "-A"]]) spawnSync("git", ["-C", dir, ...a]);
+      chmodSync(path.join(dir, "hidden"), 0o000);
+      try {
+        return expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      } finally {
+        chmodSync(path.join(dir, "hidden"), 0o755);
+      }
+    });
+  for (const git of [false, true]) assert.match(find({}, git)[0] ?? "", /could not establish — hidden\/ could not be read/);
+  assert.deepEqual(find({ ".gitignore": "hidden/\n" }, true), []);
 });
