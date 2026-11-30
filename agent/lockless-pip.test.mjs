@@ -158,3 +158,9 @@ test("an include or a constraints file that is a link out of the project is not 
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("an editable install is unpinned by what it names", () => {
+  const unpinned = (line) => inDir({ "requirements.txt": `${line}\n` }, requirementsToCheck)[0].unpinned.length;
+  for (const l of ["-e git+https://github.com/o/r.git@main#egg=x", "-e git+https://github.com/o/r.git#egg=x", "git+https://github.com/o/r.git@main#egg=x"]) assert.equal(unpinned(l), 1, l);
+  for (const l of ["-e .", "-e ./local", `-e git+https://github.com/o/r.git@${"a".repeat(40)}#egg=x`, `git+https://github.com/o/r.git@${"a".repeat(40)}#egg=x`]) assert.equal(unpinned(l), 0, l);
+});

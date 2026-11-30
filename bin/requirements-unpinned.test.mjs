@@ -30,6 +30,8 @@ function project(files) {
       /* the assertions say what came instead */
     }
     const deps = (xs) => (xs || []).map((x) => (typeof x === "string" ? x : x.message)).filter((m) => m.startsWith("check_dependencies"));
+    // A run with no verdict has no findings either.
+    assert.ok(Array.isArray(doc?.findings), `${r.stdout}${r.stderr}`.slice(0, 800));
     return { out: `${r.stdout}${r.stderr}`.slice(0, 800), findings: deps(doc?.findings), advisories: deps(doc?.advisories) };
   };
   return { dir, gate, known: () => spawnSync(process.execPath, [CLI, "known", dir], { encoding: "utf8", timeout: 300_000 }), done: () => rmSync(dir, { recursive: true, force: true }) };

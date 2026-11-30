@@ -196,8 +196,8 @@ export function requirementsToCheck(projectDir) {
       if (d.editable || d.source?.type !== "registry") {
         const shown = withoutCredentials(`${d.editable ? "-e " : ""}${d.spec.replace(/\s+/g, " ")}`);
         entry.unresolved.push(shown);
-        // A VCS reference to a branch, or to no ref, installs whatever it points at that day. A
-        // path, an editable install and an archive URL are a fixed thing, or the project's own.
+        // A VCS reference to a branch, or to no ref, installs whatever it points at that day, editable or
+        // not. A path, an editable one included, and an archive URL are a fixed thing, or the project's own.
         if (d.source?.type === "git" && d.anything) entry.unpinned.push(shown);
         continue;
       }
