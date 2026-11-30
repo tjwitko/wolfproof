@@ -54,8 +54,11 @@ export function isTestFile(rel, text = "") {
   return TEST_PATH.test(rel) || TEST_CLASS.test(rel) || (rel.endsWith(".rs") && RUST_TEST.test(text));
 }
 
-/** Every readable source file under `dir` with one of `exts`, as [{ rel, text }]. */
-export function walk(dir, acc = [], root = dir, exts = READ_EXT) {
+/**
+ * Every readable source file under `dir` with one of `exts`, as [{ rel, text }]. One that was not read,
+ * for its size or because it could not be, is added to `unread` as { rel, full } when that is given.
+ */
+export function walk(dir, acc = [], root = dir, exts = READ_EXT, unread = null) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -66,14 +69,15 @@ export function walk(dir, acc = [], root = dir, exts = READ_EXT) {
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
       // A declared fixture is deliberately unrepresentative; see fixture-markers.mjs.
-      if (!SKIP_DIRS.has(e.name) && !isDeclaredFixture(full)) walk(full, acc, root, exts);
+      if (!SKIP_DIRS.has(e.name) && !isDeclaredFixture(full)) walk(full, acc, root, exts, unread);
     } else if (exts.has(path.extname(e.name))) {
       try {
         if (statSync(full).size <= MAX_FILE_BYTES) {
           acc.push({ rel: path.relative(root, full), text: readFileSync(full, "utf8") });
-        }
+        } else unread?.push({ rel: path.relative(root, full), full });
       } catch {
-        /* unreadable is not a check's problem to report */
+        /* unreadable is not a check's problem to report, unless it asks */
+        unread?.push({ rel: path.relative(root, full), full });
       }
     }
   }

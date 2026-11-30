@@ -347,7 +347,7 @@ only when all of it is a form this reads:
   `timedelta(days=N)`, `TimeSpan.FromDays(N)`, `Duration.ofDays(N)`, `N * time.Hour`, `.AddDays(N)`,
   `.Add(d)`, `.AddDate(y, m, d)`, `.plus(N, ChronoUnit.DAYS)`, `.plusDays(N)` and the same subtracted;
 - arithmetic on numbers and on constants every statement-level assignment of which, in the same
-  file, gives the same number;
+  file, gives the same number, and which no parameter or loop there is named after;
 - wrappers that keep the value: `int(…)`, `str(…)`, `Math.floor(…)`, `.ToString()`, `.timestamp()`,
   `.ToUnixTimeSeconds()`, `.Unix()`, `.getEpochSecond()`, `new AttributeValue { N = … }`,
   `AttributeValue.fromN(…)` and the like.
@@ -361,9 +361,11 @@ A write is read where its key is the attribute's name written out, or a constant
 source assigns that name (`TTL_ATTR = "expires_at"`, then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
 `[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`), and a property of that name (`order.expires_at = …`) and a
 field's default (`expires_at: int = Field(default_factory=…)`) are writes. One changed in place
-(`item["expires_at"] -= …`) leaves the horizon not established. A constant holding the name that is used in any other way, such as
+(`item["expires_at"] -= …`) leaves the horizon not established. A declaration is not a write: a type
+(`expires_at: number | null`), a default of `None`, or a column or field call that sets no value
+(`Column(Integer)`). Nor is writing `None` or `null`, which deletes nothing. A constant holding the name that is used in any other way, such as
 passed to a function, leaves the horizon not established, since a write through it may not be among
-those read. A key built any other way, or a field an ORM or serializer maps to the attribute under
+those read, and so does a file over 512 KB, or one that could not be read, that mentions either. A key built any other way, or a field an ORM or serializer maps to the attribute under
 another name (`expiresAt`), is not read: a pass means every write of those kinds was read, not every
 writer there is. The shortest write counts, and at or beyond the period records are kept for it and
 then deleted; a shorter one blocks, and so does a TTL with no horizon to read, saying what would

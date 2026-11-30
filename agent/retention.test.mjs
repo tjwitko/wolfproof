@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -967,4 +967,56 @@ test("a file of one mention repeated is read in no time", () => {
       assert.ok(Date.now() - started < 10_000, `${t}: ${Date.now() - started} ms`);
     });
   }
+});
+
+// From the reviewer's comments on 3abc10b.
+test("a constant of a parameter's name, a model's field, no expiry at all, and a file too large to read", () => {
+  const W = 'import time\nA = {"expires_at": int(time.time()) + 90 * 86400}\n';
+  const field = (line) => ({ "app/a.py": W, "app/model.py": `class Order:\n    ${line}\n` });
+  const big = (first) => ({ "app/a.py": W, "app/big.py": `${first}\n${"# x\n".repeat(150_000)}` });
+  const cases = [
+    [{ "app/a.py": 'import time\ndays = 90\n\n\ndef item(days):\n    return {"expires_at": int(time.time()) + days * 86400}\n' }, null],
+    [{ "app/a.py": 'import time\ndays = 90\n\n\ndef item(days):\n    secs = days * 86400\n    return {"expires_at": int(time.time()) + secs}\n' }, null],
+    [{ "app/a.py": 'import time\ndays = 90\n\n\ndef items():\n    return [{"expires_at": int(time.time()) + days * 86400} for days in (1, 90)]\n' }, null],
+    [{ "app/a.py": 'import time\nDAYS = 90\nSECS = DAYS * 86400\n\n\ndef item(order_id):\n    return {"order_id": order_id, "expires_at": int(time.time()) + SECS}\n' }, 90],
+    // Declared, not written.
+    [field("expires_at: Optional[int] = None"), 90],
+    [field("expires_at: int | None = None"), 90],
+    [field("expires_at = Column(Integer)"), 90],
+    [field('expires_at = sa.Column("expires_at", sa.BigInteger(), nullable=True)'), 90],
+    [field("expires_at: Mapped[int] = mapped_column(Integer, nullable=True)"), 90],
+    [field("expires_at = NumberAttribute(null=True)"), 90],
+    [field("expires_at = models.DateTimeField()"), 90],
+    [field('expires_at: int = Field(..., description="epoch seconds")'), 90],
+    [{ "app/a.py": W, "src/o.ts": "export interface Order {\n  expires_at: number | null;\n}\n" }, 90],
+    [{ "app/a.py": W, "src/o.ts": "export interface Order {\n  expires_at: undefined | number;\n}\n" }, 90],
+    [{ "app/a.py": W, "src/o.js": "export const order = { expires_at: null };\n" }, 90],
+    // A field that sets a value, or may, is a write.
+    [field("expires_at = Column(Integer, default=lambda: int(time.time()) + 86400)"), null],
+    [field("expires_at = Column(Integer, ColumnDefault(one_day))"), null],
+    [field("expires_at = Column(Integer, onupdate=one_day)"), null],
+    [field("expires_at = NumberAttribute(default_for_new=one_day)"), null],
+    [field("expires_at = models.DateTimeField(auto_now_add=True)"), null],
+    [field("expires_at: int = Field(one_day())"), null],
+    [field("expires_at: int = Field(default=None)"), 90],
+    [field("expires_at: int = Field(default_factory=lambda: int(time.time()) + 30 * 86400)"), 30],
+    // Nothing but a declaration is no write.
+    [{ "app/model.py": "class Order:\n    expires_at: Optional[int] = None\n" }, null],
+    [big('import time\nB = {"expires_at": int(time.time()) + 86400}'), null],
+    [big("x = 1"), 90],
+  ];
+  for (const [files, days] of cases) {
+    run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      const shown = JSON.stringify(files).slice(0, 260);
+      assert.equal(f.length, days === 90 ? 0 : 1, `${shown}: ${f.join("\n")}`);
+      if (days === null) assert.match(f[0], /deletes items on a horizon this check could not establish/, shown);
+      else if (days !== 90) assert.match(f[0], new RegExp(`items expire ${days} day\\(s\\) after they are written`), shown);
+    });
+  }
+  // A link to nothing holds no write.
+  run({ "terraform/main.tf": ORDERS_TF, "app/a.py": W }, (dir) => {
+    symlinkSync(path.join(dir, "gone.py"), path.join(dir, "app", "link.py"));
+    assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), []);
+  });
 });
