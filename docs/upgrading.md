@@ -1299,10 +1299,13 @@ were read as packages with no version and checked against nothing, and the run s
 either, at the root or nested. A ranged requirement is now checked at the lowest version its range
 allows, as a `package.json` with no lockfile is, and one with no lowest version is named as not
 checked. Both are advisories, so a verdict in the default mode does not move; in factory mode the
-requirements named as not checked block. Measured through the CLI:
+requirements named as not checked block. A pin in a file osv-scanner does not read (one without
+`requirements` in its own name, or a link) is checked at its pin, and reported as any pin is. Measured
+through the CLI:
 
 | The change | v1.19.2 | now |
 |---|---|---|
+| `requirements.txt` a link to `real/deps.txt`, or `requirements/dev.txt` beside a `requirements.txt`, holding `jinja2==2.4.1` | exit 0, no line about it | exit 0; its high CVEs reported without blocking |
 | `requirements.txt` holding `flask>=0.1` and `jinja2`, at the root or in `svc/` | exit 0, no line about either | exit 0; flask checked at 0.1, its high CVEs reported without blocking; `jinja2` named as not checked |
 | `idna<2` and `lib @ git+https://<user>:<token>@github.com/corp/lib.git@v1.0.0` | exit 0, nothing | exit 0; both named as not checked, the reference without its credentials |
 

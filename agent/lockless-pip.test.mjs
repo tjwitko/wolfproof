@@ -4,7 +4,7 @@ import { symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
-import { lowestPep440, requirementsToCheck } from "./lockless-pip.mjs";
+import { lowestPep440, requirementsToCheck, sameVersion, scanUnpinnedRequirements } from "./lockless-pip.mjs";
 
 function inDir(files, fn) {
   const dir = mkdtempSync(path.join(tmpdir(), "lockless-pip-"));
@@ -44,7 +44,19 @@ test("the lowest version a requirement's specifiers allow", () => {
     ["==0.*", { none: "no lower bound" }],
     [">=0,>=1.2", { version: "1.2" }],
     [">=0.0.1", { version: "0.0.1" }],
-    [">=abc", { none: "a version this check does not read" }],
+    [">=abc", { none: "a version this check does not read", unparsed: true }],
+    // A pin, whatever follows: a local version, an epoch, a pre-release in each spelling PEP 440 allows.
+    ...["2.1.0+cu118", "1!2.0", "2.0.0-rc1", "1.0.0.rc1", "1.0alpha1", "2004d", "1.0-1", "1.0.post1", "v1.0"].map((v) => [`==${v}`, { pinned: v }]),
+    ["== 2.1.0+cu118", { pinned: "2.1.0+cu118" }],
+    [">=1.0,==2.1.0+cu118", { pinned: "2.1.0+cu118" }],
+    ["(==2.4.1)", { pinned: "2.4.1" }],
+    ["===2004d", { pinned: "2004d" }],
+    // Not one: a wildcard, a variable, a lower bound.
+    ["==1.*", { version: "1" }],
+    ["==2.0.0-rc1.*", { none: "a version this check does not read", unparsed: true }],
+    ["==${VERSION}", { none: "a version this check does not read", unparsed: true }],
+    ["===1.*", { none: "a version this check does not read", unparsed: true }],
+    ["=word", { none: "a version this check does not read", unparsed: true }],
   ]) assert.deepEqual(lowestPep440(spec), want, spec);
 });
 
@@ -58,10 +70,10 @@ test("every requirements file, its -r includes and -c pins, markers and extras",
   };
   const got = inDir(files, requirementsToCheck);
   assert.deepEqual(got.map((e) => e.manifest), ["requirements.txt", "svc/requirements-dev.txt", "svc/base.txt"]);
-  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0 });
+  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0, pins: [] });
   // The -c pin is the version checked; the marker and the extras are read as the requirement's.
   assert.deepEqual(got[1].checked, [{ name: "requests", version: "2.0.0", constrained: true }, { name: "werkzeug", version: "0.5", constrained: false }]);
-  assert.deepEqual(got[1].unresolved, ["idna<2", "lib @ git+https://github.com/corp/lib.git@v1", "-e ."]);
+  assert.deepEqual(got[1].unresolved, ["idna<2", "lib @ git+https://github.com/corp/lib.git@v1"]);
   assert.equal(got[1].pinned, 1);
   assert.ok(!JSON.stringify(got).includes(MARK));
   // The file -r names is read under its own path.
@@ -84,7 +96,7 @@ test("a constraint applies to every file the same install reads, and a file read
   const constraints = { "constraints.txt": "urllib3==1.26.18\n" };
   // Named by the root, for a file the root includes; through two includes; and the other way up.
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\n-c constraints.txt\n", "base.txt": "urllib3>=1.0\n" }, "base.txt").checked, [U("1.26.18", true)]);
-  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0 });
+  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0, pins: [] });
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\nurllib3>=1.0\n", "base.txt": "-c constraints.txt\n" }, "requirements.txt").checked, [U("1.26.18", true)]);
   // Installed under a constraint by one file, and without it by another or on its own: both.
   assert.deepEqual(at({ ...constraints, "requirements-dev.txt": "-r requirements.txt\n-c constraints.txt\n", "requirements.txt": "urllib3>=1.0\n" }, "requirements.txt").checked.map((c) => c.version).sort(), ["1.0", "1.26.18"]);
@@ -155,4 +167,145 @@ test("an include or a constraints file that is a link out of the project is not 
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+// From the first review of this branch: a link to a file that is not one of requirements; a version that
+// is not one; lines that are not read; a requirements.txt that is a link; what osv-scanner resolves.
+const linked = (files, links, fn = requirementsToCheck) =>
+  inDir(files, (dir) => {
+    for (const [from, to] of Object.entries(links)) {
+      mkdirSync(path.dirname(path.join(dir, from)), { recursive: true });
+      symlinkSync(to, path.join(dir, from));
+    }
+    return fn(dir);
+  });
+
+test("nothing of a file that is not one of requirements is printed, nor of what is not a version", () => {
+  const env = { ".env": `VALUE=${MARK}\n${MARK}\n` };
+  for (const [files, links, name, why] of [
+    [{ ...env, "requirements.txt": "-r l.txt\nflask>=0.1\n" }, { "l.txt": ".env" }, "l.txt", "named by requirements.txt with -r, and not read: it is a link to a file that is not a .txt, .in or .pip file"],
+    [{ ...env, "requirements.txt": "-c l.txt\nflask>=0.1\n" }, { "l.txt": ".env" }, "l.txt", "named by requirements.txt with -c, and not read: it is a link to a file that is not a .txt, .in or .pip file"],
+    [{ ...env, "requirements.txt": "-r d/l.txt\nflask>=0.1\n" }, { "d/l.txt": "m.txt", "d/m.txt": "../.env" }, "d/l.txt", "named by requirements.txt with -r, and not read: it is a link to a file that is not a .txt, .in or .pip file"],
+    [{ ...env, "a.txt": "x\n" }, { "requirements.txt": ".env" }, "requirements.txt", "a link to a file that is not a .txt, .in or .pip file, which is not read"],
+  ]) {
+    const got = linked(files, links);
+    assert.ok(!JSON.stringify(got).includes(MARK), JSON.stringify(files));
+    assert.deepEqual(got.filter((e) => e.unread).map((e) => [e.manifest, e.unread]), [[name, why]]);
+  }
+  for (const [line, shown] of [
+    [`password=${MARK}`, "password"],
+    [`password = ${MARK}`, "password"],
+    [`password>=${MARK}`, "password"],
+    [`password<2,>=${MARK}`, "password"],
+    [`password[x]=${MARK}`, "password"],
+    [`password===\${${MARK}}`, "password"],
+    [`lib @ https://host.example/a.whl ${MARK}`, "lib @ https://host.example/a.whl"],
+    [`https://host.example/a.whl ${MARK}`, "https://host.example/a.whl"],
+    // Those that are, are printed.
+    ["idna<2", "idna<2"],
+    ["idna[x] < 2 , != 1.0", "idna[x]<2,!=1.0"],
+  ]) {
+    const [e] = inDir({ "requirements.txt": `${line}\n` }, requirementsToCheck);
+    assert.deepEqual([e.unresolved, e.unread], [[shown], undefined], line);
+    assert.ok(!JSON.stringify(e).includes(MARK), line);
+  }
+  for (const [line, why] of [
+    [`password: ${MARK}`, "line 1: a requirement this rule does not read"],
+    [`--password ${MARK}`, "line 1: an option this rule does not read: --password"],
+    [`--pass_word=${MARK}`, "line 1: an option this rule does not read: --pass"],
+    [`-e :${MARK}`, "line 1: an editable requirement this rule does not read"],
+  ]) {
+    const [e] = inDir({ "requirements.txt": `${line}\n` }, requirementsToCheck);
+    assert.equal(e.unread, why);
+    assert.ok(!JSON.stringify(e).includes(MARK), line);
+  }
+});
+
+test("a line that is not read is named, and the rest of the file is judged", () => {
+  const one = (text, files = {}) => inDir({ "requirements.txt": text, ...files }, requirementsToCheck);
+  const [prose] = one("flask>=0.1\nthis is prose\njinja2\nsix==1.16.0\n");
+  assert.deepEqual([prose.checked, prose.unresolved, prose.pinned, prose.unread], [[{ name: "flask", version: "0.1", constrained: false }], ["jinja2"], 1, "line 2: a requirement this rule does not read"]);
+  assert.equal(one("flask>=0.1\nlib is prose\n", { "lib/a.py": "" })[0].unread, "line 2: a requirement this rule does not read");
+  const [many] = one("flask>=0.1\n" + "this is prose\n".repeat(5));
+  assert.match(many.unread, /^line 2: .*; line 3: .*; line 4: .*; \+2 more$/);
+  // pip takes a short option's value with nothing between.
+  for (const [opt, flag] of [["-rbase.txt", "-r"], ["-cbase.txt", "-c"]]) {
+    const got = one(`flask>=0.1\n${opt}\n`, { "base.txt": "flask==0.5\nurllib3>=1.0\n" });
+    assert.deepEqual(got.filter((e) => e.unread), [], opt);
+    assert.deepEqual(got[0].checked, [{ name: "flask", version: flag === "-c" ? "0.5" : "0.1", constrained: flag === "-c" }], opt);
+    assert.equal(got.length, flag === "-r" ? 2 : 1);
+  }
+  assert.match(one("-rgone.txt\n").find((e) => e.manifest === "gone.txt").unread, /named by requirements\.txt with -r, and not found/);
+  assert.deepEqual(one("-e.\n-ihttps://host.example/simple\n-fhttps://host.example/links\nflask>=0.1\n").map((e) => [e.unread, e.unresolved]), [[undefined, []]]);
+  // Some other text, in a directory of that name.
+  const notes = (text) => inDir({ "requirements/notes.txt": text }, requirementsToCheck)[0];
+  assert.deepEqual([notes("These are\nnotes about it\nInstallation\n").unresolved, notes("These are\nnotes about it\nInstallation\n").unread], [[], "line 1: a requirement this rule does not read; line 2: a requirement this rule does not read"]);
+  assert.deepEqual([notes("flask\njinja2\nthis is prose\n").unresolved, notes("flask\njinja2\nthis is prose\n").unread], [["flask", "jinja2"], "line 3: a requirement this rule does not read"]);
+});
+
+test("a directory of the project is its own code, and another path, a URL and a VCS reference are not checked", () => {
+  const unresolved = (line, at = "requirements.txt") => linked({ [at]: `${line}\n`, "lib/setup.py": "", "svc/pkg/setup.py": "", "wheels/a-1.0.whl": "" }, { out: tmpdir() }).find((e) => e.manifest === at);
+  for (const line of ["-e .", "-e .[dev]", ".", ".[dev]", "./lib", "-e ./lib", "-e lib/", "lib/", ".[dev] ; python_version >= '3'", "--editable=./lib", "lib @ file:./lib", "file:lib", "-e file:./lib#egg=lib", "./lib ; python_version >= '3'"]) {
+    const e = unresolved(line);
+    assert.deepEqual([e.unresolved, e.unread], [[], undefined], line);
+  }
+  for (const line of ["-e .", "./pkg", "-e ..", "../lib", "./svc/pkg"]) assert.deepEqual(unresolved(line, "svc/requirements.txt").unresolved, [], line);
+  for (const line of ["../elsewhere", "-e ..", "./gone", "./out", "/tmp", "./wheels/a-1.0.whl", "-e git+https://host.example/x.git@main#egg=x", "x @ https://host.example/x.whl", "git+https://host.example/x.git"]) {
+    const e = unresolved(line);
+    assert.equal(e.unresolved.length, 1, line);
+    assert.equal(e.unread, undefined, line);
+  }
+});
+
+test("a requirements.txt that is a link is read where it leads into the project, and named where not", () => {
+  const got = linked({ "real/deps.txt": "jinja2==2.4.1\nflask>=0.1\nidna\n" }, { "requirements.txt": "real/deps.txt" });
+  assert.deepEqual(got, [{ manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], pins: [{ name: "jinja2", version: "2.4.1" }], unresolved: ["idna"], pinned: 1 }]);
+  // What it names is beside the link, as pip reads it.
+  const named = linked({ "real/deps.txt": "-r base.txt\n", "base.txt": "flask>=1\n", "real/base.txt": "flask>=9\n" }, { "requirements.txt": "real/deps.txt" });
+  assert.deepEqual(named.map((e) => [e.manifest, e.checked.map((c) => c.version)]), [["requirements.txt", []], ["base.txt", ["1"]]]);
+  // One that leads to a file read under its own name is read once.
+  assert.deepEqual(linked({ "requirements/base.txt": "flask>=1\n" }, { "requirements.txt": "requirements/base.txt" }).map((e) => e.manifest), ["requirements/base.txt"]);
+  for (const [to, why] of [["gone.txt", "a link to nothing"], [path.join(tmpdir(), "elsewhere-requirements.txt"), "a link to nothing"], [tmpdir(), "a link out of the project, which is not read"]]) {
+    assert.deepEqual(linked({ "a.py": "" }, { "requirements.txt": to }).map((e) => [e.manifest, e.unread]), [["requirements.txt", why]], to);
+  }
+});
+
+test("a pin osv-scanner does not read is checked at the pin, and one it reads is left to it", () => {
+  const pins = (files) => inDir(files, requirementsToCheck).map((e) => [e.manifest, e.pins.map((p) => p.version), e.pinned]);
+  for (const at of ["requirements.txt", "requirements-dev.txt", "svc/my_requirements_x.txt"]) assert.deepEqual(pins({ [at]: "jinja2==2.4.1\n" }), [[at, [], 1]], at);
+  for (const at of ["requirements/dev.txt", "Requirements.txt"]) assert.deepEqual(pins({ [at]: "jinja2==2.4.1\njinja2==2.4.1\n" }), [[at, ["2.4.1"], 2]], at);
+  assert.deepEqual(pins({ "requirements.txt": "jinja2 (==2.4.1)\nflask==0.1\n" }), [["requirements.txt", ["2.4.1"], 2]]);
+  assert.deepEqual(pins({ "requirements.txt": "--requirement=base.txt\n", "base.txt": "jinja2==2.4.1\n" })[1], ["base.txt", ["2.4.1"], 1]);
+});
+
+test("only what a file requires is reported, at the version it is checked at", () => {
+  for (const [a, b] of [["0.1", "0.1.0"], ["1.0-rc1", "1.0rc1"], ["1.0alpha1", "1.0a1"], ["v2.0", "2"], ["1.0.0.rc1", "1.0c1"], ["2.1.0+cu118", "2.1.0+cu118"], ["1!2.0", "1!2"], ["2004d", "2004d"]]) assert.ok(sameVersion(a, b), `${a} ${b}`);
+  for (const [a, b] of [["0.1", "0.10"], ["1.0rc1", "1.0"], ["1!2.0", "2.0"], ["2.1.0+cu118", "2.1.0"], ["1.0", "1.0.1"]]) assert.ok(!sameVersion(a, b), `${a} ${b}`);
+  // What osv-scanner resolves from them as well, at the oldest versions that satisfy them.
+  const summarize = (x) => ({ high: x.results.flatMap((y) => y.packages) });
+  const run = (cmd, args) => {
+    const locks = args.filter((x, i) => args[i - 1] === "-L");
+    const at = (name, version) => ({ package: name, version, id: `${name}-${version}` });
+    return { status: 1, stdout: JSON.stringify({ results: locks.map((l) => ({ source: { path: l }, packages: [at("sphinx", "4.0.0"), at("Jinja2", "2.9.6"), at("requests", "2.9.2"), at("my-lib", "2.4.1"), at("sphinx", "3")] })) }) };
+  };
+  const scan = (files) => inDir(files, (dir) => scanUnpinnedRequirements(dir, { summarize, run }).scanned.map((s) => [s.manifest, s.findings.map((f) => f.id), s.pinFindings.map((f) => f.id)]));
+  assert.deepEqual(scan({ "requirements.txt": "sphinx>=4\n" }), [["requirements.txt", ["sphinx-4.0.0"], []]]);
+  assert.deepEqual(scan({ "requirements.txt": "sphinx>=4\njinja2>=2.9.6\n" }), [["requirements.txt", ["sphinx-4.0.0", "Jinja2-2.9.6"], []]]);
+  assert.deepEqual(scan({ "requirements/dev.txt": "sphinx>=4\nMy_Lib==2.4.1\n" }), [["requirements/dev.txt", ["sphinx-4.0.0"], ["my-lib-2.4.1"]]]);
+});
+
+test("a requirements file of any shape is read in no time", () => {
+  const n = 200_000;
+  for (const line of [`a${" ".repeat(n)}x`, `a${" ".repeat(n)};x`, `a [x]${" ".repeat(n)}x`, `a==1${" ".repeat(n)}--hash`, `-e${" ".repeat(n)}x`, `./a${" ".repeat(n)}x`, `x${"\t \t".repeat(n / 4)}#`, "a.".repeat(n / 2), `a>=${"1.".repeat(n / 2)}`, `https://${"a://".repeat(n / 4)}`, `a @ git+https://${"@/".repeat(n / 2)}`, `-r${" ".repeat(n)}x`, "==,".repeat(n / 3), `a${"[".repeat(n)}`, `a ${"(".repeat(n)}`, `a${" --hash=x".repeat(n / 10)}`]) {
+    const started = Date.now();
+    inDir({ "requirements.txt": `${line}\n` }, requirementsToCheck);
+    assert.ok(Date.now() - started < 2000, `${line.slice(0, 30)}: ${Date.now() - started} ms`);
+  }
+  // Files that each name every one.
+  const all = Array.from({ length: 60 }, (_, i) => `requirements-${i}.txt`);
+  const files = Object.fromEntries(all.map((f, i) => [f, `${all.map((x) => `-r ${x}\n-c ${x}\n`).join("")}p${i}>=1\np${i + 100}==2\n`]));
+  const started = Date.now();
+  const got = inDir(files, requirementsToCheck);
+  assert.equal(got.length, 60);
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
 });

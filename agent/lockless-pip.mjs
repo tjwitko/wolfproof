@@ -10,16 +10,21 @@
 //     `flask~=0.1` as 0.1, `flask==0.1.*` as 0.1, `flask>0.1` as 0.1.1. A pin in a constraints file
 //     the requirements file names with `-c` is the version checked, since that is what installs.
 //   - A requirement with no lowest version is named: no version at all (`jinja2`), no lower bound
-//     (`flask<2`), and a URL, a path, a VCS reference or an editable install, printed without a
-//     URL's user, password, token or query.
-//   - A pinned requirement is left to osv-scanner, which already reads it.
+//     (`flask<2`), and a URL, a VCS reference, or a path that is not a directory of the project, printed
+//     without a URL's user, password, token or query. One whose version this does not read is named
+//     alone: what follows the name may not be a version. A directory of the project (`-e .`) is its
+//     own code, and what that requires is in its own manifest.
+//   - A pinned requirement is left to osv-scanner, which already reads it; but where osv-scanner does
+//     not read the file (it looks for `requirements` in a .txt file's own name, and follows no link), or
+//     the form, it is checked here at its pin.
 //
-// Every requirements*.txt in the tree is read (agent/python-requirements.mjs finds them), and every
-// file one names with `-r`; lines are read by the dependency rule's reader (lib/factory-deps.mjs), so
-// environment markers and extras are read as it reads them, and a line it does not read makes the
-// file one this did not read, named with the reason. Direct requirements only, as for npm: what a
-// package requires in turn is not named anywhere a requirements file can be read.
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "fs";
+// Every requirements*.txt in the tree is read (agent/python-requirements.mjs finds them), a link to one
+// in the project, and every file one names with `-r`; lines are read by the dependency rule's reader
+// (lib/factory-deps.mjs), so environment markers and extras are read as it reads them, and a line it does
+// not read is named by its number, with nothing of it, and the rest are judged. Direct requirements
+// only, as for npm: what a package requires in turn is not named anywhere a requirements file can be read,
+// and the versions osv-scanner resolves for it are not ones an install takes.
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, statSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
@@ -40,22 +45,23 @@ function compare(a, b) {
 
 /**
  * The lowest version a requirement's specifiers allow: { version }, { pinned } when it names exactly
- * one version osv-scanner reads, or { none } when it has no lowest version. Specifiers as written
- * after the name, extras and marker: `>=0.1,<2`, `~=1.4`, `==1.4.*`.
+ * one version, or { none } when it has no lowest version, with `unparsed` when a part of it is not one
+ * this reads. Specifiers as written after the name, extras and marker: `>=0.1,<2`, `~=1.4`, `==1.4.*`. An
+ * `==` with no `*` in it, and no variable of the environment's, is a pin whatever follows.
  */
 export function lowestPep440(spec) {
   const s = String(spec ?? "").trim().replace(/^\(|\)$/g, "").trim();
   if (!s) return { none: "no version" };
+  const clauses = s.split(",").map((c) => /^(===|==|~=|!=|>=|<=|>|<)\s*(\S+)$/.exec(c.trim()) ?? c.trim()).filter(Boolean);
+  const pin = clauses.find((m) => Array.isArray(m) && /^===?$/.test(m[1]) && !/[*$]/.test(m[2]));
+  if (pin) return { pinned: pin[2] };
   let low = null;
-  for (const clause of s.split(",").map((c) => c.trim()).filter(Boolean)) {
-    const m = /^(===|==|~=|!=|>=|<=|>|<)\s*(\S+)$/.exec(clause);
-    if (!m) return { none: "a version this check does not read" };
+  for (const m of clauses) {
+    if (!Array.isArray(m)) return { none: "a version this check does not read", unparsed: true };
     const [, op, raw] = m;
-    if (op === "===") return { pinned: raw };
     const wild = raw.endsWith(".*");
     const v = wild ? raw.slice(0, -2) : raw;
-    if (!RELEASE.test(v)) return { none: "a version this check does not read" };
-    if (op === "==" && !wild) return { pinned: v };
+    if (op === "===" || !RELEASE.test(v)) return { none: "a version this check does not read", unparsed: true };
     let l = null;
     if (op === ">=" || op === "~=" || (op === "==" && wild)) l = v;
     // `>0`, as `>=0` below, is any version there is.
@@ -72,6 +78,17 @@ export function lowestPep440(spec) {
   return low && nums(low).some((x) => x > 0) ? { version: low } : { none: "no lower bound" };
 }
 
+/** A version as PEP 440 compares it, so that `1.0`, `1.0.0` and `v1` are one, and `1.0-rc1` and `1.0rc1`. */
+export function sameVersion(a, b) {
+  const plain = (v) => {
+    const m = /^v?(?:(\d+)!)?(\d+(?:\.\d+)*)(.*)$/.exec(String(v).trim().toLowerCase());
+    if (!m) return String(v).trim().toLowerCase();
+    const rest = m[3].replace(/^[-_.]?(alpha|beta|preview|pre|c)(?=[-_.]?\d|$)/, (all, w) => ({ alpha: "a", beta: "b" })[w] ?? "rc").replace(/[-_.]/g, "");
+    return `${Number(m[1] ?? 0)}!${m[2].split(".").map(Number).join(".").replace(/(?:\.0)+$/, "")}${rest}`;
+  };
+  return plain(a) === plain(b);
+}
+
 /** The specifiers of a requirement line: what follows its name and extras, before a marker. */
 const specifiers = (spec) => {
   const m = /^\s*[A-Za-z0-9][A-Za-z0-9._-]*\s*(?:\[[^\]]*\])?\s*([^;]*)/.exec(spec);
@@ -86,24 +103,76 @@ function realpathOf(p) {
   }
 }
 
+// osv-scanner reads a .txt file with this in its own name.
+const OSV_READS = (rel) => path.posix.basename(rel).includes("requirements");
+// The text of a requirement that is printed: longer, and only its name is.
+const MAX_SHOWN = 300;
+
+/** What a requirement that is not one of the registry's is printed as: where it is, without its credentials. */
+function shownLocation(d) {
+  const s = d.spec.trim();
+  const named = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s?(?:\[[^\]]*\])?\s?@\s?(\S+)/.exec(s);
+  const text = named ? `${named[1]} @ ${named[2]}` : (/^\S+/.exec(s)?.[0] ?? "");
+  return `${d.editable ? "-e " : ""}${text.length > MAX_SHOWN ? `${d.name} (a URL or a path)` : withoutCredentials(text)}`;
+}
+
 /**
- * Every requirements file to read: each requirements*.txt in the tree, and each file one of them
- * names with `-r`. Returns [{ manifest, checked: [{ name, version, constrained }], unresolved:
- * [text], pinned, unread? }], `pinned` the number osv-scanner reads itself.
+ * Every requirements file to read: each requirements*.txt in the tree, a link to one, and each file one of
+ * them names with `-r`. Returns [{ manifest, checked: [{ name, version, constrained }], pins: [{ name,
+ * version }], unresolved: [text], pinned, unread? }], `pinned` the number of pins, `pins` those osv-scanner
+ * does not read, and `unread` why the file, or which of its lines, was not read.
  */
 export function requirementsToCheck(projectDir) {
-  const roots = pythonFiles(projectDir).manifests.filter((m) => m.endsWith(".txt") && /requirements/i.test(m));
+  const found = pythonFiles(projectDir);
+  const named = (m) => m.endsWith(".txt") && /requirements/i.test(m);
+  const root = realpathOf(projectDir);
+  // A link out of the project is outside it, as its path would be.
+  const realOf = (full) => {
+    const real = realpathOf(full);
+    return real === null || root === null ? null : real === root ? "." : real.startsWith(root + path.sep) ? real.slice(root.length + 1).split(path.sep).join("/") : false;
+  };
+  const within = (t) => {
+    const real = realOf(path.join(projectDir, t));
+    return real === null ? null : real !== false;
+  };
+  // Nor is a file that is not one of requirements by its name, or a link to one that is not: what it
+  // holds is printed as requirements (`-r .env`).
+  const ofRequirements = (t) => /\.(?:txt|in|pip)$/i.test(t);
   const parsed = new Map();
   const parse = (rel) => {
     if (!parsed.has(rel)) {
       const text = readProjectFile(projectDir, rel);
-      const p = typeof text === "string" ? parseRequirements(text, rel) : { error: text.unread };
-      // What is wrong with a line is said with the line, and -r and -c can name any file here (`-r .env`):
-      // of one that is not a requirements file by its name, only that it was not read as one.
-      if (p.error && typeof text === "string" && !roots.includes(rel)) p.error = `${/^line \d+/.exec(p.error)?.[0] ?? "a line of it"} is not one this rule reads`;
-      parsed.set(rel, p);
+      const p = typeof text === "string" ? parseRequirements(text.replace(/^\uFEFF/, ""), rel, { each: true }) : { error: text.unread };
+      if (p.unread) {
+        // A directory of the project's is its own code, however it is written (`.[dev]`, `-e lib`).
+        p.unread = p.unread.filter((u) => u.text === undefined || !/^\S+(?: ?;.*)?$/.test(u.text) || !isOwnCode(rel, { spec: u.text }));
+        // A file that is one of requirements only by the directory it is in, and is mostly something else.
+        if (!OSV_READS(rel) && found.manifests.includes(rel) && p.unread.length > p.deps.length + p.includes.length) parsed.set(rel, { error: linesOf(p.unread, rel) });
+      }
+      if (!parsed.has(rel)) parsed.set(rel, p);
     }
     return parsed.get(rel);
+  };
+  // What is wrong with a line is said with the line of a requirements file by its own name, and with
+  // its number alone of one that -r, -c or a link names.
+  const linesOf = (unread, rel) =>
+    `${unread.slice(0, 3).map((u) => (found.manifests.includes(rel) ? `${u.at}: ${u.why}` : `${u.at} is not one this rule reads`)).join("; ")}${unread.length > 3 ? `; +${unread.length - 3} more` : ""}`;
+  /** Whether a requirement is a directory of the project's, its own code: `-e .`, `./lib`, `file:lib[extra]`. */
+  const isOwnCode = (manifest, d) => {
+    const s = /^[A-Za-z0-9][A-Za-z0-9._-]*\s?(?:\[[^\]]*\])?\s?@\s?(\S+)/.exec(d.spec)?.[1] ?? (/^\S+/.exec(d.spec.trim())?.[0] ?? "");
+    if (!s || s.length > MAX_SHOWN || /^[a-z][a-z0-9+.-]*:\/\//i.test(s.replace(/^file:\/\//i, "")) || /^(?:git|hg|svn|bzr)\+/i.test(s)) return false;
+    const raw = s.replace(/^file:(?:\/\/)?/i, "").replace(/[#?].*$/, "").replace(/\[[^\]]*\]$/, "");
+    if (!raw || raw.startsWith("~") || raw.includes("$")) return false;
+    // pip reads it from where it runs: the project's root, or the file's own directory.
+    const from = path.isAbsolute(raw) ? [raw] : [path.join(projectDir, path.posix.dirname(manifest), raw), path.join(projectDir, raw)];
+    return from.some((full) => {
+      try {
+        const real = realOf(full);
+        return real !== null && real !== false && statSync(full).isDirectory();
+      } catch {
+        return false;
+      }
+    });
   };
   // `-r` and `-c` paths are relative to the file that names them, and must stay inside the project.
   const isUrl = (p) => /^[a-z][a-z0-9+.-]*:\/\//i.test(p);
@@ -111,101 +180,124 @@ export function requirementsToCheck(projectDir) {
     const rel = path.posix.normalize(path.posix.join(path.posix.dirname(from), p));
     return isUrl(p) || rel.startsWith("../") || path.posix.isAbsolute(p) ? null : rel;
   };
-  // A link out of the project is outside it, as its path would be: what is wrong with a line of a file
-  // is printed with the line, and a link can name any file of the machine's.
-  const root = realpathOf(projectDir);
-  const within = (t) => {
-    const real = realpathOf(path.join(projectDir, t));
-    return real === null ? null : root !== null && (real === root || real.startsWith(root + path.sep));
-  };
-  // Nor is a file that is not one of requirements by its name: what it holds is printed as requirements
-  // (`-r .env`).
-  const ofRequirements = (t) => /\.(?:txt|in|pip)$/i.test(t);
-  const inProject = (from, p) => {
-    const t = target(from, p);
-    return t && within(t) && ofRequirements(t) ? t : null;
+  const isRead = (t) => {
+    const real = realOf(path.join(projectDir, t));
+    return Boolean(real) && ofRequirements(t) && ofRequirements(real);
   };
   // What a file names with -r or -c and this did not read, once each, a URL without its credentials.
   const notRead = new Map();
   const leaveOut = (from, inc, why) => {
     const t = target(from, inc.path);
     const key = `${inc.type}\0${from}\0${inc.path}`;
-    const reason = why ?? (isUrl(inc.path) ? "a URL, which is not read" : !t || within(t) === false ? "outside the project" : within(t) === null ? "not found" : "not read: it is not a .txt, .in or .pip file");
-    if (!notRead.has(key)) notRead.set(key, { manifest: t ?? withoutCredentials(inc.path), checked: [], unresolved: [], pinned: 0, unread: `named by ${from} with ${inc.type === "constraint" ? "-c" : "-r"}, and ${reason}` });
+    const not = t && ofRequirements(t) ? "not read: it is a link to a file that is not a .txt, .in or .pip file" : "not read: it is not a .txt, .in or .pip file";
+    const reason = why ?? (isUrl(inc.path) ? "a URL, which is not read" : !t || within(t) === false ? "outside the project" : within(t) === null ? "not found" : not);
+    if (!notRead.has(key)) notRead.set(key, { manifest: t ?? withoutCredentials(inc.path), checked: [], pins: [], unresolved: [], pinned: 0, unread: `named by ${from} with ${inc.type === "constraint" ? "-c" : "-r"}, and ${reason}` });
   };
-  // The pins a file's constraints make, followed through the constraints files they name.
-  const constraintPins = (rel, pins = new Map(), visited = new Set()) => {
-    const r = parse(rel);
-    for (const inc of r.includes || []) {
-      if (inc.type !== "constraint") continue;
-      const c = inProject(rel, inc.path);
-      if (!c) leaveOut(rel, inc);
-      if (!c || visited.has(c)) continue;
-      visited.add(c);
-      const cr = parse(c);
-      // Its pins are not known, so what it constrains is checked at the range's lowest version.
-      if (cr.error) leaveOut(rel, inc, cr.error);
-      for (const d of cr.deps || []) {
+  // What a file names, worked out once: the files of each kind that are read.
+  const names = new Map();
+  const includesOf = (rel) => {
+    if (!names.has(rel)) {
+      const out = { requirement: new Set(), constraint: new Set() };
+      for (const inc of parse(rel).includes || []) {
+        const t = target(rel, inc.path);
+        if (!t || !isRead(t)) {
+          leaveOut(rel, inc);
+          continue;
+        }
+        out[inc.type].add(t);
+        // The pins of one, or of its lines, that was not read are not known, so what it constrains is
+        // checked at the range's lowest version.
+        const c = inc.type === "constraint" ? parse(t) : {};
+        if (c.error) leaveOut(rel, inc, c.error);
+        else if (c.unread?.length) leaveOut(rel, inc, linesOf(c.unread, t));
+      }
+      names.set(rel, out);
+    }
+    return names.get(rel);
+  };
+  // The pins a constraints file makes.
+  const made = new Map();
+  const pinsIn = (rel) => {
+    if (!made.has(rel)) {
+      const pins = [];
+      for (const d of parse(rel).deps || []) {
         const low = d.source?.type === "registry" ? lowestPep440(specifiers(d.spec)) : {};
-        if (low.pinned) pins.set(normalName("PyPI", d.name), low.pinned);
+        if (low.pinned) pins.push([normalName("PyPI", d.name), low.pinned]);
       }
-      constraintPins(c, pins, visited);
+      made.set(rel, pins);
     }
-    return pins;
+    return made.get(rel);
   };
-  // The files one `pip install -r <root>` reads: the root and what it names with -r, and what those do.
-  const closure = (root) => {
-    const files = [root];
-    for (let i = 0; i < files.length; i++) {
-      for (const inc of parse(files[i]).includes || []) {
-        if (inc.type !== "requirement") continue;
-        const t = inProject(files[i], inc.path);
-        if (!t) leaveOut(files[i], inc);
-        else if (!files.includes(t)) files.push(t);
-      }
-    }
+  // The files `from` names by a kind of option, and what those do, each once.
+  const reach = (from, kind) => {
+    const files = new Set(from);
+    for (const f of files) for (const t of includesOf(f)[kind]) files.add(t);
     return files;
   };
+  // A link in the project is read under its own name, unless what it leads to is read under its own and
+  // names no other file.
+  const roots = found.manifests.filter(named);
+  const links = [];
+  for (const l of found.links.filter(named)) {
+    const real = realOf(path.join(projectDir, l));
+    const why = real === null ? "a link to nothing" : real === false ? "a link out of the project, which is not read" : !ofRequirements(real) ? "a link to a file that is not a .txt, .in or .pip file, which is not read" : null;
+    if (why) notRead.set(`link\0${l}`, { manifest: l, checked: [], pins: [], unresolved: [], pinned: 0, unread: why });
+    else if (!roots.includes(real) || parse(real).includes?.length) links.push(l);
+  }
   // pip applies a constraint to the whole install, whichever file names it, so a file is read once for
   // each install that reads it: on its own when it is one of the roots, and under each root that names
   // it. A name one of those pins and another does not is checked at both.
   const order = [];
   const installs = new Map();
-  for (const root of roots) {
-    const files = closure(root);
-    const pins = new Map(files.flatMap((f) => [...constraintPins(f)]));
+  const known = new Map();
+  for (const r of [...roots, ...links].sort()) {
+    const files = reach([r], "requirement");
+    const constraints = reach(files, "constraint");
+    const list = [...constraints].filter((c) => !files.has(c) || [...files].some((f) => includesOf(f).constraint.has(c))).flatMap(pinsIn);
+    const key = JSON.stringify(list);
+    if (!known.has(key)) known.set(key, new Map(list));
     for (const f of files) {
       if (!installs.has(f)) {
-        installs.set(f, []);
+        installs.set(f, new Set());
         order.push(f);
       }
-      installs.get(f).push(pins);
+      installs.get(f).add(known.get(key));
     }
   }
   const out = [];
   for (const manifest of order) {
     const r = parse(manifest);
     if (r.error) {
-      out.push({ manifest, checked: [], unresolved: [], pinned: 0, unread: r.error });
+      out.push({ manifest, checked: [], pins: [], unresolved: [], pinned: 0, unread: r.error });
       continue;
     }
-    const entry = { manifest, checked: [], unresolved: [], pinned: 0 };
+    const entry = { manifest, checked: [], pins: [], unresolved: [], pinned: 0, ...(r.unread.length ? { unread: linesOf(r.unread, manifest) } : {}) };
+    const listed = new Set();
+    const once = (list, key, value) => {
+      if (listed.has(key)) return;
+      listed.add(key);
+      list.push(value);
+    };
+    const osvReads = OSV_READS(manifest) && !links.includes(manifest);
     for (const d of r.deps) {
       if (d.editable || d.source?.type !== "registry") {
-        entry.unresolved.push(withoutCredentials(`${d.editable ? "-e " : ""}${d.spec.replace(/\s+/g, " ")}`));
+        if (!isOwnCode(manifest, d)) entry.unresolved.push(shownLocation(d));
         continue;
       }
       const key = normalName("PyPI", d.name);
-      const low = lowestPep440(specifiers(d.spec));
+      const spec = specifiers(d.spec);
+      const low = lowestPep440(spec);
       if (low.pinned) {
         entry.pinned++;
+        if (!osvReads || spec.startsWith("(")) once(entry.pins, `p\0${key}\0${low.pinned}`, { name: d.name, version: low.pinned });
         continue;
       }
       for (const pins of installs.get(manifest)) {
         const one = pins.has(key) ? { name: d.name, version: pins.get(key), constrained: true } : low.version ? { name: d.name, version: low.version, constrained: false } : null;
-        const unresolved = withoutCredentials(d.spec.replace(/\s*;.*$/, "").replace(/\s+/g, ""));
-        if (one && !entry.checked.some((c) => c.name === one.name && c.version === one.version && c.constrained === one.constrained)) entry.checked.push(one);
-        else if (!one && !entry.unresolved.includes(unresolved)) entry.unresolved.push(unresolved);
+        // What follows the name is printed where all of it is a version's.
+        const text = `${d.name}${low.unparsed ? "" : `${/^[^\s\[]+\s?(\[[^\]]*\])?/.exec(d.spec)?.[1] ?? ""}${spec}`.replace(/\s/g, "")}`;
+        if (one) once(entry.checked, `c\0${key}\0${one.version}\0${one.constrained}`, one);
+        else once(entry.unresolved, `u\0${text}`, text.length > MAX_SHOWN ? d.name : text);
       }
     }
     out.push(entry);
@@ -214,14 +306,15 @@ export function requirementsToCheck(projectDir) {
 }
 
 /**
- * Check each requirements file's ranged requirements at their lowest versions, with osv-scanner and
- * dep-audit's severity bands (`summarize`, as lockless-npm's scan takes it). Returns { error } when
- * osv-scanner could not run, or { scanned: requirementsToCheck's entries, each with `findings` at or
- * above `threshold` }.
+ * Check each requirements file's ranged requirements at their lowest versions, and the pins osv-scanner
+ * does not read, with osv-scanner and dep-audit's severity bands (`summarize`, as lockless-npm's scan
+ * takes it). Returns { error } when osv-scanner could not run, or { scanned: requirementsToCheck's entries,
+ * each with `findings` at or above `threshold` in what it lists as `checked`, and `pinFindings` in `pins` }.
+ * osv-scanner resolves what those require as well, at versions no install takes: none of that is one.
  */
 export function scanUnpinnedRequirements(projectDir, { summarize, threshold = "high", run = spawnSync } = {}) {
-  const scanned = requirementsToCheck(projectDir).map((e) => ({ ...e, findings: [] }));
-  const toScan = scanned.filter((s) => s.checked.length);
+  const scanned = requirementsToCheck(projectDir).map((e) => ({ ...e, findings: [], pinFindings: [] }));
+  const toScan = scanned.filter((s) => s.checked.length || s.pins.length);
   if (!toScan.length) return { scanned };
   const work = mkdtempSync(path.join(tmpdir(), "wolfproof-lockless-pip-"));
   try {
@@ -229,12 +322,16 @@ export function scanUnpinnedRequirements(projectDir, { summarize, threshold = "h
       const dir = path.join(work, String(i));
       mkdirSync(dir);
       const file = path.join(dir, "requirements.txt");
-      writeFileSync(file, s.checked.map((c) => `${c.name}==${c.version}\n`).join(""));
+      writeFileSync(file, [...s.checked, ...s.pins].map((c) => `${c.name}==${c.version}\n`).join(""));
       return file;
     });
     const r = scanLockfiles(locks, { summarize, threshold, run });
     if (r.error) return { error: r.error };
-    toScan.forEach((s, i) => (s.findings = r.findings[i]));
+    const among = (list, f) => list.some((c) => normalName("PyPI", c.name) === normalName("PyPI", String(f.package)) && sameVersion(c.version, f.version));
+    toScan.forEach((s, i) => {
+      s.findings = r.findings[i].filter((f) => among(s.checked, f));
+      s.pinFindings = r.findings[i].filter((f) => !among(s.checked, f) && among(s.pins, f));
+    });
     return { scanned };
   } finally {
     rmSync(work, { recursive: true, force: true });
