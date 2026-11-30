@@ -151,7 +151,7 @@ export function taskRetentionRequirement(taskText = "") {
       const raw = m[1].toLowerCase();
       const count = WORD_NUMBERS[raw] ?? Number(raw);
       const days = toDays(count, m[2]);
-      if (days > 0) return { days, phrase: m[0].trim() };
+      if (days > 0) return { days, months: /^month/i.test(m[2]), phrase: m[0].trim() };
     }
   }
   return null;
@@ -275,7 +275,7 @@ export function checkRetentionDurability(tfText) {
  * What in this project deletes records, and on what horizon.
  * Returns { ran, unknown, deleters, credits, backupOnly }.
  */
-export function checkRetention(projectDir, { requiredDays } = {}) {
+export function checkRetention(projectDir, { requiredDays, months = false } = {}) {
   const files = walk(projectDir);
   if (files.length === 0) return { ran: false, unknown: "no readable source files", deleters: [], credits: [], backupOnly: [] };
 
@@ -324,7 +324,7 @@ export function checkRetention(projectDir, { requiredDays } = {}) {
       deleters.push({ what, horizonDays: null, unestablished: true, attr: null, detail: "its attribute_name could not be read, so where the expiry is written is not known" });
       continue;
     }
-    const h = ttlHorizon(projectDir, attr);
+    const h = ttlHorizon(projectDir, attr, { months });
     // The writes that are this short, and not every write there is.
     const where = h.writes.filter((w) => w.days === h.days).map((w) => `${w.file}:${w.line}`).join(", ");
     // A write names the attribute and not the table, so another table that expires by the same name
@@ -483,12 +483,13 @@ export function checkRetention(projectDir, { requiredDays } = {}) {
  * Blocks only on a mechanism that deletes records before the required period, or on one whose
  * horizon cannot be established at all. Absence of any expiry is compliance, not a finding.
  */
-export function retentionFailures(projectDir, { requiredDays } = {}) {
+/** `months`: the task states its period in months, each of which is read as 30 days. */
+export function retentionFailures(projectDir, { requiredDays, months = false } = {}) {
   if (!requiredDays) {
     return { failures: [], advisories: ["retention: not checked — the task states no retention period"] };
   }
 
-  const report = checkRetention(projectDir, { requiredDays });
+  const report = checkRetention(projectDir, { requiredDays, months });
   const need = humanDays(requiredDays);
 
   // A check that could not run says so. It must never read as "nothing deletes these records".

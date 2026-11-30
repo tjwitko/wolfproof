@@ -345,7 +345,8 @@ only when all of it is a form this reads:
   and the like in Java;
 - offsets added or subtracted: a number of seconds (milliseconds beside `Date.now()`),
   `timedelta(days=N)`, `TimeSpan.FromDays(N)`, `Duration.ofDays(N)`, `N * time.Hour`, `.AddDays(N)`,
-  `.Add(d)`, `.AddDate(y, m, d)`, `.plus(N, ChronoUnit.DAYS)`, `.plusDays(N)` and the same subtracted;
+  `.Add(d)`, `.AddDate(y, m, d)`, `.plus(N, ChronoUnit.DAYS)`, `.plusDays(N)` and the same subtracted. A month is
+  the fewest days it can be, or 30 where the task states its period in months;
 - arithmetic on numbers and on constants every statement-level assignment of which, in the same
   file, gives the same number, and which is given no other value there (`days -= 89`, a parameter, a loop, an import);
 - wrappers that keep the value: `int(…)`, `str(…)`, `Math.floor(…)`, `.ToString()`, `.timestamp()`,
@@ -363,11 +364,18 @@ source assigns that name (`TTL_ATTR = "expires_at"`, then `TTL_ATTR: …`, `keys
 field's default (`expires_at: int = Field(default_factory=…)`) are writes. One changed in place
 (`item["expires_at"] -= …`) leaves the horizon not established. A declaration is not a write: a type
 (`expires_at: number | null`), a default of `None`, or a column or field call that sets no value
-(`Column(Integer)`). Nor is writing `None` or `null`, which deletes nothing. A constant holding the name that is used in any other way, such as
-passed to a function, leaves the horizon not established, since a write through it may not be among
-those read, and so does a source file that could not be read, or one over 8 MB that mentions either. A key built any other way, or a field an ORM or serializer maps to the attribute under
-another name (`expiresAt`), is not read: a pass means every write of those kinds was read, not every
-writer there is. The shortest write counts, and at or beyond the period records are kept for it and
+(`Column(Integer)`). Nor is writing `None` or `null`, which deletes nothing. What a string holds is not code, so a docstring or a template that shows a write is not one.
+
+The name in quotes, or a constant holding it, used in any other way leaves the horizon not established,
+since a write through it may not be among those read: handed to a call (`setattr(o, "expires_at", v)`,
+`Map.of("expires_at", v)`), or in an update expression (`SET expires_at = :e`, or `SET #e = :e` with
+`ExpressionAttributeNames={"#e": "expires_at"}`). Reading it is not such a use: `row["expires_at"]`,
+`row.get("expires_at")`, a filter, a list of names. So does a mention in a language whose expressions
+this does not read (Kotlin, Rust, Scala, Ruby, PHP and others), a source file that could not be read, or
+one over 8 MB that mentions it. A key built any other way, or a field a mapper gives the attribute's name
+(a Go `dynamodbav` tag, C# `DynamoDBProperty`, Java `DynamoDbAttribute`, a pydantic `alias`, a pynamodb
+`attr_name`), is not read: a pass means every write of those kinds was read, not every writer there is.
+The shortest write counts, and at or beyond the period records are kept for it and
 then deleted; a shorter one blocks. A write is matched by the attribute's name, not by its table: where
 another table's TTL has the same attribute, a shorter write is reported as not established, and blocks
 until each has a name of its own. So does a TTL with no horizon to read, saying what would

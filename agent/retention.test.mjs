@@ -960,7 +960,7 @@ test("a variable is read only when everything in the file gives it one value", (
 });
 
 test("a file of one mention repeated is read in no time", () => {
-  for (const t of ["exp,", "(a,", "for exp ", "a, ", "{exp,", "(", "x ", "exp = ", "exp", "for (exp ", "expires_at: (", "expires_at: 1,\n", "expires_at = exp\n", "'expires_at': \"a", "expires_at: 1\n+\n", "expires_at:\n\n\n\n", "A = 1\n", 'const K = "expires_at";\nf(K);\n', "/* expires_at: 1 ", "expires_at -= 1\n"]) {
+  for (const t of ["exp,", "(a,", "for exp ", "a, ", "{exp,", "(", "x ", "exp = ", "exp", "for (exp ", "expires_at: (", "expires_at: 1,\n", "expires_at = exp\n", "'expires_at': \"a", "expires_at: 1\n+\n", "expires_at:\n\n\n\n", "A = 1\n", 'const K = "expires_at";\nf(K);\n', "/* expires_at: 1 ", "expires_at -= 1\n", 'f("expires_at", 1);\n', '"SET expires_at",\n', '{"#e": "expires_at"}, ', "`", "= /", "= /[", '["expires_at", ', '"SET ', "SET expires_at = "]) {
     run({ "terraform/main.tf": ORDERS_TF, "src/a.js": `let exp = Math.floor(Date.now() / 1000) + 90 * 86400;\nitem.put("expires_at", exp);\n${t.repeat(Math.floor(300_000 / t.length))}\n` }, (dir) => {
       const started = Date.now();
       retentionFailures(dir, { requiredDays: 90 });
@@ -1116,4 +1116,131 @@ test("a name changed in any way after its first value is not read as that value"
   for (const files of read) assert.deepEqual(find(files), [], JSON.stringify(files));
   // A value that goes on to the next line is the whole of it.
   assert.match(find({ "src/a.js": "let days = 90\n  - 89;\nexport const i = { expires_at: Math.floor(Date.now() / 1000) + days * 86400 };\n" })[0], /items expire 1 day\(s\)/);
+});
+
+// From the fifth review, and the reviewer's comments on 4c0be19: which text is a write.
+const KEPT_90 = { "app/orders.py": 'import time\n\n\ndef put(table, o):\n    table.put_item(Item={"order_id": o, "expires_at": int(time.time()) + 90 * 86400})\n' };
+const expiry = (files, opts = {}) => run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => expiryFindings(retentionFailures(dir, { requiredDays: 90, ...opts })));
+const notEstablished = (files, how) => {
+  const f = expiry(files);
+  assert.equal(f.length, 1, `${how ?? JSON.stringify(files)}: ${f.join("\n")}`);
+  assert.match(f[0], /deletes items on a horizon this check could not establish/, how ?? JSON.stringify(files));
+};
+const keptIn = (files, how) => assert.deepEqual(expiry(files), [], how ?? JSON.stringify(files));
+
+test("text that is not code is not a write, and code beside it is", () => {
+  const WRITE = '{"expires_at": int(time.time()) + 90 * 86400}';
+  for (const files of [
+    { "app/a.py": `"""item = ${WRITE}"""\nimport time\n` },
+    { "app/a.py": `import time\n\n\ndef f():\n    """Writes\n\n    item = ${WRITE}\n    """\n    return 1\n` },
+    { "app/a.py": `import time\nHELP = 'item = ${WRITE}'\n` },
+    { "src/a.js": "const help = `item = { expires_at: Math.floor(Date.now() / 1000) + 90 * 86400 }`;\n" },
+    { "src/a.ts": 'const help = "expires_at: Math.floor(Date.now() / 1000) + 90 * 86400";\n' },
+    { "src/main/java/A.java": 'class A {\n  String help = """\n    "expires_at": Instant.now().plus(90, ChronoUnit.DAYS).getEpochSecond()\n    """;\n}\n' },
+    { "main.go": "package main\n\nvar help = `item[\"expires_at\"] = time.Now().AddDate(0, 0, 90).Unix()`\n" },
+  ]) notEstablished(files);
+  // A short one in a docstring is not a write either, and a constant in one is not the constant.
+  keptIn({ ...KEPT_90, "app/a.py": '"""item = {"expires_at": int(time.time()) + 86400}"""\n' });
+  notEstablished({ "app/a.py": 'import time\nfrom limits import *\n\n\ndef f():\n    """\n    days = 90\n    """\n    return {"expires_at": int(time.time()) + days * 86400}\n' });
+  // What follows a string, a regular expression with a quote in it, or an apostrophe, is still code.
+  const short = "const b = { expires_at: Math.floor(Date.now() / 1000) + 86400 };\n";
+  for (const first of ["const r = /[`'\"]/;\n", "const r = x.replace(/`/g, '');\n", "const t = `a ${b} c`;\n", "// don't\n", "const s = 'it\\'s';\n", "const d = a / b / c; const q = '`';\n"]) {
+    assert.match(expiry({ ...KEPT_90, "src/b.js": first + short })[0] ?? "", /items expire 1 day\(s\)/, first);
+  }
+  assert.match(expiry({ ...KEPT_90, "app/b.py": `import time\nX = """a"""\nY = r"\\d'"\nITEM = {"expires_at": int(time.time()) + 86400}\n` })[0] ?? "", /items expire 1 day\(s\)/);
+});
+
+test("the attribute's name in quotes, in a form not read, leaves the horizon not established; a read does not", () => {
+  const py = (b) => ({ ...KEPT_90, "app/b.py": `import time\n${b}\n` });
+  const js = (b) => ({ ...KEPT_90, "src/b.js": `${b}\n` });
+  const java = (b) => ({ ...KEPT_90, "src/main/java/B.java": `class B {\n  void f() {\n    ${b}\n  }\n}\n` });
+  for (const files of [
+    py('table.update_item(Key=k, UpdateExpression="SET #e = :e", ExpressionAttributeNames={"#e": "expires_at"}, ExpressionAttributeValues={":e": int(time.time()) + 86400})'),
+    py('names = {"#e": "expires_at"}\ntable.update_item(Key=k, UpdateExpression="SET #e = :e", ExpressionAttributeNames=names)'),
+    js('await c.send(new UpdateCommand({ Key: k, UpdateExpression: "SET #e = :e", ExpressionAttributeNames: { "#e": "expires_at" }, ExpressionAttributeValues: { ":e": 1 } }));'),
+    py('table.update_item(Key=k, UpdateExpression="SET expires_at = :e", ExpressionAttributeValues={":e": 1})'),
+    py('table.update_item(Key=k, UpdateExpression="set #s = :s, expires_at = :e", ExpressionAttributeValues=v)'),
+    py('table.update_item(Key=k, UpdateExpression="SET #s = :s, " "expires_at = :e", ExpressionAttributeValues=v)'),
+    py('table.update_item(Key=k, UpdateExpression="ADD expires_at :n", ExpressionAttributeValues=v)'),
+    js("const u = { UpdateExpression: `SET expires_at = :e` };"),
+    py('client.execute_statement(Statement="""UPDATE "orders" SET expires_at=? WHERE order_id=?""", Parameters=p)'),
+    py('b.setdefault("expires_at", int(time.time()) + 86400)'),
+    py('setattr(o, "expires_at", int(time.time()) + 86400)'),
+    py('d = dict([("expires_at", int(time.time()) + 86400)])'),
+    py('d = write(field="expires_at", value=1)'),
+    java('Map.of("expires_at", AttributeValue.fromN("1"));'),
+    java('m.putIfAbsent("expires_at", v);'),
+    { ...KEPT_90, "svc/B.cs": 'd.TryAdd("expires_at", v);\n' },
+    js('Object.assign(o, Object.fromEntries([["expires_at", 1]]));'),
+    js('Reflect.set(o, "expires_at", 1);'),
+  ]) notEstablished(files);
+  for (const files of [
+    py('x = row.get("expires_at")\ny = row["expires_at"]\nz = getattr(row, "expires_at", None)'),
+    py('table.scan(FilterExpression="#e > :now", ExpressionAttributeNames={"#e": "expires_at"}, ExpressionAttributeValues={":now": now})'),
+    py('names = {"#e": "expires_at"}\ntable.scan(FilterExpression="#e > :now", ExpressionAttributeNames=names)'),
+    py('table.query(KeyConditionExpression="pk = :p", FilterExpression="expires_at > :now", ExpressionAttributeValues=v)'),
+    py('table.scan(FilterExpression=Attr("expires_at").gt(now))'),
+    py('client.update_time_to_live(TableName="t", TimeToLiveSpecification={"Enabled": True, "AttributeName": "expires_at"})'),
+    py('if "expires_at" in row: print("expires_at", row)'),
+    py('FIELDS = ["order_id", "expires_at"]\nNAMES = ("order_id", "expires_at")\nS = {"order_id", "expires_at"}'),
+    py('logger.info("expires_at is set on the item")\nraise ValueError("set expires_at before saving")'),
+    py('def f():\n    """SET expires_at = :e is what the writer does."""\n    return 1'),
+    js('const e = row["expires_at"]; if ("expires_at" in row) delete row["expires_at"];'),
+    js('await c.send(new QueryCommand({ FilterExpression: "#e > :n", ExpressionAttributeNames: { "#e": "expires_at" } }));'),
+    java('long e = Long.parseLong(item.get("expires_at").n());'),
+    // A name a mapper gives the attribute is the limit docs/checks.md states.
+    { ...KEPT_90, "svc/B.cs": 'class B {\n  [DynamoDBProperty("expires_at")]\n  public long Expiry { get; set; }\n}\n' },
+    java('@DynamoDbAttribute("expires_at") public Long getExpiry() { return e; }'),
+    py('class M(BaseModel):\n    expiry: int = Field(alias="expires_at")\n\n\nclass O(Model):\n    expiry = NumberAttribute(attr_name="expires_at")'),
+    { ...KEPT_90, "main.go": "package main\n\ntype O struct {\n\tExpiry int64 `dynamodbav:\"expires_at\"`\n}\n" },
+  ]) keptIn(files);
+});
+
+test("a mention in a language this does not read leaves the horizon not established", () => {
+  for (const [file, text] of [
+    ["src/main/kotlin/B.kt", 'fun f(m: MutableMap<String, Any>) {\n  m["expires_at"] = now + 86400\n}\n'],
+    ["src/b.rs", 'fn f() { item.insert("expires_at".into(), AttributeValue::N(x)); }\n'],
+    ["src/B.scala", 'val m = Map("expires_at" -> x)\n'],
+    ["app/b.rb", "item = { expires_at: Time.now.to_i + 86400 }\n"],
+    ["src/b.php", "<?php\n$item['expires_at'] = time() + 86400;\n"],
+    ["lib/b.ex", 'item = %{"expires_at" => x}\n'],
+  ]) {
+    notEstablished({ ...KEPT_90, [file]: text }, file);
+    // Another name, or one in a comment, is not a mention.
+    keptIn({ ...KEPT_90, [file]: text.replaceAll("expires_at", "expires_at_ms") }, file);
+  }
+  keptIn({ ...KEPT_90, "src/b.rs": "// expires_at is written elsewhere\nfn f() {}\n" });
+  keptIn({ ...KEPT_90, "src/test/kotlin/BTest.kt": 'val m = mapOf("expires_at" to 1)\n' });
+  keptIn({ ...KEPT_90, "deploy/ttl.sh": 'aws dynamodb update-time-to-live --table-name t --time-to-live-specification "Enabled=true,AttributeName=expires_at"\n' });
+  // .mts and .cts are JavaScript, and read.
+  for (const ext of ["mts", "cts"]) {
+    assert.match(expiry({ ...KEPT_90, [`src/b.${ext}`]: "export const i = { expires_at: Math.floor(Date.now() / 1000) + 86400 };\n" })[0] ?? "", /items expire 1 day\(s\)/);
+    keptIn({ ...KEPT_90, [`src/b.${ext}`]: "export const i = { expires_at: Math.floor(Date.now() / 1000) + 91 * 86400 };\n" });
+  }
+});
+
+test("a shift of months is the fewest days it can be, and 30 each where the task says months", () => {
+  const cs = (e) => ({ "svc/O.cs": `item["expires_at"] = new AttributeValue { N = DateTimeOffset.UtcNow.${e}.ToUnixTimeSeconds().ToString() };\n` });
+  const days = (e, opts) => /items expire ([\d.]+) day/.exec(expiry(cs(e), opts)[0] ?? "")?.[1] ?? null;
+  assert.equal(days("AddMonths(3)"), "89");
+  assert.equal(days("AddMonths(1)"), "28");
+  assert.equal(days("AddMonths(2)"), "59");
+  assert.equal(days("AddMonths(4).AddMonths(-1)"), "89");
+  assert.deepEqual(expiry(cs("AddMonths(4)")), []);
+  assert.deepEqual(expiry(cs("AddMonths(3).AddDays(1)")), []);
+  assert.deepEqual(expiry(cs("AddMonths(3)"), { months: true }), []);
+  assert.equal(days("AddMonths(2)", { months: true }), "60");
+  assert.match(expiry({ "main.go": 'item["expires_at"] = time.Now().AddDate(0, 3, 0).Unix()\n' })[0], /items expire 89 day/);
+  assert.match(expiry({ "src/main/java/O.java": 'item.put("expires_at", Instant.now().plus(3, ChronoUnit.MONTHS).getEpochSecond());\n' })[0], /items expire 89 day/);
+  notEstablished(cs("AddMonths(2.5)"));
+  assert.equal(taskRetentionRequirement("Records are retained for 3 months.")?.months, true);
+  assert.equal(taskRetentionRequirement("Records are retained for 90 days.")?.months, false);
+});
+
+test("a file too large to read is searched for the name a part at a time", () => {
+  const filler = "# x\n".repeat(2_200_000);
+  notEstablished({ ...KEPT_90, "app/big.py": `${filler}B = {"expires_at": 1}\n` }, "at the end");
+  keptIn({ ...KEPT_90, "app/big.py": `${filler}B = {"expires_on": 1}\n` }, "not in it");
+  // Across the edge of a part.
+  notEstablished({ ...KEPT_90, "app/big.py": `${"#".repeat(1024 * 1024 - 5)}expires_at\n${filler}` }, "across parts");
 });

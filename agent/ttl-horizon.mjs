@@ -27,19 +27,54 @@
 //
 // Anything else in the expression (a conditional, a call it does not know, a name it cannot
 // resolve, `min(…)`, `- grace`) leaves it not established. Numbers are arithmetic on constants:
-// names every statement-level assignment of which gives the same number in the same file. Months
-// are 30 days and years 365, as the task's own period is read. Every write must give a horizon, and
+// names every statement-level assignment of which gives the same number in the same file. A shift
+// of months is the fewest days it can be (30 each where the task states its period in months), and a
+// year is 365. Every write must give a horizon, and
 // the shortest counts: one write this cannot read, or no write at all, and the horizon is not
 // established. docs/checks.md says which writes are read.
-import { readFileSync } from "fs";
+import { readFileSync, statSync, openSync, readSync, closeSync } from "fs";
 import path from "path";
 
-import { walk, isTestFile, TEST_EXT } from "./source-files.mjs";
+import { walk, isTestFile } from "./source-files.mjs";
+
+// The languages whose expressions the grammar holds. In the rest, a mention of the attribute's name may
+// be a write, so it leaves the horizon not established. Not shell, where a table's TTL is configured by
+// the same name, and not a browser's components, which do not write to a table.
+const PARSED = new Set([".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".java", ".cs", ".go"]);
+const NOT_PARSED = new Set([
+  ".rb", ".php", ".kt", ".kts", ".rs", ".scala", ".sc", ".groovy", ".clj", ".cljs", ".cljc", ".ex", ".exs", ".erl", ".dart", ".swift",
+  ".lua", ".pl", ".pm", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".m", ".mm", ".fs", ".fsx", ".vb", ".r", ".jl", ".hs", ".ml", ".coffee",
+]);
+const SOURCE_EXT = new Set([...PARSED, ...NOT_PARSED]);
 
 // With no prototype: the names looked up in these tables come from the source read, and `constructor`
 // is a property of every other object.
 const table = (o) => Object.assign(Object.create(null), o);
 const UNIT_SECONDS = table({ milliseconds: 0.001, millisecond: 0.001, seconds: 1, second: 1, minutes: 60, minute: 60, hours: 3600, hour: 3600, days: 86400, day: 86400, weeks: 604800, week: 604800, months: 30 * 86400, month: 30 * 86400, years: 365 * 86400, year: 365 * 86400 });
+/**
+ * The days a shift of `n` months is sure to be: a month is 28 to 31 days, so the fewest of any start, and
+ * the most when they are taken away. Null for part of a month. With `asWritten`, 30 days each, as a
+ * task that states its period in months is read.
+ */
+const monthSpans = new Map();
+function monthDays(n, asWritten) {
+  if (!Number.isInteger(n) || Math.abs(n) > 12_000) return null;
+  if (asWritten) return n * 30;
+  if (!monthSpans.has(n)) {
+    let least = Infinity;
+    for (let start = Date.UTC(2021, 0, 1); start < Date.UTC(2025, 0, 1); start += 86_400_000) {
+      const d = new Date(start);
+      const first = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1));
+      const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+      const to = Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(d.getUTCDate(), last));
+      least = Math.min(least, Math.round((to - start) / 86_400_000));
+    }
+    monthSpans.set(n, least);
+  }
+  return monthSpans.get(n);
+}
+let monthsAsWritten = false;
+
 // Go's units, which are durations wherever they appear.
 const GO_UNITS = table({ "time.Hour": 3600, "time.Minute": 60, "time.Second": 1, "time.Millisecond": 0.001 });
 const NAMED_CHRONO = table({ SECONDS: "seconds", MINUTES: "minutes", HOURS: "hours", DAYS: "days", WEEKS: "weeks", MONTHS: "months", YEARS: "years" });
@@ -398,6 +433,13 @@ const SHIFTS = table({
   minusSeconds: ["seconds", -1], minusMinutes: ["minutes", -1], minusHours: ["hours", -1], minusDays: ["days", -1], minusWeeks: ["weeks", -1], minusMonths: ["months", -1], minusYears: ["years", -1],
 });
 
+/** An instant shifted by `n` of `unit`. */
+function shifted(obj, n, unit) {
+  if (unit !== "months") return inst(obj.s + n * seconds(unit), obj.unit);
+  const days = monthDays(n, monthsAsWritten);
+  return days === null ? null : inst(obj.s + days * 86400, obj.unit);
+}
+
 function call(node, consts) {
   const fnName = nameOf(node.fn);
   const argv = node.args;
@@ -435,7 +477,9 @@ function call(node, consts) {
     }
     if (method === "AddDate" && argv.length === 3) {
       const [y, mo, d] = argv.map((a) => evaluate(a.node, consts));
-      return isNum(y) && isNum(mo) && isNum(d) ? inst(obj.s + y.v * UNIT_SECONDS.years + mo.v * UNIT_SECONDS.months + d.v * UNIT_SECONDS.days, obj.unit) : null;
+      if (!isNum(y) || !isNum(mo) || !isNum(d)) return null;
+      const months = monthDays(mo.v, monthsAsWritten);
+      return months === null ? null : inst(obj.s + y.v * UNIT_SECONDS.years + months * 86400 + d.v * UNIT_SECONDS.days, obj.unit);
     }
     if (method === "plus" || method === "minus") {
       const sign = method === "plus" ? 1 : -1;
@@ -446,14 +490,14 @@ function call(node, consts) {
       if (argv.length === 2 && argv[1].node.k === "member" && nameOf(argv[1].node)?.startsWith("ChronoUnit.")) {
         const v = evaluate(argv[0].node, consts);
         const unit = NAMED_CHRONO[argv[1].node.name];
-        return isNum(v) && unit ? inst(obj.s + sign * v.v * seconds(unit), obj.unit) : null;
+        return isNum(v) && unit ? shifted(obj, sign * v.v, unit) : null;
       }
       return null;
     }
     if (SHIFTS[method] && argv.length === 1) {
       const v = evaluate(argv[0].node, consts);
       const [unit, sign] = SHIFTS[method];
-      return isNum(v) ? inst(obj.s + sign * v.v * seconds(unit), obj.unit) : null;
+      return isNum(v) ? shifted(obj, sign * v.v, unit) : null;
     }
     return null;
   }
@@ -540,16 +584,30 @@ const TRIPLE_QUOTE = /^(?:"""|''')/;
  * its operator.
  */
 function withoutComments(text, ext) {
+  return lex(text, ext).text;
+}
+
+// Languages with a `"""` string, besides Python; and those where `/…/` may be a regular expression.
+const TEXT_BLOCKS = new Set([".py", ".java", ".cs", ".kt", ".kts", ".scala", ".groovy", ".swift"]);
+const JAVASCRIPT = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]);
+
+/** `text` without its comments, and where its strings are: { text, strings: [[from, to, quote]] }, each inside its quotes. */
+function lex(text, ext) {
   const hash = HASH_COMMENTS.has(ext);
   let out = "";
+  const strings = [];
   let quote = null;
+  let from = 0;
+  // Whether a `/` here opens a regular expression: nothing it could divide is before it.
+  const opensRegex = () => /(?:^|[(,=:[!&|?{};+\-*%<>~^\n]|\b(?:return|typeof|case|in|of|do|else|void|delete|await|yield))\s*$/.test(out.slice(-40));
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quote) {
-      if (c === "\\") {
+      if (c === "\\" && !(quote === "`" && ext === ".go")) {
         out += c + (text[i + 1] ?? "");
         i++;
       } else if (text.startsWith(quote, i)) {
+        strings.push([from, out.length, quote]);
         out += quote;
         i += quote.length - 1;
         quote = null;
@@ -560,10 +618,11 @@ function withoutComments(text, ext) {
       }
       continue;
     }
-    const triple = hash ? TRIPLE_QUOTE.exec(text.slice(i, i + 3))?.[0] : null;
+    const triple = TEXT_BLOCKS.has(ext) ? TRIPLE_QUOTE.exec(text.slice(i, i + 3))?.[0] : null;
     if (triple || c === '"' || c === "'" || c === "`") {
       quote = triple ?? c;
       out += quote;
+      from = out.length;
       i += quote.length - 1;
     } else if (hash ? c === "#" : text.startsWith("//", i)) {
       while (i < text.length && text[i] !== "\n") i++;
@@ -573,9 +632,36 @@ function withoutComments(text, ext) {
       const stop = end < 0 ? text.length : end + 2;
       out += text.slice(i, stop).replace(/[^\n]/g, " ");
       i = stop - 1;
+    } else if (c === "/" && JAVASCRIPT.has(ext) && opensRegex()) {
+      // To its closing slash, on this line; with none it was a division.
+      const m = /^\/(?:[^/\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\//.exec(text.slice(i, i + 500));
+      out += m ? m[0] : c;
+      if (m) {
+        strings.push([out.length - m[0].length + 1, out.length - 1, "/"]);
+        i += m[0].length - 1;
+      }
     } else out += c;
   }
-  return out;
+  return { text: out, strings };
+}
+
+/**
+ * A file's text without its comments, its code (the same with what its strings hold blanked, the
+ * attribute's own name alone in one excepted, so each place is at the same index), and its strings,
+ * [{ from, value, quote }]. A string that is never closed is left as it is.
+ */
+function codeAndStrings(source, ext, attr) {
+  const { text, strings } = lex(source, ext);
+  let code = "";
+  let at = 0;
+  const held = [];
+  for (const [from, to, quote] of strings) {
+    const value = text.slice(from, to);
+    code += text.slice(at, from) + (value === attr ? value : value.replace(/[^\n]/g, " "));
+    at = to;
+    if (value.includes(attr)) held.push({ from, value, quote });
+  }
+  return { text, code: code + text.slice(at), strings: held };
 }
 
 // What is worked out once for a file, for its last reader: each write asks, and a file may hold many.
@@ -746,9 +832,9 @@ function boundOtherwise(text, name) {
  * is in: a block, a callback and a nested function each see an assignment above them, and text alone
  * does not say which of those a line begins. Two functions that give one name two values are not read.
  */
-function variableExpression(text, name, ext) {
-  const all = assignmentsIn(text, name);
-  if (!all.length || all.some((a) => !/^(?:=|:=)$/.test(a.op)) || boundOtherwise(text, name)) return null;
+function variableExpression(code, name, ext, text = code) {
+  const all = assignmentsIn(code, name);
+  if (!all.length || all.some((a) => !/^(?:=|:=)$/.test(a.op)) || boundOtherwise(code, name)) return null;
   let value = null;
   for (const a of all) {
     const one = (expressionAt(text, a.at, ext) ?? "").replace(/\s+/g, " ").trim();
@@ -802,10 +888,10 @@ function declaresField(expr) {
  * (`TTL_ATTR = "expires_at"`, `const Keys = { … }` is not one): a write keyed by one, or by a
  * qualified name ending in one (`keys.TTL_ATTR`), is a write of the attribute.
  */
-function keyConstants(files, attr) {
+function keyConstants(codes, attr) {
   const names = new Set();
   const re = new RegExp(`(?:^|[\\s;])(?:(?:export|const|let|var|final|static|private|public|readonly|val)\\s+)*(?:[\\w.<>?]+\\s+)?([A-Za-z_]\\w*)\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?=\\s*["'\`]${escape(attr)}["'\`]`, "gm");
-  for (const f of files) for (const m of f.text.matchAll(re)) names.add(m[1]);
+  for (const code of codes) for (const m of code.matchAll(re)) names.add(m[1]);
   return names;
 }
 
@@ -815,7 +901,7 @@ const MAX_WRITES = 2000;
 // Where the attribute's name is written as a key: `"expires_at": `, `['expires_at'] = `,
 // `.put("expires_at", `, `expires_at: ` and `expires_at=` (a keyword argument or an assignment); and
 // a constant holding the name in each place a key can be, qualified or not.
-function writesIn(text, attr, keys = new Set(), ext = "") {
+function writesIn(code, attr, keys = new Set(), ext = "", text = code) {
   const a = escape(attr);
   const out = [];
   const seen = new Set();
@@ -839,19 +925,19 @@ function writesIn(text, attr, keys = new Set(), ext = "") {
   // the expression after it, so none this reads.
   const names = [`["'\`]${a}["'\`]\\s*\\]`, `(?<![\\w"'])${a}`, ...[...keys].map((k) => `\\[\\s*(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\s*\\]`)];
   for (const n of names) {
-    for (const m of text.matchAll(new RegExp(`${n}\\s*(?:(?:[-+*/%|&^]|\\*\\*|//|<<|>>)=|\\+\\+|--)`, "g"))) {
+    for (const m of code.matchAll(new RegExp(`${n}\\s*(?:(?:[-+*/%|&^]|\\*\\*|//|<<|>>)=|\\+\\+|--)`, "g"))) {
       seen.add(m.index + m[0].length);
       if (seen.size > MAX_WRITES) return null;
-      out.push({ at: m.index + m[0].length, start: m.index, line: lineAt(text, m.index), expr: m[0].trim(), inPlace: true });
+      out.push({ at: m.index + m[0].length, start: m.index, line: lineAt(code, m.index), expr: m[0].trim(), inPlace: true });
     }
   }
   for (const re of forms) {
-    for (const m of text.matchAll(re)) {
+    for (const m of code.matchAll(re)) {
       const at = m.index + m[0].length;
       if (seen.has(at)) continue;
       seen.add(at);
       if (seen.size > MAX_WRITES) return null;
-      out.push({ at, start: m.index, line: lineAt(text, m.index), expr: expressionAt(text, at, ext).trim() });
+      out.push({ at, start: m.index, line: lineAt(code, m.index), expr: expressionAt(text, at, ext).trim() });
     }
   }
   return out;
@@ -905,6 +991,109 @@ function unreadKeyUses(text, keys, writes) {
   return [];
 }
 
+// What reads an item by the attribute's name, or names it for something other than a write. `Map.of`,
+// `setattr`, `putIfAbsent` and the like are not among them.
+const READS_BY_NAME = /^(?:get\w*|getattr|hasattr|delattr|pop|has\w*|contains\w*|includes|indexOf|TryGetValue|remove\w*|delete\w*|del|unset|isset|Attr|Key|fetch|dig|select|project\w*|pick|omit|sort\w*|order\w*|filter\w*|find\w*|print\w*|log\w*|info|debug|warn\w*|error|assert\w*|expect\w*|equal\w*|eq|exists|attribute_exists|attribute_not_exists)$/i;
+const MAPPER = /^(?:@?DynamoD[Bb]\w*|JsonProperty\w*|JsonPropertyName|Column|SerializedName|JsonAlias)$/;
+// The name given to a table's configuration or a mapper, as a value: `AttributeName="expires_at"`.
+const CONFIGURED = /["']?(?:AttributeName|attributeName|attribute_name|timeToLiveAttribute|time_to_live_attribute|ttlAttribute|alias|serialization_alias|validation_alias|attr_name|db_column|db_field)["']?\s*(?:=>|[:=])\s*$/;
+
+/** The bracket `at` is directly inside of, looking back over `code`: { c, name, from }, the call's name for "(". */
+function enclosing(code, at) {
+  let depth = 0;
+  for (let i = at - 1; i >= Math.max(0, at - 2000); i--) {
+    const c = code[i];
+    if (")]}".includes(c)) depth++;
+    else if ("([{".includes(c) && depth-- === 0) return { c, from: i, name: c === "(" ? (/([A-Za-z_]\w*)\s*(?:<[^<>()]*>)?\s*$/.exec(code.slice(Math.max(0, i - 100), i))?.[1] ?? null) : null };
+  }
+  return null;
+}
+
+// What a DynamoDB expression, or a PartiQL statement, writes: `SET expires_at = :e`, `ADD expires_at :n`.
+function expressionWrites(value, name) {
+  // Longer than any expression: what it does with the name is not looked for.
+  if (value.length > MAX_EXPRESSION) return /\b(?:SET|ADD|INSERT)\b/.test(value);
+  const n = `(?<![\\w#:])${escape(name)}(?!\\w)`;
+  return (
+    new RegExp(`\\bSET\\b[\\s\\S]*${n}\\s*=(?!=)`).test(value) ||
+    new RegExp(`\\bset\\b[\\s\\S]*${n}\\s*=\\s*(?::\\w|\\?|#|if_not_exists|list_append)`, "i").test(value) ||
+    new RegExp(`\\bADD\\b[\\s\\S]*${n}\\s+:`, "i").test(value) ||
+    new RegExp(`\\bINSERT\\b[\\s\\S]*${n}`, "i").test(value) ||
+    new RegExp(`^\\s*,?\\s*${n}\\s*=\\s*(?::\\w|if_not_exists)`).test(value)
+  );
+}
+const UPDATES = /UpdateExpression|update_item|updateItem|UpdateItem|UpdateCommand|TransactWrite|transact_write|executeStatement|execute_statement|ExecuteStatement/;
+
+/**
+ * Uses of the attribute's name in a string that are neither a write this reads nor a known read: in an
+ * update expression, as the value of an alias of one (`ExpressionAttributeNames={"#e": "expires_at"}`),
+ * or handed to a call (`setattr(o, "expires_at", v)`). At most one is given: it leaves the horizon not
+ * established.
+ */
+function unreadNameUses(code, strings, attr, writes) {
+  const use = (at, why) => [{ k: attr, line: lineAt(code, at), why }];
+  const spans = writes.map((w) => [w.start, w.at]);
+  const starts = new Set(spans.flatMap(([from, to]) => (to - from < 400 ? Array.from({ length: to - from }, (_, i) => from + i) : [])));
+  let checked = 0;
+  for (const s of strings) {
+    if (++checked > MAX_WRITES) return use(s.from, `mentions \`${attr}\` in more strings than this check reads`);
+    if (s.quote === "/") continue;
+    const open = s.from - s.quote.length;
+    if (s.value !== attr) {
+      // A docstring, or any string that stands alone, is not handed to anything.
+      const line = code.slice(code.lastIndexOf("\n", open - 1) + 1, open);
+      const alone = s.quote.length === 3 && /^\s*[rRbBuU]{0,2}$/.test(line) && bracketed(code)[open] === 0;
+      if (!alone && new RegExp(`(?<!\\w)${escape(attr)}(?!\\w)`).test(s.value) && expressionWrites(s.value, attr)) {
+        if (/(?:Filter|Condition|Projection|KeyCondition)Expression\w*["']?\s*[:=]\s*$/.test(code.slice(Math.max(0, open - 80), open)) && !/\b(?:SET|ADD|INSERT)\b/.test(s.value)) continue;
+        return use(s.from, `writes \`${attr}\` in an expression this check does not read`);
+      }
+      continue;
+    }
+    if (starts.has(open)) continue;
+    const before = code.slice(Math.max(0, open - WINDOW), open);
+    const after = code.slice(s.from + attr.length + s.quote.length, s.from + attr.length + s.quote.length + WINDOW);
+    const around = enclosing(code, open);
+    const asArgument = around?.c === "(" ? around.name : null;
+    if (asArgument !== null && (READS_BY_NAME.test(asArgument) || MAPPER.test(asArgument))) continue;
+    if (CONFIGURED.test(before)) continue;
+    // The constant's own assignment: how it is used is read by its name.
+    if (around === null || around.c === "{") {
+      if (/(?:^|[^=!<>:+\-*/%&|^])=\s*$/.test(before) && /^\s*(?:;|,|\n|$|\})/.test(after) && !/["']\s*=\s*$/.test(before) && /[A-Za-z_]\w*\s*(?::\s*[\w.<>?[\]]+\s*)?=\s*$/.test(before)) continue;
+    }
+    if (/\breturn\s*$|\byield\s*$|(?:==|!=|===|!==|\bin|\bcase|\bis)\s*$/.test(before) || /^\s*(?:==|!=|===|!==|in\b|not\b|is\b)/.test(after)) continue;
+    // `row["expires_at"]`, read; and one name in a list of them.
+    if (around?.c === "[" && /^\s*\]/.test(after) && /\[\s*$/.test(before)) continue;
+    // A list, a tuple or a set of names, with nothing but names in it.
+    if (around !== null && (around.c !== "(" || around.name === null) && onlyStrings(code.slice(around.from + 1, matching(code, around.from) - 1))) continue;
+    // `{"#e": "expires_at"}`: an alias, read or written by the expression beside it.
+    const alias = /["'](\s*)["']\s*:\s*$/.exec(before);
+    if (alias && around?.c === "{") {
+      const outer = enclosing(code, around.from);
+      const from = outer ? outer.from : 0;
+      const end = matching(code, from);
+      const region = code.slice(from, end);
+      const expressions = region.match(/\b(?:Update|Filter|Condition|KeyCondition|Projection)Expression\b/g) ?? [];
+      if (expressions.length && !expressions.includes("UpdateExpression")) continue;
+      if (!expressions.length && !UPDATES.test(code)) continue;
+    }
+    return use(s.from, `uses \`"${attr}"\` in a way this check does not read, so a write through it may not be among those it read`);
+  }
+  return [];
+}
+
+/** Whether what is between two brackets is strings and commas. */
+const onlyStrings = (inside) => /^[\s,]*$/.test(inside.replace(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g, ""));
+
+/** The index past the bracket that closes the one at `from`. */
+function matching(code, from) {
+  let depth = 0;
+  for (let i = from; i < Math.min(code.length, from + 20_000); i++) {
+    if ("([{".includes(code[i])) depth++;
+    else if (")]}".includes(code[i]) && --depth === 0) return i + 1;
+  }
+  return Math.min(code.length, from + 20_000);
+}
+
 /** A field's default expression written as `type = default`, with `Field(default=…)` unwrapped. */
 function declaredDefault(expr) {
   const annotated = /^[A-Za-z_][\w.\[\]|, ]*?\s*=(?!=)\s*([\s\S]+)$/.exec(expr);
@@ -917,19 +1106,42 @@ function declaredDefault(expr) {
   return e;
 }
 
-// A file the walk leaves out for its size is read here, up to this many characters; past it, only
-// whether it mentions the attribute.
+// A file the walk leaves out for its size is read here, up to this many bytes; past it, only whether it
+// mentions the attribute, a part at a time.
 const MAX_LARGE_LENGTH = 8 * 1024 * 1024;
+const HUGE = Symbol("too large to read");
 
 /**
- * The text of a file the walk did not read; null when there is none to read (a link to nothing, or to
- * a directory), and undefined when it could not be read.
+ * The text of a file the walk did not read; HUGE past that size; null when there is none to read (a
+ * link to nothing, or to a directory), and undefined when it could not be read.
  */
 function largeText(full) {
   try {
-    return readFileSync(full, "utf8");
+    return statSync(full).size > MAX_LARGE_LENGTH ? HUGE : readFileSync(full, "utf8");
   } catch (e) {
     return e?.code === "ENOENT" || e?.code === "EISDIR" ? null : undefined;
+  }
+}
+
+/** Whether a file holds one of `names`, read a part at a time; one that cannot be read is taken to. */
+function mentions(full, names) {
+  const part = Buffer.alloc(1024 * 1024);
+  const keep = Math.max(...names.map((n) => Buffer.byteLength(n)));
+  let fd = null;
+  try {
+    fd = openSync(full, "r");
+    let tail = Buffer.alloc(0);
+    for (;;) {
+      const n = readSync(fd, part, 0, part.length, null);
+      if (n === 0) return false;
+      const chunk = Buffer.concat([tail, part.subarray(0, n)]);
+      if (names.some((name) => chunk.includes(name))) return true;
+      tail = Buffer.from(chunk.subarray(Math.max(0, chunk.length - keep)));
+    }
+  } catch {
+    return true;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
@@ -938,10 +1150,11 @@ function largeText(full) {
  * { days, writes, why }. `days` is the shortest horizon of every write, or null with `why` when a
  * write gives none or there is no write. `writes` is [{ file, line, expr, days }].
  */
-export function ttlHorizon(projectDir, attr) {
-  const isSource = (rel, text) => !isTestFile(rel, text) && ![".tf", ".tfvars", ".yaml", ".yml", ".sql"].includes(path.extname(rel));
+export function ttlHorizon(projectDir, attr, { months = false } = {}) {
+  monthsAsWritten = months;
+  const isSource = (rel, text) => !isTestFile(rel, text);
   const skipped = [];
-  const files = walk(projectDir, [], projectDir, TEST_EXT, skipped).filter((f) => isSource(f.rel, f.text));
+  const files = walk(projectDir, [], projectDir, SOURCE_EXT, skipped).filter((f) => isSource(f.rel, f.text));
   const writes = [];
   const unreadUses = [];
   const unreadFiles = [];
@@ -949,28 +1162,41 @@ export function ttlHorizon(projectDir, attr) {
   for (const f of skipped.filter((x) => isSource(x.rel, ""))) {
     const text = largeText(f.full);
     if (text === undefined) unreadFiles.push(f.rel);
-    else if (text !== null && text.length > MAX_LARGE_LENGTH) huge.push({ rel: f.rel, text });
+    else if (text === HUGE) huge.push(f);
     else if (text !== null) files.push({ rel: f.rel, text });
   }
-  const keys = keyConstants(files, attr);
-  for (const f of huge) if ([attr, ...keys].some((k) => f.text.includes(k))) unreadFiles.push(f.rel);
-  for (const f of files) {
+  const parsed = files.filter((f) => PARSED.has(path.extname(f.rel)));
+  const read = new Map();
+  const codeOf = (f) => {
+    if (!read.has(f)) read.set(f, codeAndStrings(f.text, path.extname(f.rel), attr));
+    return read.get(f);
+  };
+  const keys = keyConstants(parsed.filter((f) => f.text.includes(attr)).map((f) => codeOf(f).code), attr);
+  for (const f of huge) if (mentions(f.full, [attr, ...keys])) unreadFiles.push(f.rel);
+  const named = new RegExp(`(?<!\\w)${escape(attr)}(?!\\w)`);
+  for (const f of files.filter((x) => NOT_PARSED.has(path.extname(x.rel)))) {
+    const m = f.text.includes(attr) ? named.exec(withoutComments(f.text, path.extname(f.rel))) : null;
+    if (m) unreadUses.push({ file: f.rel, k: attr, line: lineAt(f.text, f.text.search(named)), why: `mentions \`${attr}\` in a language this check does not read, so a write in it may not be among those it read` });
+  }
+  for (const f of parsed) {
     if (!f.text.includes(attr) && ![...keys].some((k) => f.text.includes(k))) continue;
-    // Comments blanked, so a comment's `.AddDays(90)` is not read as part of the expiry.
+    // Comments blanked, so a comment's `.AddDays(90)` is not read as part of the expiry, and what is
+    // looked for is looked for in the code: a docstring or a template that shows a write is not one.
     const ext = path.extname(f.rel);
-    const text = withoutComments(f.text, ext);
-    const consts = fileConstants(text, ext);
-    const found = writesIn(text, attr, keys, ext);
+    const { text, code, strings } = codeOf(f);
+    const consts = fileConstants(code, ext);
+    const found = writesIn(code, attr, keys, ext, text);
     if (found === null) {
       unreadFiles.push(f.rel);
       continue;
     }
     const held = new Map();
     const heldBy = (name) => {
-      if (!held.has(name)) held.set(name, variableExpression(text, name, ext));
+      if (!held.has(name)) held.set(name, variableExpression(code, name, ext, text));
       return held.get(name);
     };
-    for (const use of unreadKeyUses(text, keys, found)) unreadUses.push({ file: f.rel, ...use });
+    for (const use of unreadKeyUses(code, keys, found)) unreadUses.push({ file: f.rel, ...use });
+    for (const use of unreadNameUses(code, strings, attr, found)) unreadUses.push({ file: f.rel, ...use });
     for (const w of found) {
       if (w.inPlace) {
         writes.push({ file: f.rel, line: w.line, expr: w.expr, days: null });
@@ -997,7 +1223,7 @@ export function ttlHorizon(projectDir, attr) {
   }
   if (unreadUses.length) {
     const u = unreadUses[0];
-    return { days: null, writes, why: `${u.file}:${u.line} uses \`${u.k}\`, which holds \`${attr}\`, in a way this check does not read, so a write through it may not be among those it read` };
+    return { days: null, writes, why: `${u.file}:${u.line} ${u.why ?? `uses \`${u.k}\`, which holds \`${attr}\`, in a way this check does not read, so a write through it may not be among those it read`}` };
   }
   if (!writes.length) return { days: null, writes, why: `nothing in the application source writes \`${attr}\`` };
   return { days: Math.min(...writes.map((w) => w.days)), writes, why: null };
