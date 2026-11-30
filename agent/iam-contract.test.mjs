@@ -876,3 +876,36 @@ test("a commented-out trust is not the role's, and nor is a commented document",
   // Nor one a commented line pulls in.
   isClean(docOf("# source_policy_documents = [module.deny.json]\n", allowDoc()));
 });
+
+// From the reviewer's comments on 25727c3.
+test("a count or a for_each of any size is read in no time, and does not stop the check", () => {
+  const role = (head) => `resource "aws_iam_role" "app" {\n${head}  name = "app"\n  assume_role_policy = jsonencode({ Statement = [${allowInline()}] })\n}\n`;
+  const many = `  for_each = toset([${Array.from({ length: 20_000 }, (_, i) => `"k${i}"`).join(", ")}])\n`;
+  for (const head of ["  count = 4000000000\n", "  count = 99999999999999\n", "  count = 100000\n", many]) {
+    const started = Date.now();
+    const r = verdictOf(role(head));
+    assert.ok(Date.now() - started < 3000, `${head.slice(0, 40)}: ${Date.now() - started} ms`);
+    assert.deepEqual(r.failures, [], head.slice(0, 40));
+  }
+  isBlocked(role("  count = 3\n").replace("default:app-web", "default:other"), /pins default:other/);
+  isBlocked(role("  count = 5000\n").replace("default:app-web", "default:other"), /pins default:other/);
+});
+
+test("a statement whose effect is not a literal may be a Deny", () => {
+  const maybe = (extra) => `{ Effect = var.effect, Action = "sts:*", ${extra} }`;
+  isNotRead(inlineOf(allowInline(), maybe(`Principal = { Federated = ${PROVIDER} }`)), /effect is not a literal/);
+  isNotRead(inlineOf(allowInline(), maybe('Principal = "*"')), /effect is not a literal/);
+  isNotRead(docOf(allowDoc(), `statement {\n effect = var.effect\n actions = ["sts:*"]\n principals {\n type = "Federated"\n identifiers = [${PROVIDER}]\n }\n}\n`), /effect is not a literal/);
+  // One that could not refuse the pod, whichever it is.
+  isClean(inlineOf(allowInline(), maybe('Principal = { Service = "ec2.amazonaws.com" }')));
+  isClean(inlineOf(allowInline(), maybe(`Principal = { Federated = ${PROVIDER} }, Condition = { StringEquals = { "o:sub" = "system:serviceaccount:default:other" } }`)));
+});
+
+test("a provider that is commented out is not one", () => {
+  const wrong = 'resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "ec2.amazonaws.com" } }] })\n}\n';
+  const note = (provider) => /no aws_iam_openid_connect_provider resource anywhere/.test(run({ "k8s/sa.yaml": appSa("app-web"), "terraform/main.tf": provider + wrong }, iamContractFailures).failures.join("\n"));
+  assert.equal(note(""), true);
+  assert.equal(note(OIDC), false);
+  assert.equal(note(OIDC.split("\n").map((l) => `# ${l}`).join("\n") + "\n"), true);
+  assert.equal(note(`/*\n${OIDC}*/\n`), true);
+});

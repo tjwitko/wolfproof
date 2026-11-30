@@ -244,8 +244,13 @@ function admits(policy, subject, partial) {
   const subjects = allows.flatMap((st) => st.conditions.filter((c) => c.sub).flatMap((c) => c.values.map((v) => v.replace(SUBJECT, ""))));
   const unreadOf = (why) => ({ verdict: "unread", why, subjects });
   for (const st of statements) {
-    if (st.effect !== "Deny") continue;
-    const refused = denies(st, subject, globMatch, whole);
+    if (st.effect !== "Deny" && st.effect !== null) continue;
+    const refused = denies(st, subject, globMatch, whole.filter((a) => a !== st));
+    // One whose effect is not a literal may be a Deny.
+    if (st.effect === null) {
+      if (refused !== false && whole.some((a) => a !== st)) return unreadOf("a statement's effect is not a literal this check could read");
+      continue;
+    }
     if (refused === true) return { verdict: "refused", why: null, subjects };
     if (refused === null) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
   }
@@ -442,13 +447,16 @@ function mapEntries(text) {
   return depth === 0 && keys.length ? keys : null;
 }
 
+// More instances than this are not read one by one: the number is the project's.
+const MAX_INSTANCES = 256;
+
 /**
  * A role's own instance keys: [{ key, value }] for a literal `for_each` (a list or `toset([...])`, whose
  * value is its key), [{ key, value }] for a literal map, `value` its value when that is a plain string
  * and undefined otherwise, or [{ index }] for a literal `count`; null for a `for_each` or `count` this
  * cannot read (`var.service_accounts`); undefined for a role with neither.
  */
-export function roleKeys(body) {
+function literalKeys(body) {
   const fe = ownAttribute(body, "for_each")?.trim();
   if (fe) {
     const list = /^(?:toset\(\s*)?\[([^\]]*)\]\s*\)?$/.exec(fe);
@@ -462,8 +470,14 @@ export function roleKeys(body) {
     return null;
   }
   const count = ownAttribute(body, "count")?.trim();
-  if (count) return /^\d+$/.test(count) ? Array.from({ length: Number(count) }, (_, i) => ({ index: String(i) })) : null;
+  if (count) return /^\d+$/.test(count) && Number(count) <= MAX_INSTANCES ? Array.from({ length: Number(count) }, (_, i) => ({ index: String(i) })) : null;
   return undefined;
+}
+
+/** literalKeys, or null for more instances than are read one by one. */
+export function roleKeys(body) {
+  const keys = literalKeys(body);
+  return keys && keys.length > MAX_INSTANCES ? null : keys;
 }
 
 /** The name a role instance has for a key, when its `name` is built from each.key or count.index. */
@@ -568,7 +582,7 @@ export function checkIrsa(projectDir) {
   const roles = terraformRoles(projectDir);
   const docs = policyDocuments(projectDir);
   const defaults = variableDefaults(projectDir);
-  const tf = walkFiles(projectDir, [".tf"]);
+  const tf = terraformCode(projectDir);
   // terraform-aws-modules/eks creates the cluster's OIDC provider itself while `enable_irsa` is on,
   // which is its default, so a project using it has a provider and no resource for it.
   const eksModuleProvider = tf.some((f) =>
