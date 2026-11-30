@@ -1244,3 +1244,53 @@ test("a file too large to read is searched for the name a part at a time", () =>
   // Across the edge of a part.
   notEstablished({ ...KEPT_90, "app/big.py": `${"#".repeat(1024 * 1024 - 5)}expires_at\n${filler}` }, "across parts");
 });
+
+// From the reviewer's comments on cf2710e: reads taken for writes, and a name that is not a constant's.
+test("a read of the attribute, or a local that holds one, is not a write", () => {
+  const py = (b) => ({ ...KEPT_90, "app/b.py": `import time\n${b}\n` });
+  const js = (b) => ({ ...KEPT_90, "src/b.js": `${b}\n` });
+  for (const files of [
+    py('if item["expires_at"]:\n    pass'),
+    py('while row["expires_at"]: pass\nx = {1: 2}[0] if row["expires_at"] else 3'),
+    js('const e = cond ? row["expires_at"] : 0;'),
+    { ...KEPT_90, "svc/B.cs": 'var e = cond ? row["expires_at"] : zero;\n' },
+    py('expires_at = int(row["expires_at"])'),
+    py('expires_at = item.get("expires_at")\nexpires_at = item.get("expires_at", 0)'),
+    py("expires_at = order.expires_at"),
+    js("const expires_at = Number(row.expires_at);"),
+    js('const e = a ? expires_at : b;'),
+    py("def f(expires_at: int = now):\n    return expires_at"),
+    py("def f(order, expires_at=None, n=1):\n    return expires_at"),
+    js("function f(expires_at = now) { return expires_at; }"),
+  ]) keptIn(files);
+  // The forms that are writes still are.
+  for (const files of [
+    py('item["expires_at"] = int(time.time()) + 86400'),
+    py('b = {"expires_at": int(time.time()) + 86400}'),
+    js('const b = { ["expires_at"]: Math.floor(Date.now() / 1000) + 86400 };'),
+    js('const b = { a: 1, ["expires_at"]: Math.floor(Date.now() / 1000) + 86400 };'),
+    py("expires_at = int(time.time()) + 86400\nput(expires_at)"),
+    py("b = dict(expires_at=int(time.time()) + 86400)"),
+    py("order.expires_at = int(time.time()) + 86400"),
+  ]) assert.match(expiry(files)[0] ?? "", /items expire 1 day\(s\)/, JSON.stringify(files));
+  // A read that is changed on its way is not one.
+  for (const b of ['expires_at = int(row["expires_at"]) - 89 * 86400', 'order.expires_at = min(order.expires_at, soon)', 'item["expires_at"] = row["expires_at"] - 5']) notEstablished(py(b));
+});
+
+test("a variable that holds the name counts where it is in scope, and a constant everywhere", () => {
+  const schema = { "app/schema.py": 'def ttl():\n    name = "expires_at"\n    return name\n' };
+  keptIn({ ...KEPT_90, ...schema, "app/user.py": "def user(name, email):\n    u = {name: email}\n    save(name)\n    return User(name=name)\n" });
+  keptIn({ ...KEPT_90, ...schema, "src/u.js": "export const u = (name) => ({ name: name, id: 1 });\n" });
+  for (const files of [
+    { "app/b.py": 'import time\nname = "expires_at"\nb = {name: int(time.time()) + 86400}\n' },
+    { ...schema, "app/b.py": "import time\nfrom app.schema import name\nb = {name: int(time.time()) + 86400}\n" },
+    { ...schema, "app/b.py": "import time\nfrom app.schema import (\n    other,\n    name,\n)\nb = {name: int(time.time()) + 86400}\n" },
+    { ...schema, "app/b.py": "import time\nfrom app import schema\nb = {schema.name: int(time.time()) + 86400}\n" },
+    { "app/keys.py": 'TTL_ATTR = "expires_at"\n', "app/b.py": "import time\nb = {TTL_ATTR: int(time.time()) + 86400}\n" },
+    { "src/keys.js": 'export const TTL_ATTR = "expires_at";\n', "src/b.js": "const b = { [TTL_ATTR]: Math.floor(Date.now() / 1000) + 86400 };\n" },
+  ]) assert.match(expiry({ ...KEPT_90, ...files })[0] ?? "", /items expire 1 day\(s\)/, JSON.stringify(files));
+});
+
+test("a mention in a language this does not read is named by the line it is on", () => {
+  assert.match(expiry({ ...KEPT_90, "app/b.rb": "# expires_at is set here\n# and here\n\nitem = { expires_at: x }\n" })[0], /app\/b\.rb:4 mentions/);
+});

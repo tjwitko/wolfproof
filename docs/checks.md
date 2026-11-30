@@ -370,7 +370,8 @@ The name in quotes, or a constant holding it, used in any other way leaves the h
 since a write through it may not be among those read: handed to a call (`setattr(o, "expires_at", v)`,
 `Map.of("expires_at", v)`), or in an update expression (`SET expires_at = :e`, or `SET #e = :e` with
 `ExpressionAttributeNames={"#e": "expires_at"}`). Reading it is not such a use: `row["expires_at"]`,
-`row.get("expires_at")`, a filter, a list of names. So does a mention in a language whose expressions
+`row.get("expires_at")`, a local given one (`expires_at = int(row["expires_at"])`), a filter, a list of
+names. So does a mention in a language whose expressions
 this does not read (Kotlin, Rust, Scala, Ruby, PHP and others), a source file that could not be read, or
 one over 8 MB that mentions it. A key built any other way, or a field a mapper gives the attribute's name
 (a Go `dynamodbav` tag, C# `DynamoDBProperty`, Java `DynamoDbAttribute`, a pydantic `alias`, a pynamodb

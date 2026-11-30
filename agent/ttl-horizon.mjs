@@ -886,13 +886,49 @@ function declaresField(expr) {
 /**
  * Identifiers the application source assigns the attribute's name as a string literal
  * (`TTL_ATTR = "expires_at"`, `const Keys = { … }` is not one): a write keyed by one, or by a
- * qualified name ending in one (`keys.TTL_ATTR`), is a write of the attribute.
+ * qualified name ending in one (`keys.TTL_ATTR`), is a write of the attribute. Returns { all, in(file) }.
+ * A constant, as its name says it is, counts everywhere; any other variable (`name = "expires_at"`)
+ * where it is assigned, where it is imported by name, and as its module's (`schema.name`).
  */
-function keyConstants(codes, attr) {
-  const names = new Set();
+function keyConstants(files, attr) {
+  const constants = new Set();
+  const variables = [];
   const re = new RegExp(`(?:^|[\\s;])(?:(?:export|const|let|var|final|static|private|public|readonly|val)\\s+)*(?:[\\w.<>?]+\\s+)?([A-Za-z_]\\w*)\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?=\\s*["'\`]${escape(attr)}["'\`]`, "gm");
-  for (const code of codes) for (const m of code.matchAll(re)) names.add(m[1]);
-  return names;
+  for (const f of files) {
+    for (const m of f.code.matchAll(re)) {
+      if (/^[A-Z]/.test(m[1]) || /^_[A-Z]/.test(m[1])) constants.add(m[1]);
+      else variables.push({ name: m[1], rel: f.rel, stem: path.basename(f.rel).replace(/\.\w+$/, "") });
+    }
+  }
+  const seenIn = (f) => {
+    const own = variables.filter(
+      (v) => v.rel === f.rel || new RegExp(`\\bimport\\b(?:[^\\n;]{0,400}|\\s*[({][^)}]{0,2000})(?<![\\w.])${escape(v.name)}(?!\\w)|\\{[^}\\n]{0,400}(?<![\\w.])${escape(v.name)}(?!\\w)[^}\\n]{0,400}\\}\\s*=\\s*require|(?<![\\w.])${escape(v.stem)}\\.${escape(v.name)}(?!\\w)`).test(f.code)
+    );
+    return new Set([...constants, ...own.map((v) => v.name)]);
+  };
+  return { all: constants, variables, in: seenIn };
+}
+
+/**
+ * Whether a bare `name:` or `name =` can be a write where it is: not the middle of a conditional
+ * (`a ? expires_at : b`), nor a parameter's type or default.
+ */
+function bareWrite(code, at, ext) {
+  if (ext !== ".py" && /\?\s*$/.test(code.slice(Math.max(0, at - 40), at))) return false;
+  const around = enclosing(code, at);
+  if (around?.c !== "(") return true;
+  if (/\b(?:def|function|func)\s*\*?\s*[\w$]*\s*$/.test(code.slice(Math.max(0, around.from - 100), around.from))) return false;
+  if (ext === ".py" || /^(?:if|while|for|switch|catch|return)$/.test(around.name ?? "")) return true;
+  return !/^\s*(?:=>|\{)/.test(code.slice(matching(code, around.from), matching(code, around.from) + 40));
+}
+
+// What converts a value and keeps it.
+const CONVERTS = /\b(?:int|float|str|Number|parseInt|String|Decimal|BigInt|await)\b|[()\s]/g;
+
+/** Whether `expr` only reads the attribute: `int(row["expires_at"])`, `item.get("expires_at", 0)`, `order.expires_at`. */
+function readsAttribute(expr, attr) {
+  const a = escape(attr);
+  return new RegExp(`^[A-Za-z_$][\\w$.]*(?:\\[["'\`]${a}["'\`]\\]|\\.get\\w*["'\`]${a}["'\`](?:,(?:None|null|undefined|0|""|''))?|\\.${a})(?:\\.[nNsS]|\\[["'][NS]["']\\])?$`).test(expr.replace(CONVERTS, ""));
 }
 
 // More writes than this in one file are not read: writesIn gives null.
@@ -909,14 +945,20 @@ function writesIn(code, attr, keys = new Set(), ext = "", text = code) {
     const n = `(?:[A-Za-z_]\\w*\\.)*${escape(k)}`;
     return [
       new RegExp(`(?<![\\w."'])${n}\\s*:(?!:)\\s*`, "g"),
-      new RegExp(`\\[\\s*${n}\\s*\\]\\s*(?::|=(?!=))\\s*`, "g"),
+      // `item[KEY] = `, and an object's computed key; `if row[KEY]:` is neither.
+      new RegExp(`\\[\\s*${n}\\s*\\]\\s*=(?!=)\\s*`, "g"),
+      new RegExp(`(?<=[{,]\\s{0,200})\\[\\s*${n}\\s*\\]\\s*:\\s*`, "g"),
       new RegExp(`\\.(?:put|Add|set|with|withNumber|item)\\(\\s*${n}\\s*,\\s*`, "g"),
     ];
   });
   const forms = [
     ...keyForms,
-    new RegExp(`["'\`]${a}["'\`]\\s*\\]?\\s*(?::|=(?!=)|=>)\\s*`, "g"),
+    // `{"expires_at": `, `item["expires_at"] = `, and a computed key; `if row["expires_at"]:` is neither.
+    new RegExp(`["'\`]${a}["'\`]\\s*(?:\\]\\s*(?:=(?!=)|=>)|:|=(?!=)|=>)\\s*`, "g"),
+    new RegExp(`(?<=[{,]\\s{0,200}\\[\\s{0,200})["'\`]${a}["'\`]\\s*\\]\\s*:\\s*`, "g"),
     new RegExp(`\\.(?:put|Add|set|with|withNumber|item)\\(\\s*["']${a}["']\\s*,\\s*`, "g"),
+  ];
+  const bare = [
     new RegExp(`(?<![\\w."'])${a}\\s*(?::(?!:)|=(?!=))\\s*`, "g"),
     // A property: `order.expires_at = …`, `self.expires_at: int = …`.
     new RegExp(`\\.${a}\\s*(?::\\s*[\\w.\\[\\]| ]+)?=(?![=>])\\s*`, "g"),
@@ -931,13 +973,13 @@ function writesIn(code, attr, keys = new Set(), ext = "", text = code) {
       out.push({ at: m.index + m[0].length, start: m.index, line: lineAt(code, m.index), expr: m[0].trim(), inPlace: true });
     }
   }
-  for (const re of forms) {
+  for (const re of [...forms, ...bare]) {
     for (const m of code.matchAll(re)) {
       const at = m.index + m[0].length;
-      if (seen.has(at)) continue;
+      if (seen.has(at) || (re === bare[0] && !bareWrite(code, m.index, ext))) continue;
       seen.add(at);
       if (seen.size > MAX_WRITES) return null;
-      out.push({ at, start: m.index, line: lineAt(code, m.index), expr: expressionAt(text, at, ext).trim() });
+      out.push({ at, start: m.index, line: lineAt(code, m.index), expr: expressionAt(text, at, ext).trim(), bare: bare.includes(re) });
     }
   }
   return out;
@@ -953,7 +995,7 @@ const NOT_A_WRITE = /^\s*(?:import|from|using|require|export\s+\{)|\b(?:import|f
  * Uses of the key constants in `text` that are neither a write this reads nor a known read: passing
  * one to a function (`update(item, TTL_ATTR, v)`), say. The write they may make is not read.
  */
-function unreadKeyUses(text, keys, writes) {
+function unreadKeyUses(code, keys, writes) {
   const spans = writes.map((w) => [w.start, w.at]).sort((x, y) => x[0] - y[0]);
   const inWrite = (at) => {
     let lo = 0;
@@ -967,16 +1009,19 @@ function unreadKeyUses(text, keys, writes) {
   };
   for (const k of keys) {
     const re = new RegExp(`(?<![\\w."'])(?:[A-Za-z_]\\w*\\.)*${escape(k)}\\b`, "g");
-    for (const m of text.matchAll(re)) {
+    for (const m of code.matchAll(re)) {
       const start = m.index;
       const end = start + m[0].length;
-      const before = text.slice(Math.max(0, start - WINDOW), start);
-      const after = text.slice(end, end + WINDOW);
+      const before = code.slice(Math.max(0, start - WINDOW), start);
+      const after = code.slice(end, end + WINDOW);
       const head = before.slice(before.lastIndexOf("\n") + 1);
       const line = head + m[0] + after.split("\n", 1)[0];
       // The assignment that names it: `TTL_ATTR = "expires_at"`, `const TTL_ATTR = …`.
       if (/^\s*(?::\s*[\w.<>?\[\]]+\s*)?=(?!=)/.test(after)) continue;
       if (NOT_A_WRITE.test(head) || /^\s*import\b|^\s*from\b.*\bimport\b/.test(line)) continue;
+      // An import's list, on lines of its own.
+      const list = /[({,]\s*$/.test(before) || /^\s*,/.test(after) ? enclosing(code, start) : null;
+      if (list && list.c !== "[" && /\bimport\s*$/.test(code.slice(Math.max(0, list.from - 40), list.from))) continue;
       // A write this reads.
       if (inWrite(start)) continue;
       // Reads: `.get(KEY`, `item[KEY]` with no assignment after, a comparison, `KEY in item`.
@@ -985,7 +1030,7 @@ function unreadKeyUses(text, keys, writes) {
       if (/^\s*(?:==|!=|===|!==|in\b|not\b|is\b)/.test(after) || /(?:==|!=|===|!==)\s*$/.test(before) || /\bin\s*$/.test(before)) continue;
       if (/^\s*[),\]}]?\s*(?:$|\n)/.test(after) && /\b(?:return|yield)\s*$/.test(before)) continue;
       // One is enough: it leaves the horizon not established.
-      return [{ k, line: lineAt(text, start) }];
+      return [{ k, line: lineAt(code, start) }];
     }
   }
   return [];
@@ -1171,14 +1216,17 @@ export function ttlHorizon(projectDir, attr, { months = false } = {}) {
     if (!read.has(f)) read.set(f, codeAndStrings(f.text, path.extname(f.rel), attr));
     return read.get(f);
   };
-  const keys = keyConstants(parsed.filter((f) => f.text.includes(attr)).map((f) => codeOf(f).code), attr);
-  for (const f of huge) if (mentions(f.full, [attr, ...keys])) unreadFiles.push(f.rel);
+  const keyed = keyConstants(parsed.filter((f) => f.text.includes(attr)).map((f) => ({ rel: f.rel, code: codeOf(f).code })), attr);
+  for (const f of huge) if (mentions(f.full, [attr, ...keyed.all])) unreadFiles.push(f.rel);
   const named = new RegExp(`(?<!\\w)${escape(attr)}(?!\\w)`);
   for (const f of files.filter((x) => NOT_PARSED.has(path.extname(x.rel)))) {
-    const m = f.text.includes(attr) ? named.exec(withoutComments(f.text, path.extname(f.rel))) : null;
-    if (m) unreadUses.push({ file: f.rel, k: attr, line: lineAt(f.text, f.text.search(named)), why: `mentions \`${attr}\` in a language this check does not read, so a write in it may not be among those it read` });
+    const code = f.text.includes(attr) ? withoutComments(f.text, path.extname(f.rel)) : "";
+    const at = code.search(named);
+    if (at >= 0) unreadUses.push({ file: f.rel, k: attr, line: lineAt(code, at), why: `mentions \`${attr}\` in a language this check does not read, so a write in it may not be among those it read` });
   }
   for (const f of parsed) {
+    if (!f.text.includes(attr) && ![...keyed.all].some((k) => f.text.includes(k)) && !keyed.variables.some((v) => f.text.includes(v.name))) continue;
+    const keys = keyed.in({ rel: f.rel, code: codeOf(f).code });
     if (!f.text.includes(attr) && ![...keys].some((k) => f.text.includes(k))) continue;
     // Comments blanked, so a comment's `.AddDays(90)` is not read as part of the expiry, and what is
     // looked for is looked for in the code: a docstring or a template that shows a write is not one.
@@ -1208,6 +1256,8 @@ export function ttlHorizon(projectDir, attr, { months = false } = {}) {
       if (/^(?:[\w.\[\]]+\s*=\s*)?["'`][^"'`]*["'`]$/.test(w.expr.trim())) continue;
       let expr = declaredDefault(w.expr);
       if (expr === null || NO_EXPIRY.test(expr.trim()) || declaresField(expr.trim())) continue;
+      // A local, or a property, given what is read of the attribute: nothing new is written.
+      if (w.bare && readsAttribute(expr, attr)) continue;
       // A variable named after the key, or any other bare identifier: the one expression it holds.
       if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = heldBy(expr) ?? expr;
       const seconds = offsetSeconds(expr, consts.forExpression(expr));
