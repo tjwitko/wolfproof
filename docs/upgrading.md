@@ -1275,6 +1275,24 @@ machine's. Measured through the CLI, with ruff on `PATH`:
 
 A run in which every failure is one is exit 3, never a pass. The gate still installs nothing.
 
+**After v1.19.2: the build check does not read modules a tool downloaded into the project.**
+Checkov's `--download-external-modules` writes module sources under `.external_modules/` and
+`terraform init` writes them under `.terraform/modules/`. A syntax error in a module's script under
+the first, or an unused import under either, was reported as the project's, and one `.go` file under
+the first started the Go build. A file git does not track there is left out now, and one it tracks is
+the project's own and is read as before. Can turn a failing run green, in both modes.
+
+| What is under `.external_modules/` | v1.19.2 | now, git does not track it | now, git tracks it |
+|---|---|---|---|
+| a `.py` or `.js` file with a syntax error | blocks | not read | blocks |
+| a `.py` file with an unused import, with ruff installed | blocks | not read | blocks |
+| a `.go` file | starts the Go build | not read | starts the Go build |
+
+The unused import is the same under `.terraform/`. Outside a git repository the directories are left
+out by name; in a repository git will not answer for, such as one another user owns, nothing is left
+out. A committed file is read as it was in every case. What is left out is named in an advisory, so a
+file of your own that is not yet in git is not passed over in silence.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
