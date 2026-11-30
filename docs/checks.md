@@ -353,9 +353,9 @@ only when all of it is a form this reads:
   `AttributeValue.fromN(…)` and the like.
 
 Anything else in it (a conditional, a call this does not know, `min(…)`, a name that does not
-resolve, `- grace`) leaves it not established. A variable is read as the one plain assignment it has
-in the enclosing function, or the one it has in the file where the function has none; a second
-assignment, or one like `exp -= …`, leaves it not established too.
+resolve, `- grace`) leaves it not established. A variable is read when every assignment of it
+in the file is the same expression; a second value, one like `exp -= …`, a parameter or a loop variable
+of that name, or one unpacked from several, leaves it not established too.
 
 A write is read where its key is the attribute's name written out, or a constant the application
 source assigns that name (`TTL_ATTR = "expires_at"`, then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,

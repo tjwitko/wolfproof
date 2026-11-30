@@ -910,3 +910,42 @@ test("nothing is dropped before the expression is parsed, and every assignment o
     });
   }
 });
+
+// From the reviewer's comment on 10af670: a line that only looked like a function's start (`if (x) {`)
+// dropped the assignments above it, and so did a callback's.
+test("a variable is read only when everything in the file gives it one value", () => {
+  const js = (body) => ({ "src/a.js": body });
+  const D1 = "Math.floor(Date.now() / 1000) + 86400";
+  const D90 = "Math.floor(Date.now() / 1000) + 90 * 86400";
+  const py = (body) => ({ "app/a.py": `import time\n\n\n${body}` });
+  const P90 = "int(time.time()) + 90 * 86400";
+  const cases = [
+    [js(`let exp = ${D1};\nif (!paid) {\n  exp = ${D90};\n}\nitem.put("expires_at", exp);\n`), null],
+    [js(`let exp = ${D1};\nfor (const p of plans) {\n  exp = ${D90};\n  item.put("expires_at", exp);\n}\n`), null],
+    [js(`let exp = ${D1};\nitems.forEach((item) => {\n  if (item.paid) exp = ${D90};\n  item.put("expires_at", exp);\n});\n`), null],
+    [js(`function f(item) {\n  let exp = ${D1};\n  function g() {\n    exp = ${D90};\n    item.put("expires_at", exp);\n  }\n}\n`), null],
+    [js(`switch (plan) {\n  case "trial":\n    exp = ${D1};\n}\nwhile (more()) {\n  exp = ${D90};\n}\nitem.put("expires_at", exp);\n`), null],
+    [js(`let [exp, other] = pick();\nif (x) {\n  exp = ${D90};\n}\nitem.put("expires_at", exp);\n`), null],
+    [{ "src/main/java/O.java": 'long exp = Instant.now().plus(1, ChronoUnit.DAYS).getEpochSecond();\nif (paid) {\n  exp = Instant.now().plus(90, ChronoUnit.DAYS).getEpochSecond();\n}\nitem.put("expires_at", exp);\n' }, null],
+    // A parameter, a loop variable and an unpacked name are not the assignment elsewhere in the file.
+    [py(`def keep():\n    exp = ${P90}\n    return exp\n\n\ndef item(exp):\n    return {"expires_at": exp}\n`), null],
+    [py(`def item(exp: int, n: int = 1) -> dict:\n    if n:\n        exp = ${P90}\n    return {"expires_at": exp}\n`), null],
+    [py(`def item(rows):\n    exp = ${P90}\n    for exp in rows:\n        pass\n    return {"expires_at": exp}\n`), null],
+    [py(`def item():\n    exp = ${P90}\n    exp, n = trial()\n    return {"expires_at": exp}\n`), null],
+    [py(`def item():\n    exp = ${P90}\n    n, exp = trial()\n    return {"expires_at": exp}\n`), null],
+    [js(`const exp = ${D90};\nconst save = exp => item.put("expires_at", exp);\n`), null],
+    [{ "svc/O.cs": 'class O {\n  void A() { var exp = DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds(); }\n  void B(long exp)\n  {\n    item["expires_at"] = exp;\n  }\n}\n' }, null],
+    // One value, once or twice.
+    [py(`def item():\n    exp = ${P90}\n    return {"expires_at": exp}\n`), 90],
+    [py(`def a():\n    exp = ${P90}\n    return {"expires_at": exp}\n\n\ndef b():\n    exp = ${P90}\n    return {"expires_at": exp}\n`), 90],
+    [js(`const exp = ${D90};\nif (exp) {\n  item.put("expires_at", exp);\n}\n`), 90],
+  ];
+  for (const [files, days] of cases) {
+    run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
+      const f = expiryFindings(retentionFailures(dir, { requiredDays: 90 }));
+      const shown = JSON.stringify(files).slice(0, 260);
+      assert.equal(f.length, days === 90 ? 0 : 1, `${shown}: ${f.join("\n")}`);
+      if (days === null) assert.match(f[0], /deletes items on a horizon this check could not establish/, shown);
+    });
+  }
+});

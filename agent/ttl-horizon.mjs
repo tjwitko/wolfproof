@@ -609,9 +609,6 @@ function expressionAt(text, at, ext = "") {
   return text.slice(at);
 }
 
-// A line that begins a function or method: the start of a variable's scope.
-const FUNCTION_START = /^\s*(?:async\s+)?def\s|^\s*(?:export\s+|default\s+|async\s+)*function\b|^\s*func\s|^\s*(?:public|private|protected|internal|static|async|override|virtual|final|suspend|fun)\b[^;=]*\(|^\s*[\w<>\[\],.? ]+\([^;=]*\)\s*(?:throws[^{]*)?\{?\s*$|=>\s*\{\s*$|=\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{?\s*$/;
-
 /** The assignments of `name` in `region`: [{ op, at }], op "=" for a plain assignment. */
 function assignmentsIn(text, name) {
   const re = new RegExp(`(?<![\\w.])${escape(name)}\\s*(?::\\s*[\\w.<>?\\[\\]]+\\s*)?([-+*/%&|^]?=(?!=)|:=|\\+\\+|--)`, "g");
@@ -619,29 +616,34 @@ function assignmentsIn(text, name) {
 }
 
 /**
- * The expression a bare variable holds at `at`: its one plain assignment in the enclosing function, or,
- * where the function has none, its one assignment in the file. Null when there is no such one.
+ * Whether `name` takes a value somewhere that is not an assignment of one expression: a parameter, a
+ * loop, an `as`, or one of several names on the left of one `=`.
  */
-function variableExpression(text, name, at, ext) {
-  const lines = text.slice(0, at).split("\n");
-  // The enclosing function starts at the last line at or above the write that begins one.
-  let start = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (FUNCTION_START.test(lines[i])) {
-      start = lines.slice(0, i).join("\n").length + (i ? 1 : 0);
-      break;
-    }
+function boundOtherwise(text, name) {
+  const n = escape(name);
+  if (new RegExp(`(?<![\\w.])${n}\\s*(?:,[\\w\\s,.*()\\[\\]]*|\\)\\s*)=(?!=)`).test(text)) return true;
+  if (new RegExp(`(?:^|[\\n;({])[ \\t]*(?:(?:const|let|var)\\s+)?[\\w.*()\\[\\] \\t]+(?:,[\\w.*()\\[\\] \\t]+)*,\\s*\\*?${n}\\s*[)\\]]?\\s*(?::=|=(?!=))`).test(text)) return true;
+  if (new RegExp(`\\bas\\s+${n}\\b|\\b(?:for|foreach)\\b[^\\n{]*(?<![\\w.])${n}\\b[^\\n{]*\\b(?:in|of|range)\\b|[{,]\\s*${n}\\s*[,}][^=\\n]*\\}\\s*=(?!=)`).test(text)) return true;
+  if (new RegExp(`(?<![\\w.])${n}\\s*=>`).test(text)) return true;
+  const item = new RegExp(`^(?:(?:final|val|var|ref|out|in|this)\\s+|@\\w+\\s+)*(?:[\\w<>\\[\\]?.]+\\s+)?\\*{0,2}${n}\\s*(?:[:?].*|\\s[\\w.*\\[\\]]+|=.*)?$`, "s");
+  for (const m of text.matchAll(/(\w*)\s*\(([^()]*)\)\s*(?::|\{|=>|->|throws\b|[*\w<>[\]?.]+\s*\{)/g)) {
+    if (/^(?:if|elif|while|switch|return|catch|print)$/.test(m[1])) continue;
+    if (m[2].split(",").some((x) => item.test(x.trim()))) return true;
   }
-  const region = text.slice(start, at);
-  const inScope = assignmentsIn(region, name);
-  // A compound or repeated assignment in the function (`exp -= …`, two branches) is not one value.
-  if (inScope.length) {
-    if (inScope.length !== 1 || !/^(?:=|:=)$/.test(inScope[0].op)) return null;
-    return expressionAt(text, start + inScope[0].at, ext);
-  }
+  return false;
+}
+
+/**
+ * The expression a bare variable holds: its one plain assignment in the file, or the several where
+ * each is the same text. Null when there is no such one. The whole file, and not the function the write
+ * is in: a block, a callback and a nested function each see an assignment above them, and text alone
+ * does not say which of those a line begins. Two functions that give one name two values are not read.
+ */
+function variableExpression(text, name, ext) {
   const all = assignmentsIn(text, name);
-  if (all.length !== 1 || !/^(?:=|:=)$/.test(all[0].op)) return null;
-  return expressionAt(text, all[0].at, ext);
+  if (!all.length || all.some((a) => !/^(?:=|:=)$/.test(a.op)) || boundOtherwise(text, name)) return null;
+  const values = new Set(all.map((a) => (expressionAt(text, a.at, ext) ?? "").replace(/\s+/g, " ").trim()));
+  return values.size === 1 ? [...values][0] : null;
 }
 
 // A type where a value would be: the attribute declared, not written.
@@ -774,7 +776,7 @@ export function ttlHorizon(projectDir, attr) {
       let expr = declaredDefault(w.expr);
       if (expr === null) continue;
       // A variable named after the key, or any other bare identifier: the one expression it holds.
-      if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = variableExpression(text, expr, w.at, ext) ?? expr;
+      if (/^[A-Za-z_]\w*$/.test(expr) && !consts.has(expr)) expr = variableExpression(text, expr, ext) ?? expr;
       const seconds = offsetSeconds(expr, consts);
       writes.push({ file: f.rel, line: w.line, expr: expr.trim().slice(0, 160), days: seconds === null ? null : seconds / 86400 });
     }
