@@ -1305,10 +1305,19 @@ with its transitive packages. Can turn a passing run red, **exit 1**. Measured t
 |---|---|---|
 | `Api/Api.csproj` referencing Newtonsoft.Json 12.0.3 and AWSSDK.S3 3.7.400 | **0**, not applicable | **1**: GHSA-5crp-9r3c-p9vr in Newtonsoft.Json 12.0.3 (fixed in 13.0.1); an advisory that the transitive packages were not checked |
 | the same in a `.fsproj`, a `.vbproj` or a `packages.config` | **0** | **1** |
+| the reference in a `Directory.Build.props`, a `Directory.Build.targets` or an imported `.props`, or a `GlobalPackageReference` | **0** | **1** |
 | central package management: the version in `Directory.Packages.props`, none in the `.csproj` | **0** | **1** |
 | `Version="13.*"` and `[,3.8)`, with no `packages.lock.json` | **0** | **1**: floating, not checked |
 | the same with a `packages.lock.json` | **0** | **1** on the lockfile's transitive System.Text.RegularExpressions 4.3.0, and nothing about floating |
 | `Version="$(JsonVersion)"` with the property set nowhere | **0** | **1**: a version this check could not read |
+| a `packages.lock.json` that does not hold the reference | **0** | **1**: the reference is checked on its own |
+| a `paket.dependencies` and a `paket.lock` | **0** | **1**: Paket's, which this check does not read |
+| a `.csproj` that does not parse | **0** | **1**: not read |
+
+A project with a `packages.lock.json` that holds its references, or with no package references, is
+unchanged unless something in the lockfile has a high or critical CVE. One whose references have none
+passes with an advisory, until it has a lockfile. A [snapshot](configuration.md#known-findings) can
+hold each finding.
 
 A project that already had another manifest was scanned by osv-scanner, which reads project files
 and lockfiles but not central package management, and its NuGet findings blocked only where the

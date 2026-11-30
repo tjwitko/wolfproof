@@ -493,8 +493,9 @@ named, rather than passing unchecked. A reference a `.props` or
 `.targets` file holds (`Directory.Build.props`, or one that is imported), and a `GlobalPackageReference`,
 is that file's. A version a condition chooses is checked at each it may be. A `packages.lock.json` is
 scanned as it is, transitive packages included, and covers the references of the project file beside it
-that it holds. A manifest that does not parse, and Paket's, are named as not read, and block. Without one a project file's transitive packages
-are not checked, and an advisory names it (not-checked, so it blocks in factory mode). Commit one with
+that it holds. A manifest that does not parse, and Paket's, are named as not read, and block. Without one a project file's transitive packages,
+or those of a file projects share, are not checked, and an advisory names it (not-checked, so it
+blocks in factory mode). Commit one with
 `RestorePackagesWithLockFile`. A [snapshot](configuration.md#known-findings) can hold each finding.
 
 **In factory mode, also blocks on** a dependency the change adds that the pipeline did not approve,

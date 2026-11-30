@@ -67,3 +67,30 @@ test("central package management is read, a floating version with no lockfile bl
   const unread = gate({ "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="$(JsonVersion)" />') });
   assert.match(unread.findings.join("\n"), /^check_dependencies: 1 \.NET manifest\(s\) reference NuGet packages at a version this check could not read, so they were not checked:\n {2}- Api\/Api\.csproj: Newtonsoft\.Json \$\(JsonVersion\): a property this does not resolve/m, unread.out);
 });
+
+test("references a file projects share holds are checked, and the transitive packages they bring in are named as not checked, through the CLI", () => {
+  const shared = (x) => `<Project>\n  <ItemGroup>\n    ${x}\n  </ItemGroup>\n</Project>\n`;
+  const fixed = '<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />';
+  const lock = '{"version":1,"dependencies":{"net8.0":{"Newtonsoft.Json":{"type":"Direct","requested":"[13.0.3, )","resolved":"13.0.3","contentHash":"x"}}}}\n';
+  const esc = (file) => file.replace(/[./]/g, "\\$&");
+  const named = (file) => new RegExp(`^check_dependencies: 1 \\.NET project file\\(s\\) have no packages\\.lock\\.json, .* their transitive packages not at all — ${esc(file)}\\.`, "m");
+  for (const [file, text] of [["Directory.Build.props", fixed], ["Directory.Build.targets", fixed], ["build/common.props", fixed], ["Directory.Packages.props", fixed.replace("PackageReference", "GlobalPackageReference")]]) {
+    const bad = gate({ "Api/Api.csproj": proj(""), [file]: shared(text.replace("13.0.3", "12.0.3")) });
+    assert.match(bad.findings.join("\n"), new RegExp(`Newtonsoft\\.Json@12\\.0\\.3 in ${esc(file)}: GHSA-5crp-9r3c-p9vr`), `${file} ${bad.out}`);
+    const good = gate({ "Api/Api.csproj": proj(""), [file]: shared(text) });
+    assert.deepEqual([good.code, good.findings], [0, []], `${file} ${good.out}`);
+    assert.match(good.advisories.join("\n"), named(file), file);
+    // With a lockfile that holds it, there is nothing unchecked to name.
+    const locked = gate({ "Api/Api.csproj": proj(""), [file]: shared(text), "Api/packages.lock.json": lock });
+    assert.deepEqual([locked.code, locked.findings, locked.advisories], [0, [], []], `${file} ${locked.out}`);
+  }
+});
+
+test("Paket's files, and a project file that does not parse, are named and block, through the CLI", () => {
+  const paket = gate({ "paket.dependencies": "nuget Newtonsoft.Json 12.0.3\n", "paket.lock": "NUGET\n    Newtonsoft.Json (12.0.3)\n" });
+  assert.equal(paket.code, 1, paket.out);
+  assert.match(paket.findings.join("\n"), /- paket\.dependencies: it is Paket's, which this check does not read\n {2}- paket\.lock: /);
+  const broken = gate({ "Api/Api.csproj": API.replace("</Project>", "") });
+  assert.equal(broken.code, 1, broken.out);
+  assert.match(broken.findings.join("\n"), /- Api\/Api\.csproj: its <project> is not closed/);
+});

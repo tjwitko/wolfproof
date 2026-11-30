@@ -245,7 +245,7 @@ function lockNames(text) {
  * What each .NET manifest references, at the version NuGet restores: [{ manifest, refs: [{ name,
  * version, written }], floating: [text], unread: [text], lock, error? }], `lock` the
  * packages.lock.json beside it, which covers the references it holds (`covered`), whatever they are
- * written as.
+ * written as, and `lockless` whether a project it is for has none.
  */
 export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
   const out = [];
@@ -317,6 +317,9 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
     }
     // A project's own lockfile; for a file projects share, the lockfiles of every project it is for.
     const users = isProject ? [manifest] : files.projects.filter((f) => files.msbuild.includes(manifest) || dir === "." || f.startsWith(`${dir}/`));
+    // Whether a project it is for has no lockfile: what it references is checked, and what that
+    // references is not.
+    entry.lockless = !users.length || users.some((f) => lockIn(path.posix.dirname(f)) === null);
     const held = users.length ? users.map((f) => lockedNames(lockIn(path.posix.dirname(f)))) : [null];
     for (const [id, w] of written) {
       if (!w.include) continue;
