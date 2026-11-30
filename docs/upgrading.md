@@ -1256,6 +1256,43 @@ it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof i
 
 ### After v1.19.2
 
+**After v1.19.2: a pytest test that fails on a package the project declares and this machine's
+Python lacks could not run, and does not block.** pytest ran in whatever `python3` is on `PATH`, and
+a test that failed with `ModuleNotFoundError` counted as the project's test failing. So a project
+whose `requirements.txt` lists `boto3`, gated where `boto3` is not installed, blocked with "2 of 3
+test(s) FAILED under pytest", both `ModuleNotFoundError` from an `import boto3` inside a
+constructor: a fact about the machine, not the project. A failure or collection error whose error is "No module named …"
+for a package the project declares (`requirements*.txt`, `pyproject.toml`, `Pipfile`, `setup.cfg`),
+by its name or a known import name, and that is not the project's own module, now counts as this
+machine's. Measured through the CLI, with ruff on `PATH`:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `requirements.txt` lists `boto3`; two of three tests construct a class that imports it, on a Python without it | **1**: 2 of 3 failed | **3**: 2 test(s) could not run here, with the install step; the other passed |
+| the same with `import boto3` at the top of the module, so the test file is not collected | **1**: the summary could not be parsed | **3**: 1 test file could not be collected |
+| one of the two fails an assertion instead | **1**: 2 of 3 failed | **1**: 1 of 3 failed, the other said beside it |
+| the missing module is the project's own (`app.storage`), or `boto3` is not declared | **1** | **1**, saying an undeclared module was not matched to a package |
+
+A run in which every failure is one is exit 3, never a pass. The gate still installs nothing.
+
+**After v1.19.2: the build check does not read modules a tool downloaded into the project.**
+Checkov's `--download-external-modules` writes module sources under `.external_modules/` and
+`terraform init` writes them under `.terraform/modules/`. A syntax error in a module's script under
+the first, or an unused import under either, was reported as the project's, and one `.go` file under
+the first started the Go build. A file git does not track there is left out now, and one it tracks is
+the project's own and is read as before. Can turn a failing run green, in both modes.
+
+| What is under `.external_modules/` | v1.19.2 | now, git does not track it | now, git tracks it |
+|---|---|---|---|
+| a `.py` or `.js` file with a syntax error | blocks | not read | blocks |
+| a `.py` file with an unused import, with ruff installed | blocks | not read | blocks |
+| a `.go` file | starts the Go build | not read | starts the Go build |
+
+The unused import is the same under `.terraform/`. Outside a git repository the directories are left
+out by name; in a repository git will not answer for, such as one another user owns, nothing is left
+out. A committed file is read as it was in every case. What is left out is named in an advisory, so a
+file of your own that is not yet in git is not passed over in silence.
+
 **After v1.19.2: .NET's NuGet references are checked.** The dependency check's manifest list had
 no .NET entry, so a project whose only manifests were `.csproj` files was "not applicable:
 check_dependencies — no dependency manifest was found", and exit 0, with every NuGet reference
