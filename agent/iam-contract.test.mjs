@@ -738,3 +738,28 @@ test("a Deny counts by the action it matches and the conditions that rule it out
   // One of them false is enough to rule it out.
   clean([{ ...me }, { effect: "Deny", conditions: [["StringEquals", "amr", ["x"]], ["StringEquals", "sub", subs("other")]] }]);
 });
+
+// From the reviewer's comments on 4220127.
+test("the two halves of a trust have to be in one statement", () => {
+  const me = { conditions: [["StringEquals", "sub", subs("app-web")]] };
+  blocks([{ action: "sts:AssumeRole", ...me }, { principal: "AWS" }], /has no one Allow statement that names a Federated principal and allows sts:AssumeRoleWithWebIdentity/);
+  blocks([{ action: "sts:AssumeRole" }, { principal: "Service", ...me }], /has no one Allow statement/);
+  clean([{ action: "sts:AssumeRole", principal: "AWS" }, { ...me }]);
+  blocks([{ action: "sts:AssumeRole", principal: "AWS" }, { conditions: [["StringEquals", "sub", subs("other")]] }], /pins default:other, but/);
+  // A half that is a reference may be the one that is missing.
+  const role = (a, b) => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({ Statement = [{ Effect = "Allow", ${a} }, { Effect = "Allow", ${b} }] })\n}\n`;
+  for (const tf of [
+    role('Action = var.call, Principal = { Federated = "arn:x" }', 'Action = "sts:AssumeRoleWithWebIdentity", Principal = { AWS = "arn:y" }'),
+    role('Action = "sts:AssumeRole", Principal = { Federated = "arn:x" }', 'Action = "sts:AssumeRoleWithWebIdentity", Principal = var.who'),
+  ]) {
+    assert.deepEqual(verdictOf(tf).failures, [], tf);
+    assert.match(verdictOf(tf).advisories.join("\n"), /was not read/, tf);
+  }
+});
+
+test("a role whose count is 0 is not one the annotation can name", () => {
+  const tf = (count) => policies([{ conditions: [["StringEquals", "sub", subs("app-web")]] }]).inline.replace('name = "app"', `count = ${count}\n  name = "app"`);
+  assert.match(verdictOf(tf(0)).failures.join("\n"), /name a role this project does not define/);
+  assert.doesNotMatch(verdictOf(tf(0)).failures.join("\n"), /pins/);
+  assert.deepEqual(verdictOf(tf(1)), { failures: [], advisories: [] });
+});

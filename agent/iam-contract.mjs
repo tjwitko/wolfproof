@@ -242,7 +242,7 @@ function admits(policy, subject) {
   if (!statements.length) return { verdict: "unread", why: "its statements are not written out where this check reads them", subjects: [] };
   const allows = statements.filter((st) => st.effect !== "Deny");
   const whole = allows.filter((st) => FEDERATED_PRINCIPAL.test(st.text) && WEB_IDENTITY.test(st.text));
-  const judged = (whole.length ? whole : allows).map((st) => {
+  const judged = whole.map((st) => {
     const r = subjectAllowed(st, subject, globMatch);
     return st.effect === null && r.result !== false ? { result: null, why: "a statement's effect is not a literal this check could read" } : r;
   });
@@ -575,7 +575,8 @@ export function checkIrsa(projectDir) {
     const role =
       roles.find((r) => r.name === a.role || r.label === a.role) ??
       roles.find((r) => (roleKeys(r.body) || []).some((k) => instanceName(r, k, defaults) === a.role));
-    if (!role) {
+    // One whose count is 0 is not created.
+    if (!role || roleKeys(role.body)?.length === 0) {
       unmatched.push(a);
       continue;
     }
@@ -600,6 +601,14 @@ export function checkIrsa(projectDir) {
     const allowText = statements.length ? allows.map((st) => st.text).join("\n") : trust.text;
     const federated = FEDERATED_PRINCIPAL.test(allowText);
     const webIdentity = WEB_IDENTITY.test(allowText);
+    // Both halves in view, and in different statements: neither lets a pod in, unless what one of them
+    // lacks is a reference.
+    if (federated && webIdentity && allows.length && !allows.some((st) => FEDERATED_PRINCIPAL.test(st.text) && WEB_IDENTITY.test(st.text))) {
+      const reference = allows.some((st) => (FEDERATED_PRINCIPAL.test(st.text) ? !STS_ACTION.test(st.text) : WEB_IDENTITY.test(st.text) && !OTHER_PRINCIPAL.test(st.text) && !NAMES_OTHER_PRINCIPAL.test(st.text)));
+      if (reference) unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "a statement's principal or action is a reference" });
+      else broken.push({ ...a, roleFile: role.file, reason: "has no one Allow statement that names a Federated principal and allows sts:AssumeRoleWithWebIdentity", hasOidcProvider });
+      continue;
+    }
     if (webIdentity && federated) {
       // Right shape, wrong subject. The conditions pin the ServiceAccount by name; if that is not
       // the ServiceAccount carrying the annotation, the projected token's `sub` never matches and
