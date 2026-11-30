@@ -935,10 +935,19 @@ test("a variable is read only when everything in the file gives it one value", (
     [py(`def item():\n    exp = ${P90}\n    n, exp = trial()\n    return {"expires_at": exp}\n`), null],
     [js(`const exp = ${D90};\nconst save = exp => item.put("expires_at", exp);\n`), null],
     [{ "svc/O.cs": 'class O {\n  void A() { var exp = DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds(); }\n  void B(long exp)\n  {\n    item["expires_at"] = exp;\n  }\n}\n' }, null],
+    [js(`const exp = ${D90};\nfor (const exp of rows) {\n  item.put("expires_at", exp);\n}\n`), null],
+    [js(`const exp = ${D90};\nfor (const [k, exp] of rows) {\n  item.put("expires_at", exp);\n}\n`), null],
+    [{ "main.go": 'package main\n\nfunc f() {\n\texp := time.Now().Add(90 * 24 * time.Hour).Unix()\n\tfor _, exp := range rows {\n\t\titem["expires_at"] = exp\n\t}\n}\n' }, null],
+    [js(`const exp = ${D90};\n({ exp } = pick());\nitem.put("expires_at", exp);\n`), null],
+    [py(`def item():\n    exp = ${P90}\n    with later() as exp:\n        return {"expires_at": exp}\n`), null],
+    [{ "svc/P.cs": 'var exp = DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds();\nforeach (var exp in rows) {\n  item["expires_at"] = exp;\n}\n' }, null],
     // One value, once or twice.
     [py(`def item():\n    exp = ${P90}\n    return {"expires_at": exp}\n`), 90],
     [py(`def a():\n    exp = ${P90}\n    return {"expires_at": exp}\n\n\ndef b():\n    exp = ${P90}\n    return {"expires_at": exp}\n`), 90],
     [js(`const exp = ${D90};\nif (exp) {\n  item.put("expires_at", exp);\n}\n`), 90],
+    [js(`const exp = ${D90};\nfor (const row of rows) {\n  row.put("expires_at", exp);\n}\n`), 90],
+    [js(`const exp = ${D90};\nsave(item, exp);\nconst other = 5;\nitem.put("expires_at", exp);\n`), 90],
+    [py(`def item(rows):\n    exp = ${P90}\n    log(exp, 5)\n    for row in rows:\n        save({"expires_at": exp})\n`), 90],
   ];
   for (const [files, days] of cases) {
     run({ "terraform/main.tf": ORDERS_TF, ...files }, (dir) => {
@@ -946,6 +955,16 @@ test("a variable is read only when everything in the file gives it one value", (
       const shown = JSON.stringify(files).slice(0, 260);
       assert.equal(f.length, days === 90 ? 0 : 1, `${shown}: ${f.join("\n")}`);
       if (days === null) assert.match(f[0], /deletes items on a horizon this check could not establish/, shown);
+    });
+  }
+});
+
+test("a file of one mention repeated is read in no time", () => {
+  for (const t of ["exp,", "(a,", "for exp ", "a, ", "{exp,", "(", "x ", "exp = ", "exp", "for (exp "]) {
+    run({ "terraform/main.tf": ORDERS_TF, "src/a.js": `let exp = Math.floor(Date.now() / 1000) + 90 * 86400;\nitem.put("expires_at", exp);\n${t.repeat(Math.floor(300_000 / t.length))}\n` }, (dir) => {
+      const started = Date.now();
+      retentionFailures(dir, { requiredDays: 90 });
+      assert.ok(Date.now() - started < 10_000, `${t}: ${Date.now() - started} ms`);
     });
   }
 });

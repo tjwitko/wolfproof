@@ -617,18 +617,35 @@ function assignmentsIn(text, name) {
 
 /**
  * Whether `name` takes a value somewhere that is not an assignment of one expression: a parameter, a
- * loop, an `as`, or one of several names on the left of one `=`.
+ * loop, an `as`, or one of several names on the left of one `=`. Each mention is read in a window of
+ * its line and each parameter list on its own, so the time is the length of the file and not its
+ * square: the source is the project's. A mention more than 1000 characters
+ * into its line, or a longer parameter list, is taken as binding the name.
  */
 function boundOtherwise(text, name) {
   const n = escape(name);
-  if (new RegExp(`(?<![\\w.])${n}\\s*(?:,[\\w\\s,.*()\\[\\]]*|\\)\\s*)=(?!=)`).test(text)) return true;
-  if (new RegExp(`(?:^|[\\n;({])[ \\t]*(?:(?:const|let|var)\\s+)?[\\w.*()\\[\\] \\t]+(?:,[\\w.*()\\[\\] \\t]+)*,\\s*\\*?${n}\\s*[)\\]]?\\s*(?::=|=(?!=))`).test(text)) return true;
-  if (new RegExp(`\\bas\\s+${n}\\b|\\b(?:for|foreach)\\b[^\\n{]*(?<![\\w.])${n}\\b[^\\n{]*\\b(?:in|of|range)\\b|[{,]\\s*${n}\\s*[,}][^=\\n]*\\}\\s*=(?!=)`).test(text)) return true;
-  if (new RegExp(`(?<![\\w.])${n}\\s*=>`).test(text)) return true;
+  const LIST = "[\\w\\s,.*()\\[\\]{}]*";
+  const after = new RegExp(`^\\s*(?:,${LIST}|[)\\]}]\\s*)(?::=|=(?![=>]))|^\\s*=>`);
+  const before = new RegExp(`\\bas\\s+$|\\b(?:for|foreach)\\b[^\\n{]*$`);
+  const tuple = new RegExp(`(?:^|[;({\\n])\\s*(?:(?:const|let|var)\\s+)?[\\[({]?[\\w.*()\\[\\] \\t]+,[\\w.*()\\[\\] \\t,]*$`);
+  for (const m of text.matchAll(new RegExp(`(?<![\\w.])${n}(?!\\w)`, "g"))) {
+    const end = m.index + m[0].length;
+    const tail = text.slice(end, end + 1000);
+    const head = text.slice(Math.max(0, m.index - 1000), m.index);
+    if (head.length === 1000 && !head.includes("\n")) return true;
+    const line = head.slice(head.lastIndexOf("\n") + 1);
+    if (after.test(tail)) return true;
+    if (/\bas\s+$/.test(line)) return true;
+    // `for exp in`, `for (const exp of`, `for a, exp := range`: a loop names it before in, of, : or range.
+    if (before.test(line) && /^[\w\s,)\]]*(?:\b(?:in|of|range)\b|:)/.test(tail) && !/\b(?:in|of|range)\b/.test(line.slice(line.search(/\b(?:for|foreach)\b/)))) return true;
+    if (/^\s*[)\]}]?\s*(?::=|=(?![=>]))/.test(tail) && tuple.test(line)) return true;
+  }
   const item = new RegExp(`^(?:(?:final|val|var|ref|out|in|this)\\s+|@\\w+\\s+)*(?:[\\w<>\\[\\]?.]+\\s+)?\\*{0,2}${n}\\s*(?:[:?].*|\\s[\\w.*\\[\\]]+|=.*)?$`, "s");
-  for (const m of text.matchAll(/(\w*)\s*\(([^()]*)\)\s*(?::|\{|=>|->|throws\b|[*\w<>[\]?.]+\s*\{)/g)) {
-    if (/^(?:if|elif|while|switch|return|catch|print)$/.test(m[1])) continue;
-    if (m[2].split(",").some((x) => item.test(x.trim()))) return true;
+  for (const m of text.matchAll(/\(([^()]*)\)(?=\s{0,20}(?::|\{|=>|->|throws\b|[*\w<>[\]?.]{1,80}\s{0,20}\{))/g)) {
+    if (!m[1].includes(name)) continue;
+    if (m[1].length > 4000) return true;
+    if (/(?:^|\W)(?:if|elif|while|switch|return|catch|print)\s{0,20}$/.test(text.slice(Math.max(0, m.index - 30), m.index))) continue;
+    if (m[1].split(",").some((x) => item.test(x.trim()))) return true;
   }
   return false;
 }
@@ -642,8 +659,13 @@ function boundOtherwise(text, name) {
 function variableExpression(text, name, ext) {
   const all = assignmentsIn(text, name);
   if (!all.length || all.some((a) => !/^(?:=|:=)$/.test(a.op)) || boundOtherwise(text, name)) return null;
-  const values = new Set(all.map((a) => (expressionAt(text, a.at, ext) ?? "").replace(/\s+/g, " ").trim()));
-  return values.size === 1 ? [...values][0] : null;
+  let value = null;
+  for (const a of all) {
+    const one = (expressionAt(text, a.at, ext) ?? "").replace(/\s+/g, " ").trim();
+    if (value !== null && one !== value) return null;
+    value = one;
+  }
+  return value;
 }
 
 // A type where a value would be: the attribute declared, not written.
