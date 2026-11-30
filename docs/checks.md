@@ -367,7 +367,14 @@ and has not installed (`jest` in `package.json`, PHPUnit in `composer.json`) blo
 the tests as delivered. Tests with nothing that says how to run them — Java with no `pom.xml` or
 `build.gradle`, a `composer.json` or `package.json` that declares no runner, Rust with no
 `Cargo.toml`, Go with no `go.mod` — are exit 3 too: the fix is in the project, but no test ran, and a
-suite that did not run does not pass. In a Rails or
+suite that did not run does not pass. pytest reports each test on its own, so a package missing from
+this machine's Python is judged per test: a failure or collection error that is `ModuleNotFoundError`
+or `ImportError` ("No module named …") for a package the project declares in a `requirements*.txt`,
+`pyproject.toml`, `Pipfile` or `setup.cfg`, by its name or a known import name (`yaml` for PyYAML,
+`cv2` for OpenCV), and that is not a module of the project's own, could not run here. When every
+failure pytest printed is one, the run is exit 3, naming the install step; when any other test
+failed, that failure blocks and the rest is reported beside it. A missing module the project does not
+declare blocks, and the finding says it was not matched to a declared package. In a Rails or
 Laravel app with front-end tooling, the Ruby or PHP suite runs; it is not hidden behind the
 `package.json`.
 
