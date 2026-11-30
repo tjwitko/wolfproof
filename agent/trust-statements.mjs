@@ -36,23 +36,87 @@ function stringEnd(text, i, nested = 0) {
   return text.length;
 }
 
-/** `text` with its HCL comments blanked, each character else at the index it had. */
+/** Where the comment that opens at `i` ends, or -1 when none does. */
+function commentEnd(text, i) {
+  if (text[i] === "#" || (text[i] === "/" && text[i + 1] === "/")) {
+    const eol = text.indexOf("\n", i);
+    return eol < 0 ? text.length : eol;
+  }
+  if (text[i] !== "/" || text[i + 1] !== "*") return -1;
+  const close = text.indexOf("*/", i + 2);
+  return close < 0 ? text.length : close + 2;
+}
+
+const MAX_NESTED = 20;
+
+/** Where the `${…}` or `%{…}` whose text starts at `i` ends, or -1 when it does not, or nests too deeply to read. */
+function templateEnd(text, i, state, nested) {
+  if (nested > MAX_NESTED) return -1;
+  let depth = 1;
+  let j = i;
+  while (j < text.length) {
+    const comment = commentEnd(text, j);
+    const doc = comment < 0 ? heredoc(text, j, state, nested + 1) : null;
+    if (comment >= 0) j = comment;
+    else if (doc) j = doc.end;
+    else if (text[j] === '"') j = stringEnd(text, j) + 1;
+    else {
+      if (text[j] === "{") depth++;
+      else if (text[j] === "}" && --depth === 0) return j + 1;
+      j++;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The heredoc that opens at `i`: { from, to, end }, its lines from `from` to `to`, and `end` after its
+ * marker; null when none does. The marker is the first line that is nothing else, outside a `${…}`.
+ * `state` is one object for a text: an interpolation that does not close is not looked for again.
+ */
+function heredoc(text, i, state, nested = 0) {
+  if (text[i] !== "<" || text[i + 1] !== "<") return null;
+  const opener = /<<-?([\p{ID_Start}_][\p{ID_Continue}-]*)[ \t]*\r?\n/uy;
+  opener.lastIndex = i;
+  const m = opener.exec(text);
+  if (!m) return null;
+  const from = i + m[0].length;
+  let line = from;
+  while (line < text.length) {
+    let eol = text.indexOf("\n", line);
+    if (eol < 0) eol = text.length;
+    if (text.slice(line, eol).trim() === m[1]) return { from, to: line, end: eol };
+    // To the end of the line, past an interpolation that runs over several.
+    let j = line;
+    while (j < text.length && text[j] !== "\n") {
+      const opens = (text[j] === "$" || text[j] === "%") && !state.broken;
+      if (opens && text[j + 1] === text[j] && text[j + 2] === "{") j += 3;
+      else if (opens && text[j + 1] === "{") {
+        const end = templateEnd(text, j + 2, state, nested);
+        if (end < 0) state.broken = true;
+        j = end < 0 ? j + 2 : end;
+      } else j++;
+    }
+    line = j + 1;
+  }
+  return { from, to: text.length, end: text.length };
+}
+
+/** `text` with its HCL comments blanked, each character else at the index it had. A heredoc's lines are its own. */
 export function withoutHclComments(text) {
   const blank = (t) => t.replace(/[^\n]/g, " ");
+  const state = { broken: false };
   let out = "";
   let i = 0;
   while (i < text.length) {
+    const doc = heredoc(text, i, state);
     const c = text[i];
     let end = i + 1;
     let comment = false;
-    if (c === '"') end = Math.min(stringEnd(text, i) + 1, text.length);
-    else if (c === "#" || (c === "/" && text[i + 1] === "/")) {
-      const eol = text.indexOf("\n", i);
-      end = eol < 0 ? text.length : eol;
-      comment = true;
-    } else if (c === "/" && text[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      end = close < 0 ? text.length : close + 2;
+    if (doc) end = doc.end;
+    else if (c === '"') end = Math.min(stringEnd(text, i) + 1, text.length);
+    else if (commentEnd(text, i) >= 0) {
+      end = commentEnd(text, i);
       comment = true;
     }
     if (end <= i) end = i + 1;
@@ -62,48 +126,53 @@ export function withoutHclComments(text) {
   return out;
 }
 
-/** Tokens of HCL or JSON: { t: "str" | "word" | a character, v, from, to }, comments left out. */
-function tokenize(text) {
-  const out = [];
-  let i = 0;
-  while (i < text.length) {
+/**
+ * Tokens of HCL or JSON: { t: "str" | "word" | a character, v, from, to }, comments left out. A bracket has
+ * its partner's index as `end`, or the end where it has none. A heredoc is a bracket too, "<<" to ">>", and
+ * its lines are read as the policy they are: their brackets are their own, and no comment is in them outside
+ * an interpolation.
+ */
+function tokenize(text, out = [], lo = 0, hi = text.length, state = { broken: false }, nested = 0) {
+  const open = [];
+  // Up to where what is read is HCL: the whole, or in a heredoc the interpolation it is in.
+  let code = nested ? lo : hi;
+  let i = lo;
+  while (i < hi) {
     const c = text[i];
+    const comment = i < code ? commentEnd(text, i) : -1;
+    const doc = i < code && comment < 0 && nested <= MAX_NESTED ? heredoc(text, i, state, nested) : null;
     if (c === "\n") out.push({ t: "\n", from: i, to: ++i });
     else if (/\s/.test(c)) i++;
-    else if (c === "#" || (c === "/" && text[i + 1] === "/")) {
-      const eol = text.indexOf("\n", i);
-      i = eol < 0 ? text.length : eol;
-    } else if (c === "/" && text[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      i = close < 0 ? text.length : close + 2;
-    } else if (c === "<" && /^<<-?\s*\w+/.test(text.slice(i, i + 80))) {
-      // A heredoc's own lines are read as the policy they are.
-      i += /^<<-?\s*\w+/.exec(text.slice(i, i + 80))[0].length;
+    else if (comment >= 0) i = comment;
+    else if (doc) {
+      const at = out.push({ t: "<<", v: "<<", from: i, to: doc.from }) - 1;
+      tokenize(text, out, doc.from, Math.min(doc.to, hi), state, nested + 1);
+      out[at].end = out.push({ t: ">>", v: ">>", from: Math.min(doc.to, hi), to: Math.min(doc.end, hi) }) - 1;
+      i = doc.end;
     } else if (c === '"') {
-      const end = stringEnd(text, i);
+      const end = Math.min(stringEnd(text, i), hi);
       out.push({ t: "str", v: text.slice(i + 1, end), from: i, to: end + 1 });
       i = end + 1;
     } else if (/[\w]/.test(c)) {
       let j = i + 1;
-      while (j < text.length && /[\w.-]/.test(text[j])) j++;
+      while (j < hi && /[\w.-]/.test(text[j])) j++;
       out.push({ t: "word", v: text.slice(i, j), from: i, to: j });
       i = j;
-    } else out.push({ t: c, v: c, from: i, to: ++i });
-  }
-  // Each bracket's partner, or the end where it has none.
-  const open = [];
-  out.forEach((k, n) => {
-    if ("{[(".includes(k.t)) open.push(n);
-    else if ("}])".includes(k.t) && open.length) {
-      const o = open.pop();
-      out[o].end = n;
+    } else {
+      if (i >= code && (c === "$" || c === "%") && text[i + 1] === "{" && text[i - 1] !== c && !state.broken) {
+        code = Math.min(templateEnd(text, i + 2, state, nested), hi);
+        if (code < 0) state.broken = true;
+      }
+      const at = out.push({ t: c, v: c, from: i, to: ++i }) - 1;
+      if ("{[(".includes(c)) open.push(at);
+      else if ("}])".includes(c) && open.length) out[open.pop()].end = at;
     }
-  });
+  }
   for (const o of open) out[o].end = out.length;
   return out;
 }
 
-const isOpen = (k) => k !== undefined && "{[(".includes(k.t) && k.t.length === 1;
+const isOpen = (k) => k !== undefined && (k.t === "<<" || ("{[(".includes(k.t) && k.t.length === 1));
 
 /** The entries between tokens `lo` and `hi`: { name, label, block: [lo, hi] } or { name, literal, value: [lo, hi] }. */
 function entries(tokens, lo, hi) {
@@ -194,7 +263,7 @@ export function ownAttribute(text, name) {
 }
 
 function documentStatement(tokens, [lo, hi], text, source) {
-  const s = { effect: "Allow", action: null, principals: [], principalUnread: false, conditions: [], unread: false, text };
+  const s = { effect: "Allow", sid: null, action: null, principals: [], principalUnread: false, conditions: [], unread: false, text };
   const conditionOf = (block) => {
     const at = (n) => entries(tokens, ...block).find((e) => e.name === n && e.value);
     const [test, variable, values] = ["test", "variable", "values"].map(at);
@@ -203,6 +272,7 @@ function documentStatement(tokens, [lo, hi], text, source) {
   };
   for (const e of entries(tokens, lo, hi)) {
     if (e.name === "effect" && e.value) s.effect = literal(tokens, e.value);
+    else if (e.name === "sid" && e.value) s.sid = { value: literal(tokens, e.value) };
     else if ((e.name === "actions" || e.name === "not_actions") && e.value) s.action = { not: e.name === "not_actions", ...strings(tokens, e.value) };
     else if (e.name === "principals" && e.block) {
       const at = (n) => entries(tokens, ...e.block).find((x) => x.name === n && x.value);
@@ -249,9 +319,24 @@ function objectStatement(tokens, [lo, hi], text, source) {
   return s;
 }
 
+/** Whether two statements may have the same sid, one that is not a literal being any; "" is none. */
+const sameSid = (a, b) => Boolean(a.sid && b.sid) && a.sid.value !== "" && b.sid.value !== "" && (a.sid.value === null || b.sid.value === null || a.sid.value === b.sid.value);
+
+/** Whether a statement of one of `documents`, the texts a document is made of, may stand in for one of another's. */
+export function sharedSid(documents) {
+  const before = [];
+  for (const text of documents) {
+    const { statements } = trustStatements(text);
+    if (statements.some((s) => before.some((b) => sameSid(s, b)))) return true;
+    before.push(...statements);
+  }
+  return false;
+}
+
 /**
- * The statements of a trust policy's text: { statements: [{ effect, action, principals, principalUnread, conditions, unread, text }], unread },
- * `effect` "Allow", "Deny", or null when it is not a literal; `conditions` [{ operator, sub, key, values,
+ * The statements of a trust policy's text: { statements: [{ effect, sid, action, principals, principalUnread, conditions, unread, text }], unread },
+ * `effect` "Allow", "Deny", or null when it is not a literal; `sid` a document statement's, { value }, its value
+ * null when it is not a literal; `conditions` [{ operator, sub, key, values,
  * unresolved }]; `unread` when a statement, or a condition of one, is not written out here.
  */
 export function trustStatements(text) {

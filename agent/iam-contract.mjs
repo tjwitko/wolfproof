@@ -9,7 +9,7 @@ import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
-import { trustStatements, subjectAllowed, denies, podShape, ownAttribute, withoutHclComments } from "./trust-statements.mjs";
+import { trustStatements, subjectAllowed, denies, podShape, ownAttribute, sharedSid, withoutHclComments } from "./trust-statements.mjs";
 import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -232,7 +232,7 @@ function globMatch(pattern, name) {
  * subjects }, `subjects` the ones its Allow statements name. Any one Allow statement does, with every
  * condition of it on the `:sub` held, unless a Deny refuses it.
  */
-function admits(policy, subject, partial) {
+function admits({ policy, partial, shared }, subject) {
   const { statements, unread } = trustStatements(policy);
   if (!statements.length) return { verdict: "unread", why: "its statements are not written out where this check reads them", subjects: [] };
   const allows = statements.filter((st) => st.effect !== "Deny");
@@ -243,6 +243,7 @@ function admits(policy, subject, partial) {
   });
   const subjects = allows.flatMap((st) => st.conditions.filter((c) => c.sub).flatMap((c) => c.values.map((v) => v.replace(SUBJECT, ""))));
   const unreadOf = (why) => ({ verdict: "unread", why, subjects });
+  if (shared) return unreadOf(SHARED_SID);
   for (const st of statements) {
     if (st.effect !== "Deny" && st.effect !== null) continue;
     const refused = denies(st, subject, globMatch, whole.filter((a) => a !== st));
@@ -251,8 +252,9 @@ function admits(policy, subject, partial) {
       if (refused !== false && whole.some((a) => a !== st)) return unreadOf("a statement's effect is not a literal this check could read");
       continue;
     }
-    if (refused === true) return { verdict: "refused", why: null, subjects };
-    if (refused === null) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
+    // One with a sid may be replaced by a document that is not read.
+    if (refused === true && !(partial && st.sid)) return { verdict: "refused", why: null, subjects };
+    if (refused !== false) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
   }
   // One that is not written out may be a Deny, or the Allow.
   if (unread || partial) return unreadOf("one of its statements is not written out where this check reads it");
@@ -262,6 +264,7 @@ function admits(policy, subject, partial) {
   if (allows.some((st) => podShape(st, globMatch) === null && subjectAllowed(st, subject, globMatch).result !== false)) return unreadOf(REFERENCE);
   return { verdict: "out", why: null, subjects };
 }
+const SHARED_SID = "two of the documents it is made of have statements that share a sid, or may, and one replaces the other";
 const REFERENCE = "a statement's principal or action is a reference, or is said by what it leaves out";
 
 /** The project's Terraform with its comments blanked: a trust that is commented out is not the role's. */
@@ -290,12 +293,14 @@ function terraformRoles(projectDir) {
         }
       }
       const body = f.text.slice(m.index, end);
-      const nameMatch = /\bname\s*=\s*"([^"]+)"/.exec(body);
+      // Its own: an inline_policy in it has a name as well.
+      const named = ownAttribute(body, "name")?.trim() ?? null;
+      const nameMatch = named && /^"([^"]+)"$/.exec(named);
       roles.push({
         file: f.rel,
         label: m[1],
         name: nameMatch ? resolveInterpolation(nameMatch[1], defaults) : null,
-        rawName: nameMatch ? nameMatch[1] : null,
+        rawName: nameMatch ? nameMatch[1] : named,
         body,
       });
     }
@@ -482,7 +487,7 @@ export function roleKeys(body) {
 
 /** The name a role instance has for a key, when its `name` is built from each.key or count.index. */
 function instanceName(role, k, defaults) {
-  const raw = role.rawName ?? attrExpression(role.body, "name")?.trim();
+  const raw = role.rawName;
   if (!raw) return null;
   const named = resolveInterpolation(withKey(raw, k.key, k.index, k.value).replace(/^"|"$/g, ""), defaults);
   return /\$\{|\beach\.|\bcount\./.test(named) ? null : named;
@@ -510,19 +515,22 @@ function trustOf(role, docs, defaults, k = {}) {
   let text = documentText(doc, key, index);
   // What a document pulls in that is not a document beside the role, or is one's own, is not read.
   let partial = includesElse(text);
-  const seen = new Set([ref[1]]);
+  const documents = [text];
+  const seen = new Set();
   for (const inc of [...text.matchAll(INCLUDED_DOCUMENT)]) {
-    if (seen.has(inc[1])) continue;
-    seen.add(inc[1]);
+    if (inc[1] === ref[1] || seen.has(inc[0])) continue;
+    seen.add(inc[0]);
     const other = docs.get(`${dir}\0${inc[1]}`);
     if (!other) partial = true;
     else {
       const theirs = documentText(other, inc[2], inc[3]);
       if (INCLUDES.test(theirs)) partial = true;
-      text += `\n${theirs}`;
+      documents.push(theirs);
     }
   }
-  return { partial, text: resolveInterpolation(text, defaults), policy: resolveInterpolation(text, defaults), expr, followed: doc };
+  const read = documents.map((t) => resolveInterpolation(t, defaults));
+  text = read.join("\n");
+  return { partial, shared: read.length > 1 && sharedSid(read), text, policy: text, expr, followed: doc };
 }
 
 // ServiceAccounts declared through Terraform rather than as YAML. A project managing its cluster
@@ -619,12 +627,12 @@ export function checkIrsa(projectDir) {
     // What lets a pod in is an Allow statement, so the two halves are looked for in those. A policy
     // whose statements are not found here (a module output, a local) is judged on its text, as it was.
     const { statements, unread } = trustStatements(trust.policy);
-    const statementUnread = unread || trust.partial;
+    const statementUnread = unread || trust.partial || trust.shared;
     const allows = statements.filter((st) => st.effect !== "Deny");
     const shapes = allows.map((st) => podShape(st, globMatch));
     // One that is not written out may be the Allow, or the half that is missing.
     if (statementUnread && !shapes.includes(true)) {
-      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "one of its statements is not written out where this check reads it" });
+      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: trust.shared ? SHARED_SID : "one of its statements is not written out where this check reads it" });
       continue;
     }
     if (statements.length && !allows.length) {
@@ -658,7 +666,7 @@ export function checkIrsa(projectDir) {
         const named = (keys || []).filter((k) => instanceName(role, k, defaults) === a.role);
         const trusts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k)) : [trust];
         const expected = `${a.saNamespace}:${a.saName}`;
-        const verdicts = trusts.map((t) => admits(t.policy, `${SUBJECT}${expected}`, t.partial));
+        const verdicts = trusts.map((t) => admits(t, `${SUBJECT}${expected}`));
         const not = (v) => verdicts.find((x) => x.verdict === v);
         if (not("in")) {
           /* the ServiceAccount can assume it */

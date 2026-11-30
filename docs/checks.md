@@ -287,7 +287,8 @@ Validators: `manifest_contract`, `k8s_manifest`, `iam_contract`.
 **Reports without blocking:** a manifest that pulls in a whole ConfigMap or Secret with `envFrom`,
 whose keys cannot be checked; a role annotated onto a ServiceAccount whose trust this check does not
 follow (a module output, a variable, a `jsonencode` of a local, a policy document in another
-directory) or read (a `:sub` under another operator; a statement, effect or condition not written out),
+directory) or read (a `:sub` under another operator; a statement, effect or condition not written out; a document
+pulled in, a statement of which shares a `sid` with another's, since one of them replaces the other),
 named by role as not read, which blocks in factory mode; a managed-policy name this check does not recognise and cannot show is
 a near miss for a real one; a YAML file none of the three read — a Helm or Go template, or one that
 does not parse — named by file. A file is a template when an unquoted `{{ … }}` stands where YAML

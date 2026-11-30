@@ -689,7 +689,8 @@ test("a trust whose statements, effect or conditions are not written out is not 
 });
 
 test("a trust that nests or repeats without end is read in no time", () => {
-  for (const t of ['"${', "{", "(", "Statement = [", "statement {\n", '"a${"', "StringEquals = {\n", "a = {}\n", "<<", 'a "b" ']) {
+  const heredocs = ["x = <<A\n", "x = <<A\n${\n", "${<<A\n", "x = <<A\n${\nA\n", "x = <<A\n{\nA\n", "x = <<A\n${1}/*\nA\n", '<<A\n"\n', "<<A\n$${", "${{<<A\nA\n}}\n", "<<A\n${<<A\nA\n"];
+  for (const t of ['"${', "{", "(", "Statement = [", "statement {\n", '"a${"', "StringEquals = {\n", "a = {}\n", "<<", 'a "b" ', ...heredocs]) {
     const started = Date.now();
     verdictOf(`resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = jsonencode({ Statement = [{ Action = "sts:AssumeRoleWithWebIdentity", Principal = { Federated = "x" }, Condition = { ${t.repeat(30_000)} } }] })\n}\n`);
     assert.ok(Date.now() - started < 5000, `${t}: ${Date.now() - started} ms`);
@@ -908,4 +909,93 @@ test("a provider that is commented out is not one", () => {
   assert.equal(note(OIDC), false);
   assert.equal(note(OIDC.split("\n").map((l) => `# ${l}`).join("\n") + "\n"), true);
   assert.equal(note(`/*\n${OIDC}*/\n`), true);
+});
+
+// From the review of 5bc1b82.
+test("a heredoc is left alone, whatever it holds", () => {
+  const right = inlineOf(allowInline());
+  const wrong = inlineOf(allowInline().replace("app-web", "other"));
+  const data = (line, open = "<<EOF", close = "EOF") => `resource "aws_instance" "x" {\n  user_data = ${open}\n#!/bin/bash\n${line}\n${close}\n}\n`;
+  const other = 'resource "aws_iam_role" "first" {\n  name = "first"\n  assume_role_policy = jsonencode({})\n}\n';
+  const lines = ["ls /tmp/*", "cp /a/* /b/*", "for f in /x/*; do", "# it's", 'echo "', "echo '{'", "curl http://x//y", "cat <<END", "cat <<END\nEOFX\nEND", "a ${b} /*", "a $${b /*", "x = {", "${/* a } comment */ 1} /*", '${"}"} /*', '${join("", [<<EOF\nEOF\n])} /*'];
+  for (const line of lines) {
+    for (const [open, close] of [["<<EOF", "EOF"], ["<<-EOF", "    EOF"], ["<<EOF", "EOF  "], ["<<EOF\r", "EOF\r"]]) {
+      const d = data(line, open, close);
+      isBlocked(d + wrong, /pins default:other/);
+      isClean(d + right);
+      isBlocked(other + d + wrong, /pins default:other/);
+      isClean(other + d + right);
+    }
+  }
+  // What follows it is the file's again, its comments too.
+  isBlocked(data("ls /tmp/*") + other + `/*\n${right}*/\n`, /define/);
+  isBlocked(data("x */") + other + `/*\n${right}*/\n`, /define/);
+  // One that only looks like one, in a comment or a string.
+  for (const no of ["# <<EOF\n", "// x <<EOF\n", "/* <<EOF\n*/", 'locals {\n  x = "<<EOF"\n}\n']) {
+    isBlocked(no + other + `/*\n${right}*/\n`, /define/);
+    isClean(no + right);
+  }
+  // A role's own count, after one, and not in one.
+  const role = (body) => right.replace('  name = "app"\n', `  name = "app"\n${body}`);
+  isBlocked(role("  description = <<EOT\n/tmp/*\nEOT\n  count = 0\n"), /define/);
+  isClean(role("  description = <<EOT\n  count = 0\nEOT\n"));
+  // A policy written in one, and a comment in an interpolation of it.
+  const json = (sa) => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = <<EOF\n{"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity", "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/oidc.example"}, "Condition": {"StringEquals": {"o:sub": "system:serviceaccount:default:${sa}"}}}]}\nEOF\n}\n`;
+  isClean(json("app-web"));
+  isBlocked(json("other"), /pins default:other/);
+  const encoded = (statement) => `resource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = <<EOF\n\${jsonencode({\n  Statement = [${statement}]\n})}\nEOF\n}\n`;
+  isClean(encoded(allowInline({ extra: '# Effect = "Deny"' })));
+  isBlocked(encoded(allowInline({ action: '# Action = "sts:AssumeRoleWithWebIdentity"\n  Action = "sts:AssumeRole"' })), /allows sts:AssumeRole rather than/);
+});
+
+test("statements of two documents that share a sid are not read, and those that do not are", () => {
+  const more = (...sts) => `data "aws_iam_policy_document" "o" {\n${sts.join("")}}\n`;
+  const doc = (how, own, theirs) => docOf(`${how} = [data.aws_iam_policy_document.o.json]\n`, own) + more(theirs);
+  const right = (s) => allowDoc({ extra: s === null ? "" : `sid = ${s}` });
+  const wrong = (s) => right(s).replace("app-web", "other");
+  const deny = (s) => right(s).replace("statement {\n", 'statement {\n effect = "Deny"\n');
+  for (const how of ["source_policy_documents", "override_policy_documents"]) {
+    for (const [a, b] of [[right, wrong], [wrong, right], [right, deny], [deny, right], [wrong, wrong]]) {
+      isNotRead(doc(how, a('"A"'), b('"A"')), /share a sid/);
+      // One that is not a literal may be the same.
+      isNotRead(doc(how, a('"A"'), b("var.sid")), /share a sid/);
+      isNotRead(doc(how, a('"A${var.x}"'), b('"A"')), /share a sid/);
+    }
+    for (const [x, y] of [['"A"', '"B"'], ['"A"', null], [null, '"A"'], [null, null], ['""', '""'], ['"A"', '"a"']]) {
+      isClean(doc(how, right(x), wrong(y)));
+      isClean(doc(how, wrong(x), right(y)));
+      isBlocked(doc(how, wrong(x), wrong(y)), /pins default:other/);
+      isBlocked(doc(how, right(x), deny(y)), /refuses ServiceAccount/);
+    }
+  }
+  for (const how of ["source_json", "override_json"]) isNotRead(docOf(`${how} = data.aws_iam_policy_document.o.json\n`, right('"A"')) + more(wrong('"A"')), /share a sid/);
+  // Two that are pulled in, the first of them the right one.
+  const two = (x, y) => docOf("override_policy_documents = [data.aws_iam_policy_document.o.json, data.aws_iam_policy_document.p.json]\n") + more(right(x)) + more(wrong(y)).replace('"o"', '"p"');
+  isNotRead(two('"A"', '"A"'), /share a sid/);
+  isClean(two('"A"', '"B"'));
+  // In one document, it is that document's.
+  isClean(docOf(right('"A"'), wrong('"B"')));
+  // A Deny an override that is not read may replace.
+  isNotRead(docOf("override_policy_documents = [module.o.json]\n", right('"A"'), deny('"D"')));
+  isBlocked(docOf("override_policy_documents = [module.o.json]\n", right('"A"'), deny(null)), /refuses ServiceAccount/);
+});
+
+// From the reviewer's comment on 5bc1b82.
+test("a role's name is its own, and not one nested in it", () => {
+  const role = (label, body) => `resource "aws_iam_role" "${label}" {\n${body}  assume_role_policy = jsonencode({ Statement = [${allowInline()}] })\n}\n`;
+  for (const nested of ['  inline_policy {\n    name = "x"\n  }\n', '  dynamic "inline_policy" {\n    for_each = toset(["x"])\n    content {\n      name = inline_policy.value\n    }\n  }\n', '  tags = { name = "x" }\n', "  description = <<EOT\n  name = \"x\"\nEOT\n"]) {
+    isClean(role("r", `${nested}  name = "app"\n`));
+    isClean(role("r", `  name = "app"\n${nested}`));
+    isBlocked(role("r", `${nested.replace(/"x"|inline_policy\.value/, '"app"')}  name = "x"\n`), /define/);
+    isClean(role("r", `  for_each = toset(["app", "x"])\n${nested}  name = each.key\n`));
+    isBlocked(role("r", `  for_each = toset(["y", "x"])\n${nested}  name = each.key\n`), /define/);
+  }
+  isBlocked(role("r", '  inline_policy {\n    name = "app"\n  }\n'), /define/);
+});
+
+test("a document pulled in under two of its keys is read under each", () => {
+  const keyed = (a, b) => docOf('source_policy_documents = [data.aws_iam_policy_document.o["a"].json, data.aws_iam_policy_document.o["b"].json]\n') + `data "aws_iam_policy_document" "o" {\n for_each = { a = "${a}", b = "${b}" }\n ${allowDoc().replace("default:app-web", "default:${each.value}")}}\n`;
+  isClean(keyed("app-web", "x"));
+  isClean(keyed("x", "app-web"));
+  isBlocked(keyed("x", "y"), /pins default:x, default:y/);
 });

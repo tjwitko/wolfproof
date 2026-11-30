@@ -1324,7 +1324,8 @@ A trust is judged by its statements, inline and in documents alike. Can turn a p
 condition on the `:sub` has to allow the ServiceAccount, a trust with only `Deny` statements lets nobody
 in, and a `Deny` that covers the ServiceAccount keeps it out. A `:sub` under an operator this does not
 read (`StringNotEquals`), or a statement, effect or condition that is not written out, is reported as
-not read.
+not read. So is a document that pulls in another whose statement shares a `sid` with one of its own,
+where one replaces the other.
 
 A configuration using `terraform-aws-modules/eks`, which creates the cluster's OIDC provider while
 `enable_irsa` is on, or any other module, is no longer told it has no
