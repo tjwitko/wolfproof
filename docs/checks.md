@@ -489,8 +489,11 @@ osv-scanner reads none of it: a reference with no version takes the one the near
 `PropertyGroup` or a `Directory.Build.props` above it sets. A floating version (`*`, `13.*`) or a
 range with no lower bound (`[,3.8)`) restores the newest version on the day, so with no lockfile it
 was not what was checked, and blocks, named. A reference whose version this cannot read blocks,
-named, rather than passing unchecked. A `packages.lock.json` is scanned as it is, transitive packages
-included, and covers the project file beside it. Without one a project file's transitive packages
+named, rather than passing unchecked. A reference a `.props` or
+`.targets` file holds (`Directory.Build.props`, or one that is imported), and a `GlobalPackageReference`,
+is that file's. A version a condition chooses is checked at each it may be. A `packages.lock.json` is
+scanned as it is, transitive packages included, and covers the references of the project file beside it
+that it holds. A manifest that does not parse, and Paket's, are named as not read, and block. Without one a project file's transitive packages
 are not checked, and an advisory names it (not-checked, so it blocks in factory mode). Commit one with
 `RestorePackagesWithLockFile`. A [snapshot](configuration.md#known-findings) can hold each finding.
 
