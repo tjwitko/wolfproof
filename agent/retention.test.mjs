@@ -1020,3 +1020,22 @@ test("a constant of a parameter's name, a model's field, no expiry at all, and a
     assert.deepEqual(expiryFindings(retentionFailures(dir, { requiredDays: 90 })), []);
   });
 });
+
+// From the reviewer's comment on 1cf0fab: a sessions table that expires by the same attribute name.
+test("a short write that may be another table's is not said to destroy these records, and has a way out", () => {
+  const sessions = (attr) => `\nresource "aws_dynamodb_table" "sessions" {\n  name = "sessions"\n  hash_key = "id"\n  ttl {\n    attribute_name = "${attr}"\n    enabled = true\n  }\n}\n`;
+  const orders = 'import time\n\n\ndef order(o):\n    return {"order_id": o, "expires_at": int(time.time()) + 90 * 86400}\n';
+  const session = (attr, n = 3600) => `import time\n\n\ndef session(i):\n    return {"id": i, "${attr}": int(time.time()) + ${n}}\n`;
+  const check = (tf, files) => run({ "terraform/main.tf": ORDERS_TF + tf, "app/orders.py": orders, ...files }, (dir) => expiryFindings(retentionFailures(dir, { requiredDays: 90 })));
+  const shared = check(sessions("expires_at"), { "app/sessions.py": session("expires_at") });
+  assert.equal(shared.length, 1);
+  assert.match(shared[0], /deletes items on a horizon this check could not establish — the shortest write of `expires_at` expires an item after .* and table "sessions" expires by an attribute of the same name\. .* give each table's TTL an attribute name of its own/);
+  assert.doesNotMatch(shared[0], /destroys records/);
+  // Named apart, as the finding says: clear.
+  assert.deepEqual(check(sessions("session_expiry"), { "app/sessions.py": session("session_expiry") }), []);
+  // Shared, and every write long enough: clear.
+  assert.deepEqual(check(sessions("expires_at"), { "app/sessions.py": session("expires_at", 91 * 86400) }), []);
+  // No other table has it: the write is taken for this table's, and the finding says what it counts.
+  const alone = check("", { "app/sessions.py": session("expires_at") });
+  assert.match(alone[0], /destroys records before .* Every write of `expires_at` in the project's source counts/);
+});

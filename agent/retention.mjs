@@ -306,25 +306,31 @@ export function checkRetention(projectDir, { requiredDays } = {}) {
   // block names (agent/ttl-horizon.mjs), and judged as a lifecycle rule is. Where no horizon can be
   // read, the TTL still blocks, saying that, and not that records are destroyed early: it may delete
   // them sooner, and this check does not know.
-  for (const r of hclResources(tfText, /^aws_dynamodb_table$/)) {
-    if (NOT_A_RECORD_STORE.test(r.label)) continue;
-    for (const ttl of hclBlocks(r.body, "ttl")) {
-      if (hclBool(ttl, "enabled") !== true) continue;
-      const what = `DynamoDB TTL on table "${r.label}"`;
-      const ref = /\battribute_name\s*=\s*var\.(\w+)/.exec(ttl);
-      const attr = hclAttr(ttl, "attribute_name") ?? (ref && vars.has(ref[1]) ? String(vars.get(ref[1])) : null);
-      if (!attr) {
-        deleters.push({ what, horizonDays: null, unestablished: true, attr: null, detail: "its attribute_name could not be read, so where the expiry is written is not known" });
-        continue;
-      }
-      const h = ttlHorizon(projectDir, attr);
-      const where = h.writes.map((w) => `${w.file}:${w.line}`).join(", ");
-      deleters.push(
-        h.days === null
-          ? { what, horizonDays: null, unestablished: true, attr, detail: h.why }
-          : { what, horizonDays: round(h.days), attr, detail: `items expire ${humanDays(round(h.days))} after they are written, by \`${attr}\` as the application writes it (${where})` }
-      );
+  const ttls = hclResources(tfText, /^aws_dynamodb_table$/).flatMap((r) =>
+    hclBlocks(r.body, "ttl")
+      .filter((ttl) => hclBool(ttl, "enabled") === true)
+      .map((ttl) => {
+        const ref = /\battribute_name\s*=\s*var\.(\w+)/.exec(ttl);
+        return { label: r.label, attr: hclAttr(ttl, "attribute_name") ?? (ref && vars.has(ref[1]) ? String(vars.get(ref[1])) : null) };
+      })
+  );
+  for (const { label, attr } of ttls) {
+    if (NOT_A_RECORD_STORE.test(label)) continue;
+    const what = `DynamoDB TTL on table "${label}"`;
+    if (!attr) {
+      deleters.push({ what, horizonDays: null, unestablished: true, attr: null, detail: "its attribute_name could not be read, so where the expiry is written is not known" });
+      continue;
     }
+    const h = ttlHorizon(projectDir, attr);
+    const where = h.writes.map((w) => `${w.file}:${w.line}`).join(", ");
+    // A write names the attribute and not the table, so another table that expires by the same name
+    // (a sessions table, which is no record store) may be the one a short write belongs to.
+    const shared = [...new Set(ttls.filter((t) => t.attr === attr && t.label !== label).map((t) => t.label))];
+    deleters.push(
+      h.days === null
+        ? { what, horizonDays: null, unestablished: true, attr, detail: h.why }
+        : { what, horizonDays: round(h.days), attr, shared, where, detail: `items expire ${humanDays(round(h.days))} after they are written, by \`${attr}\` as the application writes it (${where})` }
+    );
   }
 
   // --- S3 lifecycle expiration -------------------------------------------
@@ -514,10 +520,24 @@ export function retentionFailures(projectDir, { requiredDays } = {}) {
       );
       continue;
     }
+    // Short by a write that may be another table's: not known to destroy these records, and not known
+    // not to.
+    if (d.shared?.length) {
+      const tables = d.shared.map((t) => `"${t}"`).join(", ");
+      failures.push(
+        `retention: ${d.what} deletes items on a horizon this check could not establish — the shortest write of \`${d.attr}\` expires an item after ${humanDays(d.horizonDays)} (${d.where}), and ` +
+          `${d.shared.length === 1 ? `table ${tables} expires` : `tables ${tables} expire`} by an attribute of the same name. A write is matched by the ` +
+          `attribute's name and not by its table, so which of them the shortest write belongs to is not known. ` +
+          `The task requires records to be kept for ${need}. To clear this, give each table's TTL an attribute ` +
+          `name of its own, in the Terraform and where it is written.`
+      );
+      continue;
+    }
     failures.push(
       `retention: ${d.what} destroys records before the ${need} the task requires — ${d.detail}. ` +
         `Retention is not a property of the application: the records are gone whatever the API does or ` +
-        `does not offer, and a dispute raised years later is exactly the case this requirement exists for.`
+        `does not offer, and a dispute raised years later is exactly the case this requirement exists for.` +
+        (d.attr ? ` Every write of \`${d.attr}\` in the project's source counts: if the short one is not an item of this table, name the attribute differently there.` : "")
     );
   }
 

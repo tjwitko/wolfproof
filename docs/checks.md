@@ -368,7 +368,9 @@ passed to a function, leaves the horizon not established, since a write through 
 those read, and so does a file over 512 KB, or one that could not be read, that mentions either. A key built any other way, or a field an ORM or serializer maps to the attribute under
 another name (`expiresAt`), is not read: a pass means every write of those kinds was read, not every
 writer there is. The shortest write counts, and at or beyond the period records are kept for it and
-then deleted; a shorter one blocks, and so does a TTL with no horizon to read, saying what would
+then deleted; a shorter one blocks. A write is matched by the attribute's name, not by its table: where
+another table's TTL has the same attribute, a shorter write is reported as not established, and blocks
+until each has a name of its own. So does a TTL with no horizon to read, saying what would
 make it readable.
 
 A test suite that cannot be started on this machine — no toolchain, dependencies not installed,
