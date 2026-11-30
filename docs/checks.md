@@ -276,12 +276,20 @@ Validators: `manifest_contract`, `k8s_manifest`, `iam_contract`.
 - an application that serves a health endpoint from containers that declare no probe
 - an IRSA role that the annotated ServiceAccount cannot assume; an IRSA annotation that is not a
   role ARN; a trust policy that names a ServiceAccount that does not exist; an annotation naming a
-  role the project does not define
+  role the project does not define. A role's trust is read where it is written: inline in
+  `assume_role_policy`, or in the `data "aws_iam_policy_document"` it names in the role's own
+  directory, including one indexed by a `for_each` key or a `count` index, whose `each.key` in a
+  `:sub` condition is that key. An `Allow` statement lets the account in when every condition of it on
+  the `:sub` holds (`StringEquals`, `StringEqualsIgnoreCase`, `StringLike`) and no `Deny` covers it
 - an attached AWS managed policy that does not exist, which `terraform plan` cannot see because it
   does not resolve managed-policy ARNs — the plan is clean and `apply` fails
 
 **Reports without blocking:** a manifest that pulls in a whole ConfigMap or Secret with `envFrom`,
-whose keys cannot be checked; a managed-policy name this check does not recognise and cannot show is
+whose keys cannot be checked; a role annotated onto a ServiceAccount whose trust this check does not
+follow (a module output, a variable, a `jsonencode` of a local, a policy document in another
+directory) or read (a `:sub` under another operator; a statement, effect or condition not written out; a document
+pulled in, a statement of which shares a `sid` with another's, since one of them replaces the other),
+named by role as not read, which blocks in factory mode; a managed-policy name this check does not recognise and cannot show is
 a near miss for a real one; a YAML file none of the three read — a Helm or Go template, or one that
 does not parse — named by file. A file is a template when an unquoted `{{ … }}` stands where YAML
 expects a key, a value or a list item, which is decided from the parsed document: `{{` in a comment,
