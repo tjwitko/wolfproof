@@ -359,8 +359,10 @@ in the file is the same expression; a second value, one like `exp -= …`, a par
 of that name, or one unpacked from several, leaves it not established too.
 
 A write is read where its key is the attribute's name written out, or a name the application
-source gives it (`TTL_ATTR = "expires_at"`, or under another by `import { TTL_KEY as k }`; one as common
-as `name` counts in its own file, its Go package and where it is imported), then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
+source gives it (`TTL_ATTR = "expires_at"`, or under another by `import { TTL_KEY as k }` or
+`const { TTL_KEY: k } = require(…)`; one as common as `name` counts in its own file, its Go package and
+where it is imported, an alias in its own file and where it or that file is imported, and an argument's or
+a parameter's default in its own file), then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
 `[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`, and a property of that name (`order.expires_at = …`), a shorthand
 property (`{ id, expires_at }`), a parameter's default that is a time and a field's default
 (`expires_at: int = Field(default_factory=…)`) are writes. One changed in place
@@ -372,8 +374,8 @@ The name in quotes, or a constant holding it, used in any other way leaves the h
 since a write through it may not be among those read: handed to a call (`setattr(o, "expires_at", v)`,
 `Map.of("expires_at", v)`), or in an update expression (`SET expires_at = :e`, or `SET #e = :e` with
 `ExpressionAttributeNames={"#e": "expires_at"}`). Reading it is not such a use: `row["expires_at"]`,
-`row.get("expires_at")`, a local given one (`expires_at = int(row["expires_at"])`), a filter, a list of
-names. So does a mention in a language whose expressions
+`row.get("expires_at")`, a local given one (`expires_at = int(row["expires_at"])`, or
+`const { expires_at } = row` with no default, not from a module), a filter, a list of names. So does a mention in a language whose expressions
 this does not read (Kotlin, Rust, Scala, Ruby, PHP and others), a source file that could not be read, or
 one over 8 MB that mentions it. A shell script is not read: a table's TTL is configured there by the same
 name, and an item written with the AWS CLI is not seen. A key built any other way, or a field a mapper gives the attribute's name

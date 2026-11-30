@@ -1413,3 +1413,126 @@ test("a directory that cannot be listed leaves the horizon not established, unle
   for (const git of [false, true]) assert.match(find({}, git)[0] ?? "", /could not establish — hidden\/ could not be read/);
   assert.deepEqual(find({ ".gitignore": "hidden/\n" }, true), []);
 });
+
+// From the seventh review: a row read by taking it apart; a keyword argument taken for a variable; an
+// alias that is imported on.
+const JS_90 = "Math.floor(Date.now() / 1000) + 90 * 86400";
+
+test("a name taken from an object is a read of it, where what it is put in is written shorthand", () => {
+  for (const b of [
+    "const { id, expires_at } = row;\nexport const a = { id, expires_at };",
+    "export function a(row) {\n  const { id, expires_at } = row;\n  return { id, expires_at };\n}",
+    "export async function a(req, res) {\n  const { Item: { expires_at } } = await get(req.id);\n  res.json({ expires_at });\n}",
+    "export const a = ({ id, expires_at }) => ({ id, expires_at });",
+    "export function a({ id, expires_at }) {\n  return { id, expires_at };\n}",
+    "class R {\n  a({ id, expires_at }) {\n    return { id, expires_at };\n  }\n}",
+    "export const a = async ({ Item: { id, expires_at } }, other) => ({ id, expires_at });",
+    "export const a = rows.map(({ id, expires_at }) => ({ id, expires_at }));",
+    "for (const { id, expires_at } of rows) out.push({ id, expires_at });",
+    "const { id, expires_at = null } = row;\nexport const a = { id, expires_at };",
+    "const { id, expires_at: exp } = row;\nexport const a = { id, expires_at: exp };",
+    "const { id, expires_at } = row;\nexport const a = { id, expires_at: expires_at };",
+    "const { id, expires_at } = row;\ncopy.expires_at = expires_at;",
+    "let expires_at;\n({ id, expires_at } = row);\nexport const a = { id, expires_at };",
+    "export const a = ({ id, expires_at } = {}) => ({ id, expires_at });",
+    // Beside the writer in the same file.
+    `export const a = ({ id, expires_at }) => ({ id, expires_at });\nexport function w(id) {\n  const expires_at = ${JS_90};\n  put({ id, expires_at });\n}`,
+  ]) keptIn({ ...KEPT_90, "src/b.js": `${b}\n` });
+  for (const b of [
+    "export function a(row: Row) {\n  const { id, expires_at }: Row = row;\n  return { id, expires_at };\n}",
+    "export const a = ({ id, expires_at }: Row): Out => ({ id, expires_at });",
+    "export function a({ id, expires_at }: { id: string; expires_at: number }): Out {\n  return { id, expires_at };\n}",
+  ]) keptIn({ ...KEPT_90, "src/b.ts": `${b}\n` });
+  // The object it is taken from is written where it is built, and a default is.
+  for (const b of [
+    `export const a = ({ id, expires_at }) => put({ id, expires_at });\na({ id: 1, expires_at: ${JS_DAY} });`,
+    `const { id, expires_at = ${JS_DAY} } = row;\nput({ id, expires_at });`,
+    `export function a({ id, expires_at = ${JS_DAY} }) {\n  put({ id, expires_at });\n}`,
+    `export const a = ({ id, expires_at = soon() }) => put({ id, expires_at });`,
+    `const { Item: { id } = { expires_at: ${JS_DAY} } } = row;`,
+    "export function a(id, expires_at) {\n  put({ id, expires_at });\n}",
+    "export const a = (id, expires_at) => put({ id, expires_at });",
+    "export const a = (expires_at) => put({ expires_at });\nexport const r = ({ expires_at }) => ({ expires_at });",
+    "export const a = (id = f(), expires_at) => put({ expires_at });\nexport const r = ({ expires_at }) => ({ expires_at });",
+    "const { ttl: expires_at } = compute();\nput({ id, expires_at });",
+    "const { ttl: [expires_at] } = compute();\nput({ expires_at });\nconst { id, expires_at: x } = row;",
+    "const { ttl: [expires_at] } = compute();\nput({ expires_at });\nfor (const { expires_at } of rows) show({ expires_at });",
+    "const [id, expires_at] = compute();\nput({ id, expires_at });\nfor (const { expires_at } of rows) show({ expires_at });",
+    'import { expires_at } from "./limits.js";\nput({ id, expires_at });',
+    'const { expires_at } = require("./limits.js");\nput({ id, expires_at });',
+    'const { expires_at } = await import("./limits.js");\nput({ id, expires_at });',
+    "const { expires_at } = row;\nput({ id, expires_at: expires_at + 5 });",
+    "let { expires_at } = row;\nexpires_at -= 89 * 86400;\nput({ id, expires_at });",
+    `let { expires_at } = row;\nexpires_at = ${JS_DAY};\nput({ id, expires_at });`,
+    `export const a = ({ id, expires_at }) => ({ id, expires_at });\nexport function w(id) {\n  const expires_at = ${JS_DAY};\n  put({ id, expires_at });\n}`,
+  ]) oneDay({ "src/b.js": `${b}\n` }, b);
+});
+
+test("an argument, and a parameter's default, do not name the attribute in another file", () => {
+  const u = { "app/u.py": "def u(attribute_name):\n    return q(attribute_name)\n" };
+  for (const files of [
+    { ...u, "app/t.py": 'class M:\n    ttl = TimeToLive(attribute_name="expires_at")\n' },
+    { ...u, "app/t.py": 'enable(\n    table="t",\n    attribute_name="expires_at",\n)\n' },
+    { "app/u.py": "def u(ttl_key):\n    return q(ttl_key)\n", "app/t.py": 'def r(row, ttl_key="expires_at"):\n    return row[ttl_key]\n' },
+    { "src/u.js": "export const u = (ttlKey) => q(ttlKey);\n", "src/t.js": 'export const r = (row, ttlKey = "expires_at") => row[ttlKey];\n' },
+    { "src/u.js": "export const u = (ttlKey) => q(ttlKey);\n", "src/t.js": 'export function r(row, { ttlKey = "expires_at" } = {}) {\n  return row[ttlKey];\n}\n' },
+  ]) keptIn({ ...KEPT_90, ...files });
+  for (const files of [
+    // In its own function it does.
+    { "app/t.py": `import time\n\n\ndef w(item, ttl_key="expires_at"):\n    item[ttl_key] = ${PY_DAY}\n` },
+    { "src/t.js": `export const w = (item, ttlKey = "expires_at") => {\n  item[ttlKey] = ${JS_DAY};\n};\n` },
+    { "src/t.js": `export function w(item, { ttlKey = "expires_at" } = {}) {\n  item[ttlKey] = ${JS_DAY};\n}\n` },
+    { "app/t.py": 'def w(item, v, ttl_key="expires_at"):\n    helper(item, ttl_key, v)\n' },
+    { "src/t.js": 'export const w = (item, v, ttlKey = "expires_at") => helper(item, ttlKey, v);\n' },
+    // Where it becomes a property, the property has the name.
+    { "app/t.py": 'class K:\n    def __init__(self, ttl_key="expires_at"):\n        self.ttl_key = ttl_key\n', "app/b.py": `import time\nb = {cfg.ttl_key: ${PY_DAY}}\n` },
+    { "src/t.ts": 'export class K {\n  constructor(readonly ttlKey = "expires_at") {}\n}\n', "src/b.ts": `item[cfg.ttlKey] = ${JS_DAY};\n` },
+    { "src/T.cs": 'public record Keys(string TtlKey = "expires_at");\n', "src/B.cs": "item[keys.TtlKey] = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds();\n" },
+    // Handed to a call that is not known to name a table's attribute.
+    { "app/t.py": 'TABLE = Table(ttl_key="expires_at")\n' },
+    // An assignment, in brackets or not, still counts.
+    { "app/t.py": 'class K:\n    ttl_key = "expires_at"\n', "app/b.py": `import time\nfrom t import K\nb = {K.ttl_key: ${PY_DAY}}\n` },
+    { "app/t.py": 'if (ttl_key := "expires_at"):\n    pass\n', "app/b.py": `import time\nfrom t import ttl_key\nb = {ttl_key: ${PY_DAY}}\n` },
+  ]) oneDay(files);
+});
+
+test("an alias counts where it is imported from the file that gives it, and a renamed import in its own", () => {
+  const jsKey = { "src/k.js": 'export const TTL_KEY = "expires_at";\n' };
+  const pyKey = { "k.py": 'TTL_KEY = "expires_at"\n' };
+  const index = { ...jsKey, "src/m.js": 'export { TTL_KEY as ttlName } from "./k.js";\n' };
+  const m = { ...pyKey, "m.py": "from k import TTL_KEY as tk\n" };
+  const js = (day) => [
+    { ...index, "src/b.js": `import { ttlName } from "./m.js";\nitem[ttlName] = ${day};\n` },
+    { ...index, "src/b.js": `import { ttlName as z } from "./m.js";\nexport const b = { [z]: ${day} };\n` },
+    { ...index, "src/b.js": `import * as M from "./m.js";\nexport const b = { [M.ttlName]: ${day} };\n` },
+    { ...index, "src/b.js": `const { ttlName } = require("./m");\nexport const b = { [ttlName]: ${day} };\n` },
+    { ...jsKey, "src/m/index.js": 'export { TTL_KEY as ttlName } from "../k.js";\n', "src/b.js": `import * as M from "./m";\nitem[M.ttlName] = ${day};\n` },
+    { ...jsKey, "src/m.js": 'import { TTL_KEY as ttlName } from "./k.js";\nexport { ttlName };\n', "src/b.js": `import { ttlName } from "./m.js";\nitem[ttlName] = ${day};\n` },
+    { "src/k.js": 'const ttlKey = "expires_at";\nmodule.exports = { ttlKey };\n'.replace("module.exports = { ttlKey };\n", "export { ttlKey };\n"), "src/b.js": `const { ttlKey: k } = require("./k.js");\nexport const b = { [k]: ${day} };\n` },
+    { ...jsKey, "src/b.js": `const { OTHER, TTL_KEY: k } = await import("./k.js");\nitem[k] = ${day};\n` },
+    { ...jsKey, "src/b.js": `import * as K from "./k.js";\nconst {\n  TTL_KEY: k,\n} = K;\nitem[k] = ${day};\n` },
+  ];
+  const py = (day) => [
+    { ...m, "b.py": `import time\nfrom m import tk\nb = {tk: ${day}}\n` },
+    { ...m, "b.py": `import time\nfrom m import tk as z\nb = {z: ${day}}\n` },
+    { ...m, "b.py": `import time\nimport m\nb = {m.tk: ${day}}\n` },
+    { ...m, "b.py": `import time\nfrom m import *\nb = {tk: ${day}}\n` },
+  ];
+  for (const files of [...js(JS_DAY), ...py(PY_DAY)]) oneDay(files);
+  for (const files of [...js(JS_90), ...py("int(time.time()) + 90 * 86400")]) keptIn({ ...KEPT_90, ...files });
+  // Another thing of that name, in a file that does not import it.
+  for (const files of [
+    { ...index, "src/b.js": "const ttlName = pick();\nitem[ttlName] = 5;\n" },
+    { ...m, "b.py": "tk = pick()\nb = {tk: 5}\n" },
+    { ...jsKey, "src/m.js": 'const { TTL_KEY: k } = require("./k.js");\n', "src/b.js": "const m = { [k]: 1, k: 2 };\n" },
+  ]) keptIn({ ...KEPT_90, ...files });
+});
+
+test("patterns that nest without end are read in no time", () => {
+  for (const t of ["{ expires_at, ", "({ expires_at, ", "[{ expires_at }, ", "f({ expires_at }) => {", "{ expires_at } = {"]) {
+    const started = Date.now();
+    expiry({ ...KEPT_90, "src/b.js": `${t.repeat(1900)}\n` });
+    expiry({ ...KEPT_90, "src/b.js": `const x = ${t.repeat(900)}${"}".repeat(900)};\n` });
+    assert.ok(Date.now() - started < 3000, `${t}: ${Date.now() - started} ms`);
+  }
+});
