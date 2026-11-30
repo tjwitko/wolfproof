@@ -92,19 +92,35 @@ export function requirementsToCheck(projectDir) {
     return parsed.get(rel);
   };
   // `-r` and `-c` paths are relative to the file that names them, and must stay inside the project.
+  const isUrl = (p) => /^[a-z][a-z0-9+.-]*:\/\//i.test(p);
   const target = (from, p) => {
     const rel = path.posix.normalize(path.posix.join(path.posix.dirname(from), p));
-    return rel.startsWith("../") || path.posix.isAbsolute(p) ? null : rel;
+    return isUrl(p) || rel.startsWith("../") || path.posix.isAbsolute(p) ? null : rel;
+  };
+  const inProject = (from, p) => {
+    const t = target(from, p);
+    return t && existsSync(path.join(projectDir, t)) ? t : null;
+  };
+  // What a file names with -r or -c and this did not read, once each, a URL without its credentials.
+  const notRead = new Map();
+  const leaveOut = (from, inc, why) => {
+    const t = target(from, inc.path);
+    const key = `${inc.type}\0${from}\0${inc.path}`;
+    const reason = why ?? (isUrl(inc.path) ? "a URL, which is not read" : t ? "not found" : "outside the project");
+    if (!notRead.has(key)) notRead.set(key, { manifest: t ?? withoutCredentials(inc.path), checked: [], unresolved: [], pinned: 0, unread: `named by ${from} with ${inc.type === "constraint" ? "-c" : "-r"}, and ${reason}` });
   };
   // The pins a file's constraints make, followed through the constraints files they name.
   const constraintPins = (rel, pins = new Map(), visited = new Set()) => {
     const r = parse(rel);
     for (const inc of r.includes || []) {
       if (inc.type !== "constraint") continue;
-      const c = target(rel, inc.path);
-      if (!c || visited.has(c) || !existsSync(path.join(projectDir, c))) continue;
+      const c = inProject(rel, inc.path);
+      if (!c) leaveOut(rel, inc);
+      if (!c || visited.has(c)) continue;
       visited.add(c);
       const cr = parse(c);
+      // Its pins are not known, so what it constrains is checked at the range's lowest version.
+      if (cr.error) leaveOut(rel, inc, cr.error);
       for (const d of cr.deps || []) {
         const low = d.source?.type === "registry" ? lowestPep440(specifiers(d.spec)) : {};
         if (low.pinned) pins.set(normalName("PyPI", d.name), low.pinned);
@@ -114,16 +130,14 @@ export function requirementsToCheck(projectDir) {
     return pins;
   };
   // The files one `pip install -r <root>` reads: the root and what it names with -r, and what those do.
-  const missing = [];
   const closure = (root) => {
     const files = [root];
     for (let i = 0; i < files.length; i++) {
       for (const inc of parse(files[i]).includes || []) {
         if (inc.type !== "requirement") continue;
-        const t = target(files[i], inc.path);
-        if (t && files.includes(t)) continue;
-        if (t && existsSync(path.join(projectDir, t))) files.push(t);
-        else if (!missing.some((m) => m.from === files[i] && m.path === inc.path)) missing.push({ from: files[i], path: inc.path, t });
+        const t = inProject(files[i], inc.path);
+        if (!t) leaveOut(files[i], inc);
+        else if (!files.includes(t)) files.push(t);
       }
     }
     return files;
@@ -172,8 +186,7 @@ export function requirementsToCheck(projectDir) {
     }
     out.push(entry);
   }
-  for (const m of missing) out.push({ manifest: m.path, checked: [], unresolved: [], pinned: 0, unread: `named by ${m.from} with -r, and ${m.t ? "not found" : "outside the project"}` });
-  return out;
+  return [...out, ...notRead.values()];
 }
 
 /**

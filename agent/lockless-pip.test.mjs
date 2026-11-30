@@ -87,3 +87,22 @@ test("a constraint applies to every file the same install reads, and a file read
   // Files that name each other are each read once.
   assert.deepEqual(inDir({ "requirements.txt": "-r base.txt\nflask>=1\n", "base.txt": "-r requirements.txt\nurllib3>=1.0\n" }, requirementsToCheck).map((e) => e.manifest), ["requirements.txt", "base.txt"]);
 });
+
+// From the reviewer's comments on 792ea71.
+test("an include or a constraints file that was not read is named, by its path in the project and without credentials", () => {
+  const url = (p) => `https://${["u", MARK].join(":")}@host.example/${p}?token=${MARK}`;
+  const unread = (files) => inDir(files, requirementsToCheck).filter((e) => e.unread).map((e) => [e.manifest, e.unread]);
+  for (const [flag, name] of [["-r ", "-r"], ["--requirement=", "-r"], ["-c ", "-c"], ["--constraint ", "-c"]]) {
+    const got = unread({ "requirements.txt": `${flag}${url("reqs.txt")}\nflask>=1\n` });
+    assert.deepEqual(got, [["https://host.example/reqs.txt", `named by requirements.txt with ${name}, and a URL, which is not read`]], flag);
+  }
+  assert.deepEqual(unread({ "svc/requirements.txt": "-r base.txt\n-c pins.txt\n-c ../../out.txt\nflask>=1\n" }), [
+    ["svc/base.txt", "named by svc/requirements.txt with -r, and not found"],
+    ["svc/pins.txt", "named by svc/requirements.txt with -c, and not found"],
+    ["../../out.txt", "named by svc/requirements.txt with -c, and outside the project"],
+  ]);
+  const bad = unread({ "requirements.txt": "-c pins.txt\nflask>=1\n", "pins.txt": "--frobnicate\nflask==2.0\n" });
+  assert.deepEqual(bad, [["pins.txt", "named by requirements.txt with -c, and line 1: an option this rule does not read: --frobnicate"]]);
+  // Once, though two installs read the file that names it.
+  assert.equal(unread({ "requirements.txt": "-c gone.txt\nflask>=1\n", "requirements-dev.txt": "-r requirements.txt\n" }).length, 1);
+});
