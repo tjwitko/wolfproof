@@ -9,7 +9,7 @@ import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
-import { trustStatements, subjectAllowed, denies, podShape } from "./trust-statements.mjs";
+import { trustStatements, subjectAllowed, denies, podShape, ownAttribute, withoutHclComments } from "./trust-statements.mjs";
 import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -259,11 +259,14 @@ function admits(policy, subject, partial) {
 }
 const REFERENCE = "a statement's principal or action is a reference, or is said by what it leaves out";
 
+/** The project's Terraform with its comments blanked: a trust that is commented out is not the role's. */
+const terraformCode = (projectDir) => walkFiles(projectDir, [".tf"]).map((f) => ({ rel: f.rel, text: withoutHclComments(f.text) }));
+
 /** aws_iam_role blocks, with the text of each so its trust policy can be read. */
 function terraformRoles(projectDir) {
   const defaults = variableDefaults(projectDir);
   const roles = [];
-  for (const f of walkFiles(projectDir, [".tf"])) {
+  for (const f of terraformCode(projectDir)) {
     const re = /resource\s+"aws_iam_role"\s+"([\w-]+)"\s*\{/g;
     let m;
     while ((m = re.exec(f.text))) {
@@ -377,7 +380,7 @@ function hclBlocksNamed(text, kind) {
 /** Every `data "aws_iam_policy_document"` block, keyed by its directory and label. */
 function policyDocuments(projectDir) {
   const docs = new Map();
-  for (const f of walkFiles(projectDir, [".tf"])) {
+  for (const f of terraformCode(projectDir)) {
     const re = /data\s+"aws_iam_policy_document"\s+"([\w-]+)"\s*\{/g;
     let m;
     while ((m = re.exec(f.text))) {
@@ -446,7 +449,7 @@ function mapEntries(text) {
  * cannot read (`var.service_accounts`); undefined for a role with neither.
  */
 export function roleKeys(body) {
-  const fe = attrExpression(body, "for_each")?.trim();
+  const fe = ownAttribute(body, "for_each")?.trim();
   if (fe) {
     const list = /^(?:toset\(\s*)?\[([^\]]*)\]\s*\)?$/.exec(fe);
     if (list) {
@@ -458,7 +461,7 @@ export function roleKeys(body) {
     }
     return null;
   }
-  const count = attrExpression(body, "count")?.trim();
+  const count = ownAttribute(body, "count")?.trim();
   if (count) return /^\d+$/.test(count) ? Array.from({ length: Number(count) }, (_, i) => ({ index: String(i) })) : null;
   return undefined;
 }

@@ -36,6 +36,32 @@ function stringEnd(text, i, nested = 0) {
   return text.length;
 }
 
+/** `text` with its HCL comments blanked, each character else at the index it had. */
+export function withoutHclComments(text) {
+  const blank = (t) => t.replace(/[^\n]/g, " ");
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    let end = i + 1;
+    let comment = false;
+    if (c === '"') end = Math.min(stringEnd(text, i) + 1, text.length);
+    else if (c === "#" || (c === "/" && text[i + 1] === "/")) {
+      const eol = text.indexOf("\n", i);
+      end = eol < 0 ? text.length : eol;
+      comment = true;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      end = close < 0 ? text.length : close + 2;
+      comment = true;
+    }
+    if (end <= i) end = i + 1;
+    out += comment ? blank(text.slice(i, end)) : text.slice(i, end);
+    i = end;
+  }
+  return out;
+}
+
 /** Tokens of HCL or JSON: { t: "str" | "word" | a character, v, from, to }, comments left out. */
 function tokenize(text) {
   const out = [];
@@ -152,6 +178,19 @@ function condition(operator, key, list) {
   const about = (v) => v.startsWith("system:") || v.includes("*");
   const sub = suffix !== null ? suffix.toLowerCase() === "sub" : list.unresolved || list.values.some(about) ? null : false;
   return { operator, sub, key: suffix === null ? null : suffix.toLowerCase(), ...list };
+}
+
+/**
+ * The text a block's own attribute is given, at its top level; null when it has none. `text` is the
+ * block's body, or the whole of it (`resource "…" "…" { … }`).
+ */
+export function ownAttribute(text, name) {
+  const tokens = tokenize(text);
+  const first = tokens.findIndex((k) => k.t !== "\n");
+  const whole = /^(?:resource|data)$/.test(tokens[first]?.v ?? "") && tokens[first].t === "word" && tokens[first + 1]?.t === "str" ? tokens.findIndex((k) => k.t === "{") : -1;
+  const found = entries(tokens, whole < 0 ? 0 : whole + 1, whole < 0 ? tokens.length : tokens[whole].end).find((e) => e.name === name && e.value);
+  if (!found || found.value[1] <= found.value[0]) return null;
+  return text.slice(tokens[found.value[0]].from, tokens[found.value[1] - 1].to);
 }
 
 function documentStatement(tokens, [lo, hi], text, source) {

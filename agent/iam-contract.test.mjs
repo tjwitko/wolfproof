@@ -843,3 +843,36 @@ test("a Deny for somebody else does not refuse the pod", () => {
   isBlocked(inlineOf(literal, deny(`Principal = { Federated = ["arn:x", "${mine}"] }`)), /refuses ServiceAccount/);
   isClean(inlineOf(literal, deny(`Principal = { Federated = "${mine}D" }`)));
 });
+
+// From the reviewer's comment on cf69e52.
+test("a for_each or a count is the block's own, and not one nested in it", () => {
+  const role = (head, name = "app") => `resource "aws_iam_role" "app" {\n${head}  name = "${name}"\n  assume_role_policy = jsonencode({ Statement = [${allowInline()}] })\n}\n`;
+  const dynamic = '  dynamic "inline_policy" {\n    for_each = toset(["x", "y"])\n    content {\n      name = inline_policy.value\n    }\n  }\n';
+  for (const head of ["  tags = { count = 0 }\n", "  tags = {\n    count = 0\n  }\n", dynamic, "  # count = 0\n"]) isClean(role(head));
+  isBlocked(role("  count = 0\n"), /name a role this project does not define/);
+  // Its own, after a nested one, is the one read.
+  const keyed = (head) => `resource "aws_iam_role" "app" {\n${head}  for_each = toset(["app-web"])\n  name = "app"\n  assume_role_policy = jsonencode({ Statement = [${allowInline().replace("default:app-web", "default:${each.key}")}] })\n}\n`;
+  isClean(keyed(""));
+  isClean(keyed(dynamic));
+  isBlocked(keyed(dynamic).replace('["app-web"]', '["other"]'), /pins default:other/);
+  // In a document as well.
+  const doc = `data "aws_iam_policy_document" "trust" {\n  dynamic "statement" {\n    for_each = toset(["x"])\n    content {\n      actions = ["s3:GetObject"]\n    }\n  }\n  for_each = { k = "app-web" }\n  ${allowDoc().replace("default:app-web", "default:${each.value}")}}\nresource "aws_iam_role" "app" {\n  name = "app"\n  assume_role_policy = data.aws_iam_policy_document.trust["k"].json\n}\n`;
+  isClean(doc);
+});
+
+test("a commented-out trust is not the role's, and nor is a commented document", () => {
+  const right = `jsonencode({ Statement = [${allowInline().replace(/\n/g, " ").replace(/(Action|Principal|Condition) =/g, ", $1 =")}] })`;
+  const wrong = 'jsonencode({ Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "ec2.amazonaws.com" } }] })';
+  const role = (lines) => `resource "aws_iam_role" "app" {\n  name = "app"\n${lines}}\n`;
+  for (const c of ["  # ", "  // "]) {
+    isBlocked(role(`${c}assume_role_policy = ${right}\n  assume_role_policy = ${wrong}\n`), /trusts the service principal ec2/);
+    isClean(role(`${c}assume_role_policy = ${wrong}\n  assume_role_policy = ${right}\n`));
+    isBlocked(role(`${c}assume_role_policy = data.aws_iam_policy_document.trust.json\n  assume_role_policy = ${wrong}\n`) + docOf(allowDoc()).split("resource ")[0], /trusts the service principal ec2/);
+  }
+  isBlocked(role(`  /* assume_role_policy = ${right} */\n  assume_role_policy = ${wrong}\n`), /trusts the service principal ec2/);
+  // A document that is commented out is not one.
+  const gone = docOf(allowDoc()).split("resource ")[0].trim().split("\n").map((l) => `# ${l}`).join("\n");
+  isNotRead(`${gone}\n${role("  assume_role_policy = data.aws_iam_policy_document.trust.json\n")}`);
+  // Nor one a commented line pulls in.
+  isClean(docOf("# source_policy_documents = [module.deny.json]\n", allowDoc()));
+});
