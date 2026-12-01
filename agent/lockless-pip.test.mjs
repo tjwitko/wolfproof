@@ -214,12 +214,21 @@ test("nothing of a file that is not one of requirements is printed, nor of what 
   for (const [line, why] of [
     [`password: ${MARK}`, "line 1: a requirement this rule does not read"],
     [`--password ${MARK}`, "line 1: an option this rule does not read: --password"],
-    [`--pass_word=${MARK}`, "line 1: an option this rule does not read: --pass"],
+    // From the reviewer's comment on c44c35e: a value may follow an option's name with nothing between.
+    [`-p${MARK}`, "line 1: an option this rule does not read: -p"],
+    [`-pghpABCDEFabcdef ${MARK}`, "line 1: an option this rule does not read: -p"],
+    [`-p ${MARK}`, "line 1: an option this rule does not read: -p"],
+    [`-p=${MARK}`, "line 1: an option this rule does not read: -p"],
+    [`--password=${MARK}`, "line 1: an option this rule does not read: --password"],
+    [`--pass_word=${MARK}`, "line 1: an option this rule does not read"],
+    [`--password${MARK}`, "line 1: an option this rule does not read"],
+    [`--passwordABCDEF ${MARK}`, "line 1: an option this rule does not read"],
+    [`-----BEGIN ${MARK}`, "line 1: an option this rule does not read"],
     [`-e :${MARK}`, "line 1: an editable requirement this rule does not read"],
   ]) {
     const [e] = inDir({ "requirements.txt": `${line}\n` }, requirementsToCheck);
-    assert.equal(e.unread, why);
-    assert.ok(!JSON.stringify(e).includes(MARK), line);
+    assert.equal(e.unread, why, line);
+    assert.ok(!JSON.stringify(e).includes(MARK) && !/ABCDEF/.test(JSON.stringify(e)), line);
   }
 });
 
