@@ -1367,6 +1367,11 @@ through the CLI:
 | `requirements.txt` holding `flask>=0.1` and `jinja2`, at the root or in `svc/` | exit 0, no line about either | exit 0; flask checked at 0.1, its high CVEs reported without blocking; `jinja2` named as not checked |
 | `idna<2` and `lib @ git+https://<user>:<token>@github.com/corp/lib.git@v1.0.0` | exit 0, nothing | exit 0; both named as not checked, the reference without its credentials |
 
+A requirements file by another name is a dependency manifest too. With `requirements-dev.txt` or
+`requirements/dev.txt` as a project's only one, the dependency check was "not applicable" and nothing in it
+was scanned. Now it runs: its CVEs are reported as any unlocked requirements file's are, without blocking,
+and one that does not pin every requirement blocks, as below.
+
 Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, six
 have a requirements file. Five pin every requirement and are unchanged. netbox's
 `base_requirements.txt` lists 43 names with no version and two ranges (no high CVE at their lowest

@@ -55,7 +55,7 @@ function gate(files, { links = {}, factory = false } = {}) {
     }
     const deps = (xs) => (xs || []).map((x) => (typeof x === "string" ? x : x.message)).filter((m) => m.startsWith("check_dependencies"));
     assert.ok(doc, `no verdict: ${r.stdout}${r.stderr}`.slice(0, 800));
-    return { out: `${r.stdout}${r.stderr}`, findings: deps(doc?.findings), advisories: deps(doc?.advisories) };
+    return { notApplicable: (doc.notApplicable || []).map((n) => n.tool), out: `${r.stdout}${r.stderr}`, findings: deps(doc?.findings), advisories: deps(doc?.advisories) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -143,4 +143,35 @@ test("a requirements.txt that is a link, and a pin in a file osv-scanner does no
   assert.match(both.advisories.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING/m);
   const out = gate({ "app.py": "print(1)\n" }, { links: { "requirements.txt": tmpdir() } });
   assert.match(out.advisories.join("\n"), /requirements\.txt: a link out of the project, which is not read/);
+});
+
+test("a requirements file by another name is a dependency manifest, through the CLI", () => {
+  for (const at of ["requirements-dev.txt", "svc/requirements_prod.txt", "my-requirements.txt", "requirements/dev.txt", "svc/requirements/base.txt"]) {
+    const r = gate({ [at]: "jinja2==2.4.1\nflask>=0.1\nidna\n", "app.py": "print(1)\n" });
+    assert.ok(!r.notApplicable.includes("check_dependencies"), `${at}: ${r.out.slice(0, 900)}`);
+    const lines = r.advisories.join("\n");
+    assert.match(lines, new RegExp(`flask@0\\.1 in ${at.replace(/[.]/g, "\\.")}: STUB-flask`), at);
+    assert.match(lines, /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING/m, at);
+    assert.match(lines, new RegExp(`no lowest version, .* — ${at.replace(/[.]/g, "\\.")}: idna\\.`), at);
+    assert.match(r.findings.join("\n"), new RegExp(`do not pin every requirement and have no lockfile[^\n]*\n {2}- ${at.replace(/[.]/g, "\\.")}: flask>=0\\.1, idna\n`), at);
+  }
+  for (const factory of [false, true]) {
+    const alone = gate({ "requirements-dev.txt": "flask>=3\n", "app.py": "print(1)\n" }, { factory });
+    assert.match(alone.findings.join("\n"), /do not pin every requirement and have no lockfile[^\n]*\n {2}- requirements-dev\.txt: flask>=3\n/, alone.out.slice(0, 900));
+    const pinned = gate({ "requirements-dev.txt": "flask==3.0.0\n", "app.py": "print(1)\n" }, { factory });
+    assert.deepEqual([pinned.findings, pinned.notApplicable.includes("check_dependencies")], [[], false], pinned.out.slice(0, 900));
+  }
+  // Its name says what it is, though nothing of it is read.
+  assert.match(gate({ "requirements-dev.txt": "this is prose\n", "app.py": "print(1)\n" }).advisories.join("\n"), /requirements-dev\.txt: line 1: /);
+  const link = gate({ "real/deps.txt": "flask>=0.1\n", "app.py": "print(1)\n" }, { links: { "requirements-dev.txt": "real/deps.txt" } });
+  assert.match(link.advisories.join("\n"), /flask@0\.1 in requirements-dev\.txt/);
+});
+
+test("some other text is not one, through the CLI", () => {
+  for (const files of [
+    { "requirements/overview.txt": "These are the requirements.\nThe service must be fast.\n" },
+    { "requirements.md": "flask>=0.1\n" },
+    { "docs/notes.txt": "flask>=0.1\n" },
+    { "app.txt": "flask>=0.1\n" },
+  ]) assert.ok(gate({ ...files, "app.py": "print(1)\n" }).notApplicable.includes("check_dependencies"), JSON.stringify(files));
 });
