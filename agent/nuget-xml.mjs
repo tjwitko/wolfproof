@@ -113,24 +113,31 @@ function values(el, name) {
 
 const KINDS = new Set(["packagereference", "globalpackagereference", "packageversion"]);
 
+// What a task sets, which is not known before it runs: it resolves to nothing.
+export const TASK_OUTPUT = "$([output])";
+
 /**
- * What a file's elements say, in their order: { props: [{ name, value, conditional, isDefault }],
- * items: [{ kind, include, update, remove, versions, overrides, conditional }], defaults: an
- * ItemDefinitionGroup's versions for a reference, imports: [{ project, conditional }] }. What is in a
- * Target is conditional: it is set when the target runs, if it does. `at` rewrites each text as read,
- * for what a file's own place in the tree stands for.
+ * What a file's elements say, in their order, `seq` the place of each that is evaluated in it:
+ * { props: [{ name, value, conditional, isDefault, sure, late, seq }], items: [{ kind, include, update,
+ * remove, versions, overrides, conditional }], defaults: an ItemDefinitionGroup's versions for a reference,
+ * imports: [{ project, conditional, seq }], outputs: [{ item } or { property }], sdk: the project's, count }.
+ * A property is `sure` where it is set whatever happens, or by its default where it is not, and `late` in a
+ * Target. What is in a Target is conditional: it is set when the target runs, if it does. `at` rewrites each
+ * text as read, for what a file's own place in the tree stands for.
  */
 export function digest(root, at = (t) => t) {
-  const out = { props: [], items: [], defaults: [], imports: [] };
+  const out = { props: [], items: [], defaults: [], imports: [], outputs: [], sdk: "" };
+  let seq = 0;
   const vals = (el, name) => values(el, name).map((v) => ({ ...v, text: at(v.text) }));
-  const go = (el, over) => {
+  const own = (el, name) => !el.attrs.has("condition") || onlyWhenEmpty(el, name);
+  const go = (el, over, target) => {
     for (const c of el.children) {
       if (never(c)) continue;
       const conditional = over || c.attrs.has("condition") || c.name === "when" || c.name === "otherwise" || c.name === "target";
       if (c.name === "propertygroup") {
         for (const p of c.children) {
           if (never(p)) continue;
-          out.props.push({ name: p.name, value: at(p.text.trim()), conditional: conditional || p.attrs.has("condition"), isDefault: onlyWhenEmpty(p, p.name) || onlyWhenEmpty(c, p.name) });
+          out.props.push({ name: p.name, value: at(p.text.trim()), conditional: conditional || p.attrs.has("condition"), isDefault: onlyWhenEmpty(p, p.name) || onlyWhenEmpty(c, p.name), sure: !over && own(c, p.name) && own(p, p.name), late: target, seq: seq++ });
         }
       } else if (c.name === "itemgroup") {
         for (const it of c.children) {
@@ -142,12 +149,20 @@ export function digest(root, at = (t) => t) {
         for (const it of c.children) if (it.name === "packagereference" && !never(it)) out.defaults.push(...vals(it, "version"), ...vals(it, "versionoverride"));
       } else if (c.name === "import") {
         // One with an Sdk is the SDK's own file.
-        if (c.attrs.has("project") && !c.attrs.has("sdk")) out.imports.push({ project: at(c.attrs.get("project")), conditional });
-      } else go(c, conditional);
+        if (c.attrs.has("project") && !c.attrs.has("sdk")) out.imports.push({ project: at(c.attrs.get("project")), conditional, seq: seq++ });
+      } else if (c.name === "output" && target) {
+        if (c.attrs.has("itemname")) out.outputs.push({ item: at(c.attrs.get("itemname").trim()) });
+        const p = c.attrs.has("propertyname") ? at(c.attrs.get("propertyname").trim()) : "";
+        if (p.includes("$(")) out.outputs.push({ property: p });
+        else if (p) out.props.push({ name: p.toLowerCase(), value: TASK_OUTPUT, conditional: true, isDefault: false, sure: false, late: true, seq: seq++ });
+      } else {
+        if (c.name === "project" && c.attrs.has("sdk")) out.sdk += `;${c.attrs.get("sdk").toLowerCase()}`;
+        go(c, conditional, target || c.name === "target");
+      }
     }
   };
-  go(root, false);
-  return out;
+  go(root, false, false);
+  return { ...out, count: seq };
 }
 
 /** Every `<package>` of a packages.config: [{ id, version }]. */

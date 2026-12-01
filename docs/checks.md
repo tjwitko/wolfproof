@@ -489,26 +489,39 @@ What a project restores is also set by the nearest `Directory.Build.props`, `Dir
 and `Directory.Packages.props`, its `.user` file, and any file these import, under any name and in any
 directory of the project. MSBuild is not run or followed in its order. A version, a central version or a
 `$(Property)` that more than one of those places sets is checked at every value found, and so is one a
-condition chooses. There are two exceptions: a property's default (`Condition="'$(V)' == ''"`) is left
-out where an unconditional value is set, and of two `Include`s of a name in a file the first is taken,
-as NuGet takes it. A reference in a file projects share, and a `GlobalPackageReference`, is that file's.
+condition chooses. A property that may have no value where it is read (set only under a condition, only in
+a file nothing imports, or later) is empty there as well: an override that may be empty is checked at the
+central version too. There are two exceptions: a property's default (`Condition="'$(V)' == ''"`) is left
+out where an item reads the property itself and an unconditional value is set, and of two `Include`s of a
+name in a file the first is taken, as NuGet takes it. An import whose path is a function is every file in
+the project that it names, and a property whose value is an MSBuild file in the project is an import, since
+the SDK imports by several. A reference in a file projects share, and a `GlobalPackageReference`, is that
+file's. What a target sets or changes is read; what it runs (`Exec`, a task of the project's own) is not,
+by design: that is the build's own code.
 
 Blocks, named, rather than passing unchecked:
 
 - A floating version (`*`, `13.*`) or a range with no lower bound (`[,3.8)`), with no lockfile that holds it. It
   restores the newest version on the day, which is not what was checked.
-- A name or a version that does not come to plain text: a property nothing sets, an item list
-  (`@(Deps)`), a property function.
+- A name or a version that does not come to plain text: a property nothing sets or a target's task does,
+  an item list (`@(Deps)`), a property function.
+- A reference that a target's task adds (`<Output ItemName="PackageReference">`).
 - A manifest that does not parse or has a DOCTYPE, one that is a link out of the project, an import of a
-  file outside it, and Paket's files.
+  file outside it or by a function that names no file in it, and Paket's files.
+- A `Directory.Build.rsp` or `MSBuild.rsp` at or above a project that sets a property (`-p:`) or takes
+  another file (`@`): what it sets is over what every file does.
 
-A lockfile is scanned as it is, transitive packages included. It covers a project's reference where what
-it requested is what the project asks for, in each framework the project builds for: where they differ,
-NuGet restores anew, so the reference is checked on its own. A version that nothing in the project sets
-(one of the SDK's own properties) is taken from the lockfile. Without one a project's transitive
+A lockfile is scanned as it is, transitive packages included. It covers a project's references only where
+its frameworks, its runtime identifiers and its direct entries are exactly the project's, each as the
+project asks for it, beside those the SDK itself adds (`FSharp.Core`, `NETStandard.Library`, a trimmed
+project's): where anything differs NuGet drops the whole lockfile and restores anew, so each reference is
+checked on its own. A lockfile with the entries of an SDK from elsewhere is not exactly the project's. A
+version written as one version (`12.0.3`, `[12.0.3]`) that the lockfile resolved to another is checked as
+written too. A version that nothing in the project sets (one of the SDK's own properties) is taken from the
+lockfile. Without one a project's transitive
 packages, or those of a file projects share, are not checked, and an advisory names it (not-checked, so
-it blocks in factory mode). Commit one with `RestorePackagesWithLockFile`. `bin/`, `obj/`, `dist/` and
-`venv/` are read unless git ignores them. A [snapshot](configuration.md#known-findings) can hold each
+it blocks in factory mode). Commit one with `RestorePackagesWithLockFile`. `bin/`, `obj/`, `dist/`,
+`venv/`, `.nuget/` and `.vs/` are read unless git ignores them. A [snapshot](configuration.md#known-findings) can hold each
 finding.
 
 **In factory mode, also blocks on** a dependency the change adds that the pipeline did not approve,

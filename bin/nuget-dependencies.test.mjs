@@ -167,3 +167,40 @@ test("a lockfile that is not the project's, or not as it asks, does not cover, a
     assert.deepEqual([good.code, good.findings], [0, []], good.out);
   }
 });
+
+// What restores 12.0.3, or the newest on the day, in ways the first version of this check did not see. Each
+// with the fixed version in its place is clean.
+const PROJ = (body, props = "") => `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework>${props}</PropertyGroup>${body}</Project>\n`;
+const ITEMS = (x) => `<ItemGroup>${x}</ItemGroup>`;
+const JSON_AT = (v) => `<PackageReference Include="Newtonsoft.Json" Version="${v}" />`;
+const FILE = (x) => `<Project>${x}</Project>\n`;
+const PROPS = (x) => `<PropertyGroup>${x}</PropertyGroup>`;
+const SERILOG = '<PackageReference Include="Serilog" Version="4.2.0" />';
+const LOCK_AT = (requested, resolved, more = {}) => JSON.stringify({ version: 1, dependencies: { "net8.0": { "Newtonsoft.Json": { type: "Direct", requested, resolved, contentHash: "x" }, ...more } } });
+const SERILOG_LOCKED = { Serilog: { type: "Direct", requested: "[4.2.0, )", resolved: "4.2.0", contentHash: "x" } };
+const CVE_AT = /Newtonsoft\.Json@12\.0\.3 in [^\n]*GHSA-5crp-9r3c-p9vr/;
+
+for (const [name, want, bad, good] of [
+  ["a stale lockfile's fixed version", CVE_AT, { "A.csproj": PROJ(ITEMS(JSON_AT("12.0.3") + SERILOG)), "packages.lock.json": LOCK_AT("[12.0.3, )", "13.0.3") }, { "A.csproj": PROJ(ITEMS(JSON_AT("13.0.3") + SERILOG)), "packages.lock.json": LOCK_AT("[13.0.3, )", "13.0.3", SERILOG_LOCKED) }],
+  ["a stale lockfile's floating version", /reference a floating version .*\n {2}- A\.csproj: Newtonsoft\.Json 12\.\*/, { "A.csproj": PROJ(ITEMS(JSON_AT("12.*") + SERILOG)), "packages.lock.json": LOCK_AT("[12.*, )", "13.0.3") }, { "A.csproj": PROJ(ITEMS(JSON_AT("12.*") + SERILOG)), "packages.lock.json": LOCK_AT("[12.*, )", "13.0.3", SERILOG_LOCKED) }],
+  ["a lockfile that resolved another version than the one asked for", CVE_AT, { "A.csproj": PROJ(ITEMS(JSON_AT("12.0.3"))), "packages.lock.json": LOCK_AT("[12.0.3, )", "13.0.3") }, { "A.csproj": PROJ(ITEMS(JSON_AT("13.0.3"))), "packages.lock.json": LOCK_AT("[13.0.3, )", "13.0.3") }],
+  ...[
+    ["an import by a function", (v) => ({ "A.csproj": PROJ("<Import Project=\"$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)','x.y'))\" />"), "x.y": FILE(ITEMS(JSON_AT(v))) })],
+    ["a Remove by a property of two values", (v) => ({ "A.csproj": PROJ(ITEMS(`${JSON_AT(v)}<PackageReference Remove="$(X)" />`), '<X>Serilog</X><X Condition="\'$(CI_X)\' == \'1\'">Newtonsoft.Json</X>') })],
+    ["a project in .nuget/", (v) => ({ ".nuget/A.csproj": PROJ(ITEMS(JSON_AT(v))) })],
+    ["a default read through another property", (v) => ({ "A.csproj": PROJ(ITEMS(JSON_AT("$(W)")), "<V>13.0.3</V>"), "Directory.Build.props": FILE(PROPS(`<V Condition="'$(V)' == ''">${v}</V><W>$(V)</W>`)) })],
+    ["an override that may be empty", (v) => ({ "A.csproj": PROJ(ITEMS('<PackageReference Include="Newtonsoft.Json" VersionOverride="$(X)" />'), '<X Condition="\'$(CI_X)\' == \'1\'">13.0.3</X>'), "Directory.Packages.props": FILE(PROPS("<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>") + ITEMS(`<PackageVersion Include="Newtonsoft.Json" Version="${v}" />`)) })],
+    ["a property that names a file the SDK imports", (v) => ({ "A.csproj": PROJ(ITEMS(JSON_AT("13.0.3")), "<AfterMicrosoftNETSdkTargets>$(MSBuildProjectDirectory)/x.targets</AfterMicrosoftNETSdkTargets>"), "x.targets": FILE(ITEMS(`<PackageReference Update="Newtonsoft.Json" Version="${v}" />`)) })],
+    ["metadata without an Update, in a target", (v) => ({ "A.csproj": PROJ(`${ITEMS(JSON_AT("13.0.3"))}<Target Name="T" BeforeTargets="CollectPackageReferences">${ITEMS(`<PackageReference><Version>${v}</Version></PackageReference>`)}</Target>`) })],
+  ].map(([n, files]) => [n, CVE_AT, files("12.0.3"), files("13.0.3")]),
+  ["a package a target's task adds", /A\.csproj: a target's task adds a PackageReference, which this does not read/, { "A.csproj": PROJ('<Target Name="T" BeforeTargets="CollectPackageReferences"><CreateItem Include="Newtonsoft.Json" AdditionalMetadata="Version=12.0.3"><Output TaskParameter="Include" ItemName="PackageReference" /></CreateItem></Target>') }, { "A.csproj": PROJ(`${ITEMS(JSON_AT("13.0.3"))}<Target Name="T"><CreateItem Include="a.cs"><Output TaskParameter="Include" ItemName="Compile" /></CreateItem></Target>`) }],
+  ["a property of a response file", /Directory\.Build\.rsp: it sets a property for every project under it/, { "A.csproj": PROJ(ITEMS(JSON_AT("$(V)")), "<V>13.0.3</V>"), "Directory.Build.rsp": "-p:V=12.0.3\n" }, { "A.csproj": PROJ(ITEMS(JSON_AT("$(V)")), "<V>13.0.3</V>"), "Directory.Build.rsp": "-nologo\n" }],
+]) {
+  test(`${name} blocks, and the fixed one does not, through the CLI`, () => {
+    const a = gate(bad);
+    assert.equal(a.code, 1, a.out);
+    assert.match(a.findings.join("\n"), want);
+    const b = gate(good);
+    assert.deepEqual([b.code, b.findings, b.notApplicable.includes("check_dependencies")], [0, [], false], b.out);
+  });
+}
