@@ -1484,5 +1484,5 @@ These explain behaviour you may meet in an older project or an older copy of the
 - **Control versions not shown (v1.1.1).** v1.1.1 shipped with terraform-guard a release behind its
   own fixes, and nothing in the output said so. Since then every run prints each control's version.
 - **Deliberate breaks.** v1.1.2 started failing S3 buckets with no public access block of their own;
-  v1.2.0 started failing services whose only authentication was commented out.
+  v1.1.4 started failing services whose only authentication was commented out.
 - **Scan roots (v1.4.0, v1.4.1).** See [Factory mode → The scan-root rule](factory-mode.md#the-scan-root-rule-in-both-modes).

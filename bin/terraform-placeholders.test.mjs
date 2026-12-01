@@ -87,12 +87,16 @@ test("a plan with violations says what it judged on a placeholder too, and a rep
   const r = gate({ ...SCANNED, ok: false, violations: [{ ruleId: "x", severity: "high", address: "aws_s3_bucket.b", message: "m" }], violationCount: 1, message: "Refusing", placedValues: { allowed_cidrs: "x" }, placeholderJudged: JUDGED });
   assert.match(r.findings.join("\n"), /^terraform_plan\(terraform\):/m, r.out);
   assert.match(r.advisories.join("\n"), /1 attribute\(s\) a rule reads were judged on a value placed/, r.out);
-  for (const placeholderJudged of [null, undefined, {}, "x", [null], ["aws_security_group.lb"]]) {
+  const entry = { address: "a.b", attribute: "c", variable: "v", rules: ["r"] };
+  for (const placeholderJudged of [null, undefined, {}, "x", [null], ["aws_security_group.lb"], [{}], [[]], ...["address", "attribute", "variable"].flatMap((k) => [undefined, null, "", " ", 1, {}].map((v) => [entry, { ...entry, [k]: v }]))]) {
     const said = placeholderAdvisories({ placedValues: { a: "x" }, placeholderJudged }, "t");
     assert.match(said.join("\n"), /^terraform_plan\(t\): the plan ran on values placed for a, .* so every attribute set from them is unchecked/, JSON.stringify(placeholderJudged));
+    assert.doesNotMatch(said.join("\n"), /undefined|\[object/, JSON.stringify(placeholderJudged));
   }
   assert.match(placeholderAdvisories({ placeholderJudged: null }, "t").join("\n"), /values placed for variables, /);
   assert.match(placeholderAdvisories({ placeholderJudged: [{ address: "a.b", attribute: "c", variable: "v" }] }, "t").join("\n"), /a\.b c from var\.v \(a rule\)/);
   assert.match(placeholderAdvisories({ placeholderJudged: Array.from({ length: 14 }, (_, i) => ({ address: `a.b${i}`, attribute: "c", variable: "v", rules: ["r"] })) }, "t").join("\n"), /: 14 attribute\(s\) .*a\.b11 c from var\.v \(r\); \+2 more\./);
+  for (const rules of [undefined, null, "r", {}, [], [null], [{}]]) assert.match(placeholderAdvisories({ placeholderJudged: [{ ...entry, rules }] }, "t").join("\n"), /: 1 attribute\(s\) .* — a\.b c from var\.v \(a rule\)\./, JSON.stringify(rules));
+  assert.match(placeholderAdvisories({ placeholderJudged: [entry] }, "t").join("\n"), /: 1 attribute\(s\) .* — a\.b c from var\.v \(r\)\./);
   for (const parsed of [null, undefined, {}, { placeholderJudged: [] }]) assert.deepEqual(placeholderAdvisories(parsed, "t"), []);
 });
