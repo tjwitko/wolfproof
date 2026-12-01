@@ -1332,6 +1332,25 @@ A configuration using `terraform-aws-modules/eks`, which creates the cluster's O
 `aws_iam_openid_connect_provider`. Of the 34 calibration checkouts, the four controls, wolfproof and
 the 13 corpus deliverables, none changes.
 
+**After v1.19.2: a DynamoDB TTL is judged on the horizon the application writes.** Every enabled
+`ttl` on a record table blocked as one that "destroys records before the N day(s) the task
+requires", which the check did not know: it never read the application. Its advice, to show the
+expiry computed from the retention period where the item is written, could not clear the block, so
+the only way through was to remove the TTL, and records the task said were deleted after a period
+were kept forever. The check now reads where the application writes the attribute the `ttl` block
+names, and judges that horizon as a lifecycle rule is. Measured at `retentionFailures`, against "Order
+records are kept for 90 days and then deleted." unless stated:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `ttl { attribute_name = "expires_at" }`, written `int(time.time()) + 90 * 86400` in Python, or `DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds()` in C# (or the JavaScript, Go and Java forms) | blocks: "destroys records before the 90 day(s)" | clean: kept for the period and then deleted |
+| written `+ 30 * 86400` | blocks | blocks: items expire 30 day(s) after they are written, naming the file and line |
+| an `audit_log` table under a seven-year requirement, written `timedelta(days=1)` | blocks | blocks: items expire 1 day(s) |
+| the same with no write found, or one whose offset is a constant from another module | blocks: "destroys records before" | blocks: the horizon could not be established, with the forms that would clear it |
+
+Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, none
+changes; none of them has a DynamoDB TTL.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
