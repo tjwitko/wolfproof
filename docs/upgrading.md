@@ -1312,10 +1312,10 @@ with its transitive packages. Can turn a passing run red, **exit 1**. Measured t
 | `Version="13.*"` and `[,3.8)`, with no `packages.lock.json` | **0** | **1**: floating, not checked |
 | the same with a `packages.lock.json` | **0** | **1** on the lockfile's transitive System.Text.RegularExpressions 4.3.0, and nothing about floating |
 | `Version="$(JsonVersion)"` with the property set nowhere | **0** | **1**: a version this check could not read |
-| a `packages.lock.json` whose frameworks or direct entries are not exactly the project's, or that requested another version | **0** | **1**: each reference is checked on its own, and a floating one is not checked |
+| a `packages.lock.json` whose frameworks or direct entries are not exactly the project's, that requested another version, or that lacks a project it references or a package of one | **0** | **1**: each reference is checked on its own, and a floating one is not checked |
 | a fixed version that the `packages.lock.json` resolved to another | **0** | **1**: checked as written too |
 | an import by a property function, or a property naming a file the SDK imports, with Newtonsoft.Json 12.0.3 in the file | **0** | **1** |
-| a reference a target's task adds, or a `Directory.Build.rsp` that sets a property | **0** | **1**: not read |
+| a reference a target's task adds, or a `Directory.Build.rsp` that sets a property a project reads | **0** | **1**: not read |
 | a `paket.dependencies` and a `paket.lock` | **0** | **1**: Paket's, which this check does not read |
 | a `.csproj` that does not parse | **0** | **1**: not read |
 

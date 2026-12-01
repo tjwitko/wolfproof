@@ -494,11 +494,20 @@ test("a property that may have no value where it is read is empty there too", ()
   ]) assert.deepEqual([seen(files), problems(files)], [["A.csproj: Newtonsoft.Json@13.0.3"], []], name);
 });
 
-test("a response file that sets a property, or takes another, is named where a project is under it", () => {
-  const at = (file, text, project_ = "s/A.csproj") => problems({ [project_]: P(V("13.0.3")), [file]: text }).join();
-  for (const text of ["-p:V=12.0.3", "/property:V=1", "--p:V=1", '-"p":V=1', "-nologo -restoreProperty:V=1", "-RP:V=1", "# x\n-m\n-p:V=1\n"]) for (const file of ["Directory.Build.rsp", "s/directory.build.rsp", "MSBuild.rsp"]) assert.match(at(file, text), /it sets a property for every project under it/, `${file} ${text}`);
+test("a response file that sets a property a file reads, or a restore goes by, or takes another, is named where a project is under it", () => {
+  const at = (file, text, project_ = "s/A.csproj", more = {}) => problems({ [project_]: project(PG("<V>13.0.3</V>") + IG(V("$(V)"))), [file]: text, ...more }).join();
+  const SETS = /it sets [^\n]* for every project under it, over what their files set/;
+  for (const text of ["-p:V=12.0.3", "/property:V=1", "--p:V=1", '-"p":V=1', "-nologo -restoreProperty:V=1", "-RP:v=1", "# x\n-m\n-p:V=1\n", "-p:Q=1;V=1", "-p:Q=1,V=1", '-p:Q="a b;V=1"', '"-p:Q=a b;V=1"']) for (const file of ["Directory.Build.rsp", "s/directory.build.rsp", "MSBuild.rsp"]) assert.match(at(file, text), SETS, `${file} ${text}`);
   assert.match(at("Directory.Build.rsp", "@more.rsp"), /it takes MSBuild's options from another file/);
-  for (const text of ["-nologo\n-m:4\n-v:m", "# -p:V=1", ""]) assert.equal(at("Directory.Build.rsp", text), "", text);
+  for (const text of ["-nologo\n-m:4\n-v:m", "# -p:V=1", "", "-p:UseSharedCompilation=false", "-nologo -p:Q=1;W=2 -bl:x=y", "-p:LangVersion=latest;AssemblyVersion=1.0"]) assert.equal(at("Directory.Build.rsp", text), "", text);
+  // Read in a condition, in a function, in a comment's midst, or by a file the project imports.
+  for (const x of ['<PropertyGroup Condition="\'$(Q)\' == \'1\'"><Z>1</Z></PropertyGroup>', "<PropertyGroup><Z>$(Q.Replace('a', 'b'))</Z></PropertyGroup>", "<PropertyGroup><Z>$([System.String]::Copy('$( q )'))</Z></PropertyGroup>", "<PropertyGroup><Z>$(<!-- x -->Q)</Z></PropertyGroup>", '<Import Project="a.props" Condition="$(&#81;)" />']) assert.match(at("Directory.Build.rsp", "-p:Q=1", "s/A.csproj", { "Directory.Build.props": project(x) }), SETS, x);
+  assert.match(at("Directory.Build.rsp", "-p:Q=1", "s/A.csproj", { "s/Directory.Build.props": project('<Import Project="q.props" />'), "s/q.props": project("<X Condition=\"'$(Q)'\" />") }), SETS);
+  assert.equal(at("Directory.Build.rsp", "-p:Q=1", "s/A.csproj", { "t/q.props": project(PG("<Z>$(Q)</Z>")) }), "");
+  // What NuGet, or what is imported, goes by.
+  for (const n of ["ManagePackageVersionsCentrally", "NuGetLockFilePath", "TargetFrameworks", "RuntimeIdentifier", "DirectoryPackagesPropsPath", "ImportDirectoryBuildProps", "CustomAfterMicrosoftCommonTargets", "RestoreSources", "PublishAot", "BaseIntermediateOutputPath", "MSBuildProjectExtensionsPath", "FSharpCoreImplicitPackageVersion", "PackageId"]) assert.match(at("Directory.Build.rsp", `-p:${n}=1`), SETS, n);
+  assert.match(at("Directory.Build.rsp", "-p:Whatever=eng/x.y", "s/A.csproj", { "eng/x.y": project("") }), SETS);
+  assert.match(at("Directory.Build.rsp", "-p:%56=1"), /by a name this does not read/);
   assert.equal(at("t/Directory.Build.rsp", "-p:V=1"), "");
   assert.equal(problems({ "Directory.Build.rsp": "-p:V=1" }).join(), "");
 });
@@ -532,11 +541,91 @@ test("inputs made to take long for the second review's rules do not", () => {
     ["texts that double in an import", { "A.csproj": project(PG(many(60, (i) => `<P${i}>$(P${i + 1})$(P${i + 1})</P${i}>`) + "<P60>$([x]::y())</P60>") + '<Import Project="$(P0)" />' + IG(V("1.*"))) }, /1\.\*/],
     ["a lockfile of many sections", LOCK_OF(IG(V("1.*")), JSON.stringify({ version: 1, dependencies: Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`net8.0${".0".repeat(20)}/${i}`, {}])) })), /1\.\*/],
     ["a long framework", LOCK_OF(IG(V("1.*")), LOCKED({}, { [`net8.0-windows${".0".repeat(120_000)}1`]: {} }), `<TargetFramework>net8.0-windows${".0".repeat(400)}1</TargetFramework>`), /1\.\*/],
-    ["a long response file", { "A.csproj": P(V("1.*")), "Directory.Build.rsp": `${" -".repeat(200_000)} -p:V=1` }, /it sets a property/],
+    ["a long response file", { "A.csproj": P(V("1.*")), "Directory.Build.rsp": `${" -".repeat(200_000)} -p:TargetFramework=1` }, /it sets TargetFramework/],
+    ["a response file of many properties", { "A.csproj": P(V("1.*")), "Directory.Build.rsp": `-p:${many(50_000, (i) => `Q${i}=1;`)}TargetFramework=1` }, /it sets TargetFramework/],
+    ["a function of many arguments", { "A.csproj": project(`<Import Condition="a" Project="$([System.IO.Path]::Combine(${"'a',(".repeat(50_000)}))" />` + IG(V("1.*"))) }, /1\.\*/],
+    ["a chain of projects", { ...Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`p${i}/P${i}.csproj`, project(PG(TF8) + IG(V("12.*") + (i < 299 ? `<ProjectReference Include="../p${i + 1}/P${i + 1}.csproj" />` : "")))])), ...Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`p${i}/packages.lock.json`, LOCKED({ ...NJ, ...Object.fromEntries(Array.from({ length: 299 - i }, (_, k) => [`p${i + 1 + k}`, { type: "Project", dependencies: { "Newtonsoft.Json": "[12.*, )", ...(i + 1 + k < 299 ? { [`P${i + 2 + k}`]: "[1.0.0, )" } : {}) } }])) })])), "z/Z.csproj": P(V("1.*")) }, /^Newtonsoft\.Json 1\.\*$/],
     ["many properties over many projects", { "Directory.Build.props": project(PG(many(8000, (i) => `<Q${i}>$(MSBuildThisFileDirectory)q${i}.props</Q${i}>`))), ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`s/p${i}/P.csproj`, P(V("1.*"))])) }, /1\.\*/],
   ]) {
     const started = Date.now();
     assert.match(problems(files).join("\n"), want, name);
     assert.ok(Date.now() - started < 4000, `${name}: ${Date.now() - started} ms`);
   }
+});
+
+// From the third review: each "stops" is one NuGet drops the lockfile for, and each other one it keeps it for, with dotnet 10.0.402.
+test("a lockfile covers only where it has the projects this one references, as they are", () => {
+  const ref = (p, more = "") => `<ProjectReference Include="${p}" ${more}/>`;
+  const PRJ = (dependencies) => ({ type: "Project", ...(dependencies ? { dependencies } : {}) });
+  const lib = (body = "", props = "") => project(PG(TF8 + props) + body);
+  const a = (refs, entries, more = {}) => ({ "a/A.csproj": project(PG(TF8) + IG(V("12.*")) + IG(refs)), "a/packages.lock.json": LOCKED({ ...NJ, ...entries }), "b/B.csproj": lib(), "c/C.csproj": lib(), ...more });
+  const B = ref("../b/B.csproj"), C = ref("../c/C.csproj"), pkg = (v = "1.0.0", more = "") => `<PackageReference Include="Other.Pkg" Version="${v}" ${more}/>`;
+  const quiet = (files, name) => assert.deepEqual(problems(files), [], name);
+  for (const [name, files] of [
+    ["as it is", a(B, { b: PRJ() })],
+    ["through another", a(B, { b: PRJ({ C: "[1.0.0, )" }), c: PRJ() }, { "b/B.csproj": lib(IG(C)) })],
+    ["with its packages", a(B, { b: PRJ({ "other.pkg": "[1.0.0, )" }) }, { "b/B.csproj": lib(IG(pkg())) })],
+    ["one no longer referenced", a("", { b: PRJ() })],
+    ["one reached another way", a(B + C, { b: PRJ({ C: "[1.0.0, )" }), c: PRJ() }, { "b/B.csproj": lib(IG(C)) })],
+    ["a package it no longer has", a(B, { b: PRJ({ "Other.Pkg": "[1.0.0, )" }) })],
+    ["a package for itself alone", a(B, { b: PRJ() }, { "b/B.csproj": lib(IG(pkg("1.0.0", 'PrivateAssets="All" '))) })],
+    ["a GlobalPackageReference", a(B, { b: PRJ() }, { "b/B.csproj": lib(IG('<GlobalPackageReference Include="Other.Pkg" Version="1.0.0" />')) })],
+    ["a project it alone references", a(B, { b: PRJ() }, { "b/B.csproj": lib(IG(ref("../c/C.csproj", 'PrivateAssets="all" '))) })],
+    ["no output of it", a(ref("../b/B.csproj", 'ReferenceOutputAssembly="False" '), {})],
+    ["no output of it, an element", a('<ProjectReference Include="../b/B.csproj"><ReferenceOutputAssembly>false</ReferenceOutputAssembly></ProjectReference>', {})],
+    ["not there", a(ref("../z/Z.csproj"), {})],
+    ["a C++ project", a(ref("../b/B.vcxproj"), {}, { "b/B.vcxproj": project("") })],
+    ["under its AssemblyName", a(B, { "foo.bar": PRJ() }, { "b/B.csproj": lib("", "<AssemblyName>Foo.Bar</AssemblyName>") })],
+    ["under its PackageId", a(B, { "Foo.Id": PRJ() }, { "b/B.csproj": lib("", "<AssemblyName>Foo.Bar</AssemblyName><PackageId>Foo.Id</PackageId>") })],
+    ["under a name by its own", a(B, { "co.b": PRJ() }, { "Directory.Build.props": project(PG("<AssemblyName>Co.$(MSBuildProjectName)</AssemblyName>")) })],
+    ["removed", a(`${B}<ProjectReference Remove="..\\b\\B.csproj" />`, {})],
+    ["itself", a(ref("A.csproj"), {})],
+    ["by a wildcard", a(ref("../b/*.csproj"), { b: PRJ() })],
+  ]) quiet(files, name);
+  for (const [name, files] of [
+    ["added", a(B, {})],
+    ["another", a(C, { b: PRJ() })],
+    ["added through another", a(B, { b: PRJ() }, { "b/B.csproj": lib(IG(C)) })],
+    ["added to another, where both are", a(B + C, { b: PRJ(), c: PRJ() }, { "b/B.csproj": lib(IG(C)) })],
+    ["a package it gets", a(B, { b: PRJ() }, { "b/B.csproj": lib(IG(pkg())) })],
+    ["a package it gets in Directory.Build.props", a(B, { b: PRJ() }, { "b/Directory.Build.props": P(pkg()) })],
+    ["a package the lockfile has as this one's", { ...a(B, { b: PRJ(), "Other.Pkg": D("[1.0.0, )", "1.0.0") }, { "b/B.csproj": lib(IG(pkg())) }), "a/A.csproj": project(PG(TF8) + IG(V("12.*") + pkg() + B)) }],
+    ["a package at another version", a(B, { b: PRJ({ "Other.Pkg": "[1.0.0, )" }) }, { "b/B.csproj": lib(IG(pkg("1.1.0"))) })],
+    ["a package at another central version", a(B, { b: PRJ({ "Other.Pkg": "[1.0.0, )" }) }, { "b/B.csproj": lib(IG('<PackageReference Include="Other.Pkg" />')), "b/Directory.Packages.props": P('<PackageVersion Include="Other.Pkg" Version="1.1.0" />') })],
+    ["a package of a project through another", a(B, { b: PRJ({ C: "[1.0.0, )" }), c: PRJ() }, { "b/B.csproj": lib(IG(C)), "c/C.csproj": lib(IG(pkg())) })],
+    ["PrivateAssets, the project's own reference", a(ref("../b/B.csproj", 'PrivateAssets="all" '), {})],
+    ["no output by one, output by another", a(`${ref("../b/B.csproj", 'ReferenceOutputAssembly="false" ')}<ProjectReference Update="../b/B.csproj" ReferenceOutputAssembly="true" />`, {})],
+    ["private by one, not by another", a(B, { b: PRJ() }, { "b/B.csproj": lib(IG(`${pkg("1.0.0", 'PrivateAssets="all" ')}<PackageReference Update="Other.Pkg" PrivateAssets="none" />`)) })],
+    ["its own to a project, not by another", a(B, { b: PRJ() }, { "b/B.csproj": lib(IG(`${ref("../c/C.csproj", 'PrivateAssets="all" ')}<ProjectReference Update="../c/C.csproj" PrivateAssets="none" />`)) })],
+    ["under another AssemblyName", a(B, { "foo.bar": PRJ() }, { "b/B.csproj": lib("", "<AssemblyName>Foo.Baz</AssemblyName>") })],
+    ["under a name that is not certain", a(B, { b: PRJ() }, { "b/B.csproj": lib("", '<AssemblyName Condition="a">Foo</AssemblyName>') })],
+    ["by a wildcard", a(ref("../b/*.csproj"), {})],
+    ["by a property", a(ref("$(D)\\B.csproj"), {}, { "Directory.Build.props": project(PG("<D>..\\b</D>")) })],
+    ["by one of a list", a(ref("../z/Z.csproj;../b/B.csproj"), {})],
+    ["by another item", a(ref("@(Mine)"), {})],
+    ["in Directory.Build.props", a("", {}, { "a/Directory.Build.props": P(ref("$(MSBuildThisFileDirectory)../b/B.csproj")) })],
+    ["in Directory.Build.targets", a("", {}, { "a/Directory.Build.targets": P(B) })],
+    ["removed before it is there", a(`<ProjectReference Remove="../b/B.csproj" />${B}`, {})],
+    ["a project of another kind", a(ref("../b/B.sqlproj"), {}, { "b/B.sqlproj": '<Project Sdk="x" />' })],
+  ]) assert.deepEqual(problems(files), ["Newtonsoft.Json 12.*"], name);
+  // A lockfile's one resolved version, where it is another's: checked as written.
+  assert.deepEqual(seen({ ...a(B, {}), "a/A.csproj": project(PG(TF8) + IG(V("13.0.3") + B)), "a/packages.lock.json": LOCKED({ "Newtonsoft.Json": D("[13.0.3, )") }) }), ["a/A.csproj: Newtonsoft.Json@13.0.3"]);
+});
+
+test("an optional import by a function, of a file no file of the project is named as, is nothing", () => {
+  const imp = (p, condition = "Exists('local.props')", more = {}) => ({ "s/A.csproj": project(`<Import Project="${p}" ${condition === null ? "" : `Condition="${condition}" `}/>${IG(V("13.0.3"))}`), ...more });
+  const NP = "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'local.props'))";
+  for (const p of [NP, "$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)','eng','local.props'))", "$([System.IO.Path]::Combine($(Nope), 'eng\\local.props'))", "$([System.IO.Path]::GetFullPath('local.props'))", "$([MSBuild]::EnsureTrailingSlash('$(MSBuildProjectDirectory)'))local.props", "$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory), 'x.json'))/eng/local.props"]) {
+    assert.deepEqual(problems(imp(p)), [], p);
+    assert.match(problems(imp(p, null)).join(), /an import this does not resolve/, `${p}, whatever happens`);
+    assert.equal(stops({ ...imp(p), "t/x/local.props": P(V("12.0.3")) }) || /not resolve/.test(problems({ ...imp(p), "t/x/local.props": P(V("12.0.3")) }).join()), true, `${p}, and a file of the name`);
+  }
+  // Under a group's condition; in a directory this does not list; out of the project.
+  assert.deepEqual(problems({ "s/A.csproj": project(`<ImportGroup Condition="a"><Import Project="${NP}" /></ImportGroup>${IG(V("13.0.3"))}`) }), []);
+  assert.equal(OLD.test(seen(imp("$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'node_modules', 'local.props'))", "a", { "s/node_modules/local.props": P(V("12.0.3")) })).join("\n")), true);
+  inDir({ "out/local.props": P(V("12.0.3")), ...Object.fromEntries(Object.entries(imp("$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '../../out/local.props'))", "a")).map(([k, t]) => [`in/${k}`, t])) }, (dir) => {
+    assert.match(nugetReferences(path.join(dir, "in")).flatMap((e) => e.unread).join(), /it imports \.\.\/out\/local\.props, which is outside the project/);
+  });
+  // Another function may make another name of it, and a name that is not written is not known.
+  for (const p of ["$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'locAl.props').Replace('A', 'x'))", "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', $([System.String]::Copy('local.props'))))", "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '$(Nope)'))", "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'local.*'))", "$([System.IO.Path]::GetDirectoryName('local.props/x'))", "$([System.IO.Path]::Combine('a','local.props')[0])", "build/$([MSBuild]::IsOSPlatform('Windows')).props"]) assert.match(problems(imp(p)).join(), /an import this does not resolve/, p);
 });

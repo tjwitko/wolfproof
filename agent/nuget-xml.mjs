@@ -119,15 +119,21 @@ export const TASK_OUTPUT = "$([output])";
 /**
  * What a file's elements say, in their order, `seq` the place of each that is evaluated in it:
  * { props: [{ name, value, conditional, isDefault, sure, late, seq }], items: [{ kind, include, update,
- * remove, versions, overrides, conditional }], defaults: an ItemDefinitionGroup's versions for a reference,
- * imports: [{ project, conditional, seq }], outputs: [{ item } or { property }], sdk: the project's, count }.
+ * remove, versions, overrides, assets, conditional }], projects: its ProjectReferences [{ include, remove,
+ * output, assets, conditional }], defaults: an ItemDefinitionGroup's versions for a reference,
+ * imports: [{ project, conditional, seq }], outputs: [{ item } or { property }], reads: the names of the
+ * properties read anywhere in it, sdk: the project's, count }. `assets` and `output` are a reference's
+ * PrivateAssets and ReferenceOutputAssembly.
  * A property is `sure` where it is set whatever happens, or by its default where it is not, and `late` in a
  * Target. What is in a Target is conditional: it is set when the target runs, if it does. `at` rewrites each
  * text as read, for what a file's own place in the tree stands for.
  */
 export function digest(root, at = (t) => t) {
-  const out = { props: [], items: [], defaults: [], imports: [], outputs: [], sdk: "" };
+  const out = { props: [], items: [], projects: [], defaults: [], imports: [], outputs: [], reads: new Set(), sdk: "" };
   let seq = 0;
+  const reading = (text) => {
+    for (const m of text.includes("$(") ? text.matchAll(/\$\(\s*([A-Za-z_][\w-]*)/g) : []) out.reads.add(m[1].toLowerCase());
+  };
   const vals = (el, name) => values(el, name).map((v) => ({ ...v, text: at(v.text) }));
   const own = (el, name) => !el.attrs.has("condition") || onlyWhenEmpty(el, name);
   const go = (el, over, target) => {
@@ -141,27 +147,37 @@ export function digest(root, at = (t) => t) {
         }
       } else if (c.name === "itemgroup") {
         for (const it of c.children) {
-          if (!KINDS.has(it.name) || never(it)) continue;
+          if (never(it)) continue;
           const attr = (n) => (it.attrs.has(n) ? at(it.attrs.get(n)) : null);
-          out.items.push({ kind: it.name, include: attr("include"), update: attr("update"), remove: attr("remove"), versions: vals(it, "version"), overrides: vals(it, "versionoverride"), conditional: conditional || it.attrs.has("condition") });
+          if (it.name === "projectreference") out.projects.push({ include: attr("include"), remove: attr("remove"), output: vals(it, "referenceoutputassembly"), assets: vals(it, "privateassets"), conditional: conditional || it.attrs.has("condition") });
+          if (!KINDS.has(it.name)) continue;
+          out.items.push({ kind: it.name, include: attr("include"), update: attr("update"), remove: attr("remove"), versions: vals(it, "version"), overrides: vals(it, "versionoverride"), assets: vals(it, "privateassets"), conditional: conditional || it.attrs.has("condition") });
         }
       } else if (c.name === "itemdefinitiongroup") {
         for (const it of c.children) if (it.name === "packagereference" && !never(it)) out.defaults.push(...vals(it, "version"), ...vals(it, "versionoverride"));
       } else if (c.name === "import") {
         // One with an Sdk is the SDK's own file.
-        if (c.attrs.has("project") && !c.attrs.has("sdk")) out.imports.push({ project: at(c.attrs.get("project")), conditional, seq: seq++ });
+        if (c.attrs.has("sdk")) out.sdk += `;${c.attrs.get("sdk").toLowerCase()}`;
+        else if (c.attrs.has("project")) out.imports.push({ project: at(c.attrs.get("project")), conditional, seq: seq++ });
       } else if (c.name === "output" && target) {
         if (c.attrs.has("itemname")) out.outputs.push({ item: at(c.attrs.get("itemname").trim()) });
         const p = c.attrs.has("propertyname") ? at(c.attrs.get("propertyname").trim()) : "";
         if (p.includes("$(")) out.outputs.push({ property: p });
         else if (p) out.props.push({ name: p.toLowerCase(), value: TASK_OUTPUT, conditional: true, isDefault: false, sure: false, late: true, seq: seq++ });
       } else {
-        if (c.name === "project" && c.attrs.has("sdk")) out.sdk += `;${c.attrs.get("sdk").toLowerCase()}`;
+        const sdk = c.attrs.get(c.name === "project" ? "sdk" : c.name === "sdk" ? "name" : "");
+        if (sdk) out.sdk += `;${sdk.toLowerCase()}`;
         go(c, conditional, target || c.name === "target");
       }
     }
   };
   go(root, false, false);
+  const all = (el) => {
+    for (const t of el.attrs?.values() ?? []) reading(t);
+    reading(el.text ?? "");
+    for (const c of el.children) all(c);
+  };
+  all(root);
   return { ...out, count: seq };
 }
 

@@ -507,14 +507,18 @@ Blocks, named, rather than passing unchecked:
   an item list (`@(Deps)`), a property function.
 - A reference that a target's task adds (`<Output ItemName="PackageReference">`).
 - A manifest that does not parse or has a DOCTYPE, one that is a link out of the project, an import of a
-  file outside it or by a function that names no file in it, and Paket's files.
-- A `Directory.Build.rsp` or `MSBuild.rsp` at or above a project that sets a property (`-p:`) or takes
-  another file (`@`): what it sets is over what every file does.
+  file outside it or by a function that names no file in it, and Paket's files. An import under a condition
+  by a path function (`NormalizePath`, `Combine`), whose last part is written out and is the name of no file
+  in the project, is an optional file that is not there.
+- A `Directory.Build.rsp` or `MSBuild.rsp` at or above a project that takes another file (`@`), or sets a
+  property (`-p:`) that a file in the project's reach reads, or that a restore goes by: a version, a path to
+  what is imported, central management, the lockfile, the frameworks. What it sets is over what every file does.
 
 A lockfile is scanned as it is, transitive packages included. It covers a project's references only where
 its frameworks, its runtime identifiers and its direct entries are exactly the project's, each as the
 project asks for it, beside those the SDK itself adds (`FSharp.Core`, `NETStandard.Library`, a trimmed
-project's): where anything differs NuGet drops the whole lockfile and restores anew, so each reference is
+project's), and it has an entry for each project this one references, through others too, with the packages
+that project has: where anything differs NuGet drops the whole lockfile and restores anew, so each reference is
 checked on its own. A lockfile with the entries of an SDK from elsewhere is not exactly the project's. A
 version written as one version (`12.0.3`, `[12.0.3]`) that the lockfile resolved to another is checked as
 written too. A version that nothing in the project sets (one of the SDK's own properties) is taken from the

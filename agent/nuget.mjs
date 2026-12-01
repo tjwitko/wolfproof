@@ -20,8 +20,9 @@
 //   - A reference in a file projects share (a .props, a .targets, one that is imported, under any name) is
 //     that file's.
 //   - A packages.lock.json is scanned as it is, transitive packages included. It covers a project's
-//     references only where its frameworks and direct entries are exactly the project's: NuGet drops all of
-//     it and restores anew where they differ. A reference to one version that it resolved to another is
+//     references only where its frameworks and direct entries are exactly the project's, and it has an entry
+//     for each project this one references, through others too, with that project's packages: NuGet drops
+//     all of it and restores anew where they differ. A reference to one version that it resolved to another is
 //     checked as written too. Without one, the transitive packages are not checked, and that is named.
 //   - What a target runs is not read.
 //
@@ -346,8 +347,8 @@ function askKey(v) {
 const LOCK_TYPES = new Set(["direct", "transitive", "project", "centraltransitive"]);
 
 /**
- * A packages.lock.json: { valid, sections: [{ key, rid, direct, central, resolved }], packages: [name@version] },
- * or null. `direct` is a name to what it asked for, `central` the same for what a central version decides, and
+ * A packages.lock.json: { valid, sections: [{ key, rid, direct, central, resolved, projects }], packages: [name@version] },
+ * or null. `direct` is a name to what it asked for, `projects` a project's name to what it has as its packages, `central` the same for what a central version decides, and
  * `resolved` a name to its version. One that is not `valid` NuGet drops (measured: dotnet restore 10.0.402).
  */
 function parseLock(text) {
@@ -358,7 +359,7 @@ function parseLock(text) {
     const seen = new Set();
     for (const [written, deps] of Object.entries(doc.dependencies)) {
       const [key, rid = null] = written.toLowerCase().replace(/\s+/g, "").split("/");
-      const s = { key, rid, direct: new Map(), central: new Map(), resolved: new Map() };
+      const s = { key, rid, direct: new Map(), central: new Map(), resolved: new Map(), projects: new Map() };
       const names = new Set();
       for (const [name, d] of Object.entries(deps ?? {})) {
         const id = name.toLowerCase();
@@ -369,6 +370,7 @@ function parseLock(text) {
           out.packages.push(packageKey(name, d.resolved));
           s.resolved.set(id, d.resolved);
         }
+        if (type === "project") s.projects.set(id, new Map(Object.entries(d.dependencies ?? {}).map(([n, v]) => [n.toLowerCase(), askKey(v)])));
         if (type === "direct" || type === "centraltransitive") {
           if (typeof d.requested !== "string" || typeof d.resolved !== "string") out.valid = false;
           else (type === "direct" ? s.direct : s.central).set(id, askKey(d.requested));
@@ -419,6 +421,63 @@ const SDK_FUNCTION = /^get(?:vsinstallroot|msbuildextensionspath|msbuildsdkspath
 const SDK_PROPERTY = /^(?:msbuild(?:userextensionspath|extensionspath(?:32|64)?|toolspath(?:32|64)?|binpath|sdkspath|frameworktoolspath(?:32|64)?)|vstoolspath|vsinstallroot|nugetpackageroot|netcoreroot|netcoretargetingpackroot|programfiles(?:32)?)$/;
 // Where a property names a file MSBuild imports.
 const IMPORTING = /^(?:directorybuild(?:props|targets)path|directorypackagespropspath|custom(?:before|after)\w+|(?:before|after)microsoftnetsdk\w+|languagetargets|alternatecommonprops|beforetargetframeworkinferencetargets|nugetrestoretargets)$/;
+
+// What a restore goes by without any file of the project's reading it: versions, paths to what MSBuild imports,
+// central management, the lockfile, the frameworks, and what makes the SDK add a reference.
+const GOES_BY = /version|^(?:import|msbuild|nuget|restore|directory|custom|before|after|manage|central|targetframework|targetplatform|runtimeidentifier|publish|disableimplicit|automaticallyuse|enable(?:trim|aot|singlefile|package|central)|is(?:trimmable|aotcompatible)|packageid$|assemblyname$|packagetargetfallback|assettargetfallback|selfcontained|baseintermediateoutputpath|languagetargets|alternatecommonprops|disabletransitive|usemaui$|usewpf$|usewindowsforms$)/;
+const NOT_A_PACKAGE = /^(?:lang|assembly|file|informational|assemblyinformational)version$/;
+
+/** The properties a response file's lines set on MSBuild's command line: [{ name, value }], or null where a name is not one. */
+function propertiesSet(lines) {
+  const out = [];
+  for (const line of lines) {
+    if (!/(?:^|\s)(?:--?|\/)(?:p|property|rp|restoreproperty):/i.test(line)) continue;
+    // Its quotes are gone, so what one holds is read as the rest is.
+    for (const t of line.split(/[\s;,]+/)) {
+      const s = /^(?:--?|\/)(?:p|property|rp|restoreproperty):(.*)$/i.exec(t)?.[1];
+      if (s === undefined && (/^[-\/@]/.test(t) || !t.includes("="))) continue;
+      const [, name, value] = /^([^=]*)=?(.*)$/s.exec(s ?? t);
+      if (name === "" && value === "") continue;
+      if (!/^[A-Za-z_][\w.-]*$/.test(name)) return null;
+      out.push({ name, value });
+    }
+  }
+  return out;
+}
+
+/** The text a path function's result ends with, where all that is not known is before it: its last argument, or what is after it; or null. */
+function literalEnd(text) {
+  const at = text.lastIndexOf(")") + 1;
+  const tail = unescapeMsbuild(text.slice(at)).replace(/\\/g, "/").trim();
+  if (tail) return /[*?]/.test(tail) || !baseOf(tail) ? null : tail;
+  const args = argumentsOf(text);
+  const last = args?.at(-1);
+  return last === undefined || /[$()*?\u0001]/.test(last) || !baseOf(last) ? null : `/${unescapeMsbuild(last).replace(/\\/g, "/")}`;
+}
+
+/** The arguments of a Combine, a NormalizePath or a GetFullPath that is all of a text, without their quotes, or null. */
+function argumentsOf(text) {
+  const m = /^\s*\$\(\[[^\]]+\]::(?:combine|normalizepath|getfullpath)\((.*)\)\)\s*$/is.exec(text);
+  if (!m) return null;
+  const out = [""];
+  let quote = null;
+  let depth = 0;
+  for (const c of m[1]) {
+    if (quote) quote = c === quote ? null : quote;
+    else if (/['"`]/.test(c)) quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")") depth--;
+    if (depth < 0) return null;
+    if (c === "," && !quote && depth === 0) out.push("");
+    else out[out.length - 1] += c;
+  }
+  if (quote || depth) return null;
+  return out.map((a) => {
+    const t = a.trim();
+    const q = /^(['"`])(.*)\1$/s.exec(t);
+    return q ? q[2] : t;
+  });
+}
 
 /**
  * What each .NET manifest references, at the version NuGet restores: [{ manifest, refs: [{ name,
@@ -556,8 +615,16 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
     return sdk && !text.includes("\u0001") && names.length + functions.filter((f) => SDK_FUNCTION.test(f)).length > 0;
   };
 
+  /** Whether what a path function comes to is in the project or not: its path where every part of it is written, or null. */
+  const writtenPath = (text, dir) => {
+    const args = argumentsOf(text);
+    if (!args?.length || args.some((a) => a.includes("$"))) return null;
+    let p = `${ROOT}${dir === "." ? "" : dir}`;
+    for (const a of args.map((x) => unescapeMsbuild(x).replace(/\\/g, "/"))) p = a.startsWith(ROOT) ? a : /^(?:\/|[a-z]:)/i.test(a) ? null : p === null ? null : `${p}/${a}`;
+    return p === null ? null : path.posix.normalize(p.slice(ROOT.length)).replace(/^\/+/, "");
+  };
   /** The files an import's text names, read at `pos`: { found: [path], literal, outside: [path], unresolved }. */
-  const imports = (text, from, reader, pos) => {
+  const imports = (text, from, reader, pos, conditional = false) => {
     const found = [];
     const outside = [];
     let literal = true;
@@ -591,7 +658,14 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
           found.push(...some);
           // What a function makes of text may be another name than the ones in it.
           const paths = [...t.matchAll(/(?:\]::|\.)([A-Za-z]\w*)\(/g)].every((m) => PATH_FUNCTIONS.has(m[1].toLowerCase()));
-          if (above === null && (!some.length || !paths) && !ofSdk(t)) unresolved = true;
+          // An optional file that is not there, by its name.
+          const end = paths && conditional ? literalEnd(t) : null;
+          const absent = end !== null && (end.includes("/") ? !byBase.has(baseOf(end)) : !files.all.some((f) => f.toLowerCase().endsWith(end.toLowerCase())));
+          const at = absent ? writtenPath(t, dir) : null;
+          const there = at === null ? null : fileAt(at);
+          if (there === "outside") outside.push(at);
+          else if (there) found.push(there);
+          if (above === null && (!some.length || !paths) && !absent && !ofSdk(t)) unresolved = true;
           continue;
         }
         // A part nothing in the project sets: what is left is the end of a path, and any file of it may be meant.
@@ -693,7 +767,7 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
         if (seen.has(`${f}\n${c}`)) continue;
         seen.add(`${f}\n${c}`);
         for (const im of file(f).d?.imports ?? []) {
-          const x = imports(im.project, f, reader, posOf(f, im.seq));
+          const x = imports(im.project, f, reader, posOf(f, im.seq), im.conditional);
           nextTaken.set(im, x.found);
           for (const o of x.outside) outside.add(o);
           if (x.unresolved) unresolved.set(`${f}\n${im.project}`, [f, im.project]);
@@ -819,10 +893,131 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
     };
   };
 
+  /** What a lockfile knows a project by, or null where that is not certain. */
+  const nameOf = (project, reach) => {
+    const names = new Set();
+    for (const prop of ["packageid", "assemblyname"]) {
+      const s = reach.lookup(prop);
+      if (!s) continue;
+      const v = reach.resolve(`$(${prop})`);
+      if (v.unset || v.other) return null;
+      for (const t of v.values.keys()) if (t.trim()) names.add(unescapeMsbuild(t).trim().toLowerCase());
+      if (s.sure !== Infinity && ![...v.values.keys()].some((t) => !t.trim())) return names.size === 1 ? [...names][0] : null;
+    }
+    names.add(path.posix.basename(project).replace(/\.[^.]*$/, "").toLowerCase());
+    return names.size === 1 ? [...names][0] : null;
+  };
+  const isAll = (texts, want) => texts.length > 0 && texts.every((t) => !t.conditional && unescapeMsbuild(t.text).trim().toLowerCase() === want);
+  /** The projects one references, as NuGet restores them: Map(path to { conditional, hidden: from what references this one }), or null where that is not certain. */
+  const projectsOf = (project, reach) => {
+    const dir = dirOf(project);
+    const found = new Map();
+    // What else sets it: then none is certain.
+    const changed = (what) => [...reach.files.keys()].some((f) => file(f).d?.projects.some((it) => it.include === null && it.remove === null && it[what].length));
+    const outputs = changed("output");
+    const assets = changed("assets");
+    for (const [f, conditionalFile] of reach.files) {
+      for (const it of file(f).d?.projects ?? []) {
+        const text = it.include ?? it.remove;
+        if (text === null || (it.include === null && (it.conditional || conditionalFile))) continue;
+        const v = resolvedPaths(text, dir, reach);
+        if (it.include === null) {
+          if (v?.length === 1) found.delete(`${f}\n${v[0]}`);
+          continue;
+        }
+        if (!outputs && isAll(it.output, "false")) continue;
+        if (v === null) return null;
+        for (const p of v) {
+          const key = `${f}\n${p}`;
+          // NuGet restores what it has an SDK for: not a C++ project.
+          if (p === project || (!PROJECT_FILE.test(p) && !file(p).d?.sdk)) continue;
+          const was = found.get(key);
+          const conditional = conditionalFile || it.conditional;
+          found.set(key, { path: p, conditional: conditional && (was?.conditional ?? true), hidden: !assets && isAll(it.assets, "all") && (was?.hidden ?? true) });
+        }
+      }
+    }
+    const out = new Map();
+    for (const { path: p, conditional, hidden } of found.values()) {
+      const was = out.get(p);
+      out.set(p, { conditional: conditional && (was?.conditional ?? true), hidden: hidden && (was?.hidden ?? true) });
+    }
+    return out;
+  };
+  /** The files a project's item names that are there, or null where one is not known or not in the project. */
+  const resolvedPaths = (text, dir, reach) => {
+    const r = reach.resolve(text);
+    if (r.unset || r.other) return null;
+    const out = new Set();
+    for (const value of r.values.keys()) {
+      for (const one of value.split(";").map((x) => unescapeMsbuild(x).replace(/\\/g, "/").trim()).filter(Boolean)) {
+        const rooted = one.startsWith(ROOT);
+        if (one.includes("@(") || (!rooted && (/^(?:\/|[a-z]:)/i.test(one) || one.includes("\u0001")))) return null;
+        const p = path.posix.normalize(rooted ? one.slice(ROOT.length) : path.posix.join(dir, one));
+        if (/[*?]/.test(p)) {
+          if (p.startsWith("../")) return null;
+          for (const f of globFiles(p.replaceAll("**/", "*"))) out.add(f);
+          continue;
+        }
+        const at = fileAt(p);
+        if (at === "outside") return null;
+        if (at) out.add(at);
+      }
+    }
+    return [...out];
+  };
+  /** Every project one references, through others too: Map(path to whether it is conditional), or null where that is not certain. */
+  const closureOf = (use) => {
+    const out = new Map();
+    const queue = [[use, false, true]];
+    for (let i = 0; i < queue.length; i++) {
+      const [u, over, direct] = queue[i];
+      if (!u?.projects) return null;
+      for (const [p, x] of u.projects) {
+        const conditional = over || x.conditional;
+        if ((x.hidden && !direct) || out.get(p) === false || (out.get(p) === true && conditional)) continue;
+        out.set(p, conditional);
+        if (out.size > MAX_REACH) return null;
+        queue.push([uses.get(p), conditional, false]);
+      }
+    }
+    return out;
+  };
+  const judged = new Map();
+  /** Whether a lockfile's sections have the projects this one references, each with its packages: more of either does not matter. */
+  const hasProjects = (use, sections) => {
+    use.closure ??= { of: closureOf(use) };
+    if (use.closure.of === null) return false;
+    if (!judged.has(use.lock.sections)) judged.set(use.lock.sections, new Map());
+    const known = judged.get(use.lock.sections);
+    const has = (p, conditional) => {
+      const other = uses.get(p);
+      if (!other || other.unsure || other.name === null) return false;
+      const holding = sections.filter((s) => s.projects.has(other.name));
+      if (conditional ? !holding.length : holding.length !== sections.length) return false;
+      const of = holding.map((s) => s.projects.get(other.name));
+      const held = (id, x) => (x.conditional ? of.some((h) => h.has(id)) : of.every((h) => h.has(id)));
+      for (const [id, x] of other.refs) {
+        if (x.hidden) continue;
+        if (x.other || !held(id, x)) return false;
+        for (const ask of x.asks) if (!of.some((h) => h.get(id) === ask)) return false;
+        if (!x.open && !of.every((h) => !h.has(id) || x.asks.has(h.get(id)))) return false;
+      }
+      for (const [q, x] of other.projects) if (!x.hidden && (uses.get(q)?.name == null || !held(uses.get(q).name, x))) return false;
+      return true;
+    };
+    for (const [p, conditional] of use.closure.of) {
+      const key = `${conditional}\n${p}`;
+      if (!known.has(key)) known.set(key, has(p, conditional));
+      if (!known.get(key)) return false;
+    }
+    return true;
+  };
+
   /**
-   * Whether NuGet takes a project's lockfile as it is: it has the project's frameworks, and in them the
-   * references the project has as it asks for them, no more and no fewer. Where it has not, NuGet drops all
-   * of it and restores anew. `more` are references as if the project had them too.
+   * Whether NuGet takes a project's lockfile as it is: it has the project's frameworks, in them the references
+   * the project has as it asks for them, no more and no fewer, and the projects it references as they are.
+   * Where it has not, NuGet drops all of it and restores anew. `more` are references as if the project had them too.
    */
   const exact = (use, more = null) => {
     if (!more && use.exact !== undefined) return use.exact;
@@ -846,7 +1041,7 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
         if (x.other || !(x.conditional ? sections.some((s) => s.direct.has(id)) : sections.every((s) => s.direct.has(id)))) return false;
         for (const ask of x.asks) if (!sections.some((s) => s.direct.get(id) === ask)) return false;
       }
-      return true;
+      return hasProjects(use, sections);
     };
     const is = judgeLock();
     if (!more) use.exact = is;
@@ -860,7 +1055,7 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
     return (c) => (c.open ? held.size > 0 : c.value !== undefined && held.has(askKey(c.value)));
   };
 
-  /** Every reference a project restores, given to the manifest each is written in. */
+  /** Every reference a project restores, and how to give each to the manifest it is written in, once every project is read. */
   const judge = (project, isProject) => {
     const reach = reachOf(project, isProject);
     const { resolve } = reach;
@@ -921,6 +1116,8 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
     };
     const updates = changes();
     const centrals = changes();
+    // Whose PrivateAssets something else sets.
+    const shown = changes();
     let defaults = [];
     const takeCentral = (f, it) => {
       const text = it.include ?? it.update;
@@ -958,13 +1155,14 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
             const ref = refs.get(key);
             const maybe = conditional || n.soft.has(name);
             // NuGet takes the first.
-            if (!ref.includes.some((x) => !x.conditional)) ref.includes.push({ conditional: maybe, versions: it.versions, overrides: it.overrides });
+            if (!ref.includes.some((x) => !x.conditional)) ref.includes.push({ conditional: maybe, versions: it.versions, overrides: it.overrides, hidden: it.kind === "globalpackagereference" || isAll(it.assets, "all") });
           }
           if (n.globs.length || n.all) {
             say(entryOf(f), "unread", `${show(it.include)}: a name this does not resolve`);
             unsure = true;
           }
         } else if (it.update !== null || it.remove === null) {
+          if (it.assets.length) put(shown, it.update === null ? ALL : namesOf(it.update), [{ text: "", file: null }]);
           if (!texts.length) continue;
           // With neither, in a target, it is of every reference.
           const n = it.update === null ? ALL : namesOf(it.update);
@@ -1036,9 +1234,10 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
       if (!candidates.length) candidates.push({ open: true, text: "", none: true, where: "" });
       const conditional = ref.includes.every((x) => x.conditional);
       asked.push({ ref, id, candidates });
-      const m = merged.get(id) ?? { conditional: true, asks: new Set(), open: false, other: false };
+      const m = merged.get(id) ?? { conditional: true, hidden: !get(shown, id).length, asks: new Set(), open: false, other: false };
       merged.set(id, m);
       m.conditional &&= conditional;
+      m.hidden &&= ref.includes.every((x) => x.hidden);
       for (const c of candidates) {
         const ask = c.value ? askKey(c.value) : null;
         if (ask !== null) m.asks.add(ask);
@@ -1049,41 +1248,43 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
 
     // Its lockfile and what it restores, or those of each project a shared file may be for.
     const centralAsks = (id) => new Set(get(centrals, id).flatMap((t) => [...resolve(t.text).values.keys()].map((v) => askKey(unescapeMsbuild(v)))));
-    if (isProject) uses.set(project, { lock: lockFor(project, reach), frameworks: frameworksOf(reach), rids: ridsOf(reach), implied: impliedBy(project, reach), refs: merged, central: centralAsks, unsure });
+    if (isProject) uses.set(project, { lock: lockFor(project, reach), frameworks: frameworksOf(reach), rids: ridsOf(reach), implied: impliedBy(project, reach), refs: merged, central: centralAsks, unsure, name: nameOf(project, reach), projects: projectsOf(project, reach) });
     if (own) own.lock = uses.get(project).lock?.rel ?? null;
     const dir = dirOf(project);
     const users = isProject ? [project] : files.projects.filter((p) => files.msbuild.includes(project) || dir === "." || p.startsWith(`${dir}/`));
-    const held = users.length ? users.map((p) => uses.get(p)) : [{ lock: null }];
+    const give = () => {
+      const held = users.length ? users.map((p) => uses.get(p)) : [{ lock: null }];
 
-    for (const { ref, id, candidates } of asked) {
-      const entry = entryOf(ref.file);
-      if (held.some((h) => !h.lock)) entry.lockless = true;
-      const by = held.map((h) => covering(h, id, isProject ? null : merged));
-      for (const c of candidates) {
-        if (by.every((covers) => covers(c))) {
-          if (!entry.seen.has(`covered\n${id}`)) {
-            entry.seen.add(`covered\n${id}`);
-            entry.refs.push({ name: ref.name, version: null, written: "", covered: true });
+      for (const { ref, id, candidates } of asked) {
+        const entry = entryOf(ref.file);
+        if (held.some((h) => !h.lock)) entry.lockless = true;
+        const by = held.map((h) => covering(h, id, isProject ? null : merged));
+        for (const c of candidates) {
+          if (by.every((covers) => covers(c))) {
+            if (!entry.seen.has(`covered\n${id}`)) {
+              entry.seen.add(`covered\n${id}`);
+              entry.refs.push({ name: ref.name, version: null, written: "", covered: true });
+            }
+            // One version, and the lockfile has another: it is checked as written too, since what else makes NuGet drop a lockfile is not read.
+            const one = c.value === undefined ? null : oneVersion(c.value);
+            if (one === null || held.every((h) => h.lock.sections.every((s) => s.direct.get(id) !== askKey(c.value) || versionKey(s.resolved.get(id)) === versionKey(one)))) continue;
           }
-          // One version, and the lockfile has another: it is checked as written too, since what else makes NuGet drop a lockfile is not read.
-          const one = c.value === undefined ? null : oneVersion(c.value);
-          if (one === null || held.every((h) => h.lock.sections.every((s) => s.direct.get(id) !== askKey(c.value) || versionKey(s.resolved.get(id)) === versionKey(one)))) continue;
-        }
-        if (c.none) say(entry, "unread", `${ref.name}: no version, and ${central.length ? `${central[0]} names none for it` : "no Directory.Packages.props above it"}`);
-        else if (c.value === undefined) say(entry, "unread", `${ref.name} ${show(c.text)}${c.where}: a property this does not resolve`);
-        else {
-          const v = nugetVersion(c.value);
-          if (v.version) {
-            const key = `ref\n${id}\n${v.version}`;
-            if (entry.seen.has(key)) continue;
-            entry.seen.add(key);
-            entry.refs.push({ name: ref.name, version: v.version, written: `${c.value}${c.where}` });
-          } else if (v.floating) say(entry, "floating", `${ref.name} ${v.floating}${c.where}`);
-          else say(entry, "unread", `${ref.name} ${show(c.value)}${c.where}: ${v.unread}`);
+          if (c.none) say(entry, "unread", `${ref.name}: no version, and ${central.length ? `${central[0]} names none for it` : "no Directory.Packages.props above it"}`);
+          else if (c.value === undefined) say(entry, "unread", `${ref.name} ${show(c.text)}${c.where}: a property this does not resolve`);
+          else {
+            const v = nugetVersion(c.value);
+            if (v.version) {
+              const key = `ref\n${id}\n${v.version}`;
+              if (entry.seen.has(key)) continue;
+              entry.seen.add(key);
+              entry.refs.push({ name: ref.name, version: v.version, written: `${c.value}${c.where}` });
+            } else if (v.floating) say(entry, "floating", `${ref.name} ${v.floating}${c.where}`);
+            else say(entry, "unread", `${ref.name} ${show(c.value)}${c.where}: ${v.unread}`);
+          }
         }
       }
-    }
-    return reach;
+    };
+    return { reach, give };
   };
 
   const show = (t) => {
@@ -1092,9 +1293,16 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
   };
 
   for (const p of files.projects) entryOf(p);
-  for (const p of files.projects) judge(p, true);
+  const reaches = new Map();
+  const gives = [];
+  for (const p of files.projects) {
+    const { reach, give } = judge(p, true);
+    reaches.set(p, reach.files);
+    gives.push(give);
+  }
+  for (const give of gives) give();
   // A file no project's reach has is read on its own: what imports it may be out of reach, or not written yet.
-  for (const f of [...files.buildProps, ...files.central, ...files.msbuild]) if (!used.has(f)) judge(f, false);
+  for (const f of [...files.buildProps, ...files.central, ...files.msbuild]) if (!used.has(f)) judge(f, false).give();
   for (const f of [...files.projects, ...files.central, ...files.buildProps, ...files.msbuild, ...used]) {
     const { error, mentions } = file(f);
     if (error && (files.projects.includes(f) || files.central.includes(f) || used.has(f) || mentions)) entryOf(f).error = error;
@@ -1102,10 +1310,15 @@ export function nugetReferences(projectDir, files = nugetFiles(projectDir)) {
   // What MSBuild's command line sets is over what every file does.
   for (const f of [...RESPONSE].flatMap((n) => byBase.get(n) ?? [])) {
     const d = dirOf(f);
-    if (!files.projects.some((p) => d === "." || p.startsWith(`${d}/`))) continue;
+    const under = files.projects.filter((p) => d === "." || p.startsWith(`${d}/`));
+    if (!under.length) continue;
     const lines = (read(projectDir, f) ?? "@").split(/\r?\n/).map((l) => l.replace(/["']/g, "").trim()).filter((l) => l && !l.startsWith("#"));
     const words = lines.flatMap((l) => l.split(/\s+/));
-    if (words.some((w) => /^(?:--?|\/)(?:p|property|rp|restoreproperty):/i.test(w))) say(entryOf(f), "unread", "it sets a property for every project under it, over what their files set");
+    const set = propertiesSet(lines);
+    const isRead = (name) => under.some((p) => [...reaches.get(p).keys()].some((x) => file(x).d?.reads.has(name)));
+    const named = set?.filter(({ name, value }) => (GOES_BY.test(name.toLowerCase()) && !NOT_A_PACKAGE.test(name.toLowerCase())) || mayBeFile(value) || isRead(name.toLowerCase())).map((x) => x.name);
+    if (set === null) say(entryOf(f), "unread", "it sets a property for every project under it, by a name this does not read");
+    else if (named.length) say(entryOf(f), "unread", `it sets ${show(named.join(", "))} for every project under it, over what their files set`);
     if (words.some((w) => w.startsWith("@"))) say(entryOf(f), "unread", "it takes MSBuild's options from another file");
   }
   const rank = (m) => [files.projects, files.buildProps, files.central, files.msbuild].findIndex((l) => l.includes(m));
