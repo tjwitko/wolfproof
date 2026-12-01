@@ -15,6 +15,11 @@ step the message names before the gate: `mvn -B test-compile`, `gradle testClass
 restore`, `cargo fetch` or `bundle install`. Maven's `dependency:go-offline` alone is often not
 enough: it can miss the JUnit provider the test run needs.
 
+**`exit 3` and "under pytest, N test(s) could not run here: they import …"** — a package the project
+declares is not installed in the `python3` the gate ran. Install the project's requirements in the
+same job before the gate, as the message says (`python3 -m pip install -r requirements.txt`, or
+`python3 -m pip install -e .` for a `pyproject.toml`).
+
 **`exit 3` and "the tests are Java and Maven is not installed here"** (or Gradle, the .NET SDK,
 cargo, php, bundle) — the toolchain is not on `PATH` in the job. Install it there, for example with
 `actions/setup-java`, `actions/setup-dotnet` or `ruby/setup-ruby`.

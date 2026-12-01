@@ -132,8 +132,9 @@ importable by that interpreter. A `pytest` command on `PATH` is not enough.
 **The tests run offline, against dependencies you installed.** The gate never downloads a project's
 dependencies — a Maven plugin, a crate's `build.rs` or an npm postinstall hook is code that would run —
 so install them in the job before the gate, as `npm ci` does for JavaScript: `mvn -B test-compile`,
-`gradle testClasses`, `dotnet restore`, `cargo fetch`, `composer install` or `bundle install`. A
-dependency that is not installed is exit 3, naming the step.
+`gradle testClasses`, `dotnet restore`, `cargo fetch`, `composer install` or `bundle install`, and
+for Python, the project's own requirements in the interpreter that has pytest. A dependency that is
+not installed is exit 3, naming the step.
 
 ---
 
@@ -353,6 +354,9 @@ So that a clean verdict is read for what it is:
   dependencies checked at the lowest version each range allows, and the missing lockfile blocks.
   Once a [snapshot](docs/configuration.md#known-findings) holds it, it is an advisory, and the
   packages underneath stay unchecked until a lockfile is committed.
+- **Python requirements that are not pinned, as a block.** A `requirements*.txt` requirement written
+  as a range is checked at the lowest version the range allows, and one with no version, no lower
+  bound, or a URL, path or VCS reference is named as not checked. Both are advisories.
 - **Memory safety in C and C++**, beyond `gets()`.
 - **Authorisation** — what an authenticated caller may then do.
 - **The packages inside a built image**, unless you name the image: `trivy-image` in the Action,

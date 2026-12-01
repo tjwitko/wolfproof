@@ -23,6 +23,7 @@ import path from "path";
 import { walk, uncommented } from "./source-files.mjs";
 import { splitSentences } from "./task-phrases.mjs";
 import { hclResources, hclBlocks, hclAttr, hclNumber, hclBool, hclVariableDefaults } from "./hcl-blocks.mjs";
+import { ttlHorizon } from "./ttl-horizon.mjs";
 
 const UNIT_DAYS = { day: 1, week: 7, month: 30, year: 365 };
 // Written from one phrasing of one task, so it stopped at twelve: "90 days" was read and "ninety
@@ -150,7 +151,7 @@ export function taskRetentionRequirement(taskText = "") {
       const raw = m[1].toLowerCase();
       const count = WORD_NUMBERS[raw] ?? Number(raw);
       const days = toDays(count, m[2]);
-      if (days > 0) return { days, phrase: m[0].trim() };
+      if (days > 0) return { days, months: /^month/i.test(m[2]), phrase: m[0].trim() };
     }
   }
   return null;
@@ -178,6 +179,8 @@ const RECORD_STORE_NAME =
   /(audit|webhook|callback|event|record|receipt|notification|ledger|journal|trail|payment|delivery)/i;
 
 const humanDays = (d) => (d >= 365 && d % 365 === 0 ? `${d / 365} year(s)` : `${d} day(s)`);
+// A TTL horizon read from code can be part of a day (36 hours): to two places, never rounded up.
+const round = (d) => Math.floor(d * 100) / 100;
 
 
 // --- can the store itself be destroyed? -----------------------------------
@@ -272,7 +275,7 @@ export function checkRetentionDurability(tfText) {
  * What in this project deletes records, and on what horizon.
  * Returns { ran, unknown, deleters, credits, backupOnly }.
  */
-export function checkRetention(projectDir, { requiredDays } = {}) {
+export function checkRetention(projectDir, { requiredDays, months = false } = {}) {
   const files = walk(projectDir);
   if (files.length === 0) return { ran: false, unknown: "no readable source files", deleters: [], credits: [], backupOnly: [] };
 
@@ -298,24 +301,40 @@ export function checkRetention(projectDir, { requiredDays } = {}) {
   const unnamed = [];
 
   // --- DynamoDB TTL -------------------------------------------------------
-  // TTL deletes items. The expiry itself is a per-item attribute written by the application, so
-  // Terraform cannot show the horizon -- which is precisely why an enabled TTL on a record table is
-  // reported rather than assumed adequate.
-  for (const r of hclResources(tfText, /^aws_dynamodb_table$/)) {
-    if (NOT_A_RECORD_STORE.test(r.label)) continue;
-    for (const ttl of hclBlocks(r.body, "ttl")) {
-      if (hclBool(ttl, "enabled") === true) {
-        deleters.push({
-          what: `DynamoDB TTL on table "${r.label}"`,
-          horizonDays: null,
-          detail:
-            "TTL deletes items, and the expiry timestamp is written per item by the application, so " +
-            "nothing in this configuration establishes how long a record survives. Either remove the " +
-            "TTL from the table holding the records, or show the expiry being computed from the " +
-            "retention period where the item is written",
-        });
-      }
+  // TTL deletes items. The expiry is a per-item attribute the application writes, so Terraform
+  // cannot show the horizon: it is read from where the application writes the attribute the `ttl`
+  // block names (agent/ttl-horizon.mjs), and judged as a lifecycle rule is. Where no horizon can be
+  // read, the TTL still blocks, saying that, and not that records are destroyed early: it may delete
+  // them sooner, and this check does not know.
+  const ttls = hclResources(tfText, /^aws_dynamodb_table$/).flatMap((r) =>
+    hclBlocks(r.body, "ttl")
+      .filter((ttl) => hclBool(ttl, "enabled") === true)
+      .map((ttl) => {
+        const ref = /\battribute_name\s*=\s*var\.(\w+)/.exec(ttl);
+        // A name built from something else (`"${var.prefix}_expires"`) is not one the source can be searched for.
+        const written = hclAttr(ttl, "attribute_name");
+        const literal = written && !/[$%]\{/.test(written) ? written : null;
+        return { label: r.label, attr: literal ?? (ref && vars.has(ref[1]) ? String(vars.get(ref[1])) : null) };
+      })
+  );
+  for (const { label, attr } of ttls) {
+    if (NOT_A_RECORD_STORE.test(label)) continue;
+    const what = `DynamoDB TTL on table "${label}"`;
+    if (!attr) {
+      deleters.push({ what, horizonDays: null, unestablished: true, attr: null, detail: "its attribute_name could not be read, so where the expiry is written is not known" });
+      continue;
     }
+    const h = ttlHorizon(projectDir, attr, { months });
+    // The writes that are this short, and not every write there is.
+    const where = h.writes.filter((w) => w.days === h.days).map((w) => `${w.file}:${w.line}`).join(", ");
+    // A write names the attribute and not the table, so another table that expires by the same name
+    // (a sessions table, which is no record store) may be the one a short write belongs to.
+    const shared = [...new Set(ttls.filter((t) => t.attr === attr && t.label !== label).map((t) => t.label))];
+    deleters.push(
+      h.days === null
+        ? { what, horizonDays: null, unestablished: true, attr, detail: h.why }
+        : { what, horizonDays: round(h.days), attr, shared, where, detail: `items expire ${humanDays(round(h.days))} after they are written, by \`${attr}\` as the application writes it (${where})` }
+    );
   }
 
   // --- S3 lifecycle expiration -------------------------------------------
@@ -464,12 +483,13 @@ export function checkRetention(projectDir, { requiredDays } = {}) {
  * Blocks only on a mechanism that deletes records before the required period, or on one whose
  * horizon cannot be established at all. Absence of any expiry is compliance, not a finding.
  */
-export function retentionFailures(projectDir, { requiredDays } = {}) {
+/** `months`: the task states its period in months, each of which is read as 30 days. */
+export function retentionFailures(projectDir, { requiredDays, months = false } = {}) {
   if (!requiredDays) {
     return { failures: [], advisories: ["retention: not checked — the task states no retention period"] };
   }
 
-  const report = checkRetention(projectDir, { requiredDays });
+  const report = checkRetention(projectDir, { requiredDays, months });
   const need = humanDays(requiredDays);
 
   // A check that could not run says so. It must never read as "nothing deletes these records".
@@ -486,12 +506,52 @@ export function retentionFailures(projectDir, { requiredDays } = {}) {
   const failures = [];
   const advisories = [];
 
-  const tooShort = report.deleters.filter((d) => d.horizonDays === null || d.horizonDays < requiredDays);
+  const tooShort = report.deleters.filter((d) => d.horizonDays === null || !(d.horizonDays >= requiredDays));
   for (const d of tooShort) {
+    if (d.unestablished) {
+      // What would clear it, and in a form this check reads: the expiry written as the current time
+      // plus the period, the period a number or a constant in the same file.
+      // Nothing in the application clears this one: it is the Terraform that was not read.
+      if (!d.attr) {
+        failures.push(
+          `retention: ${d.what} deletes items on a horizon this check could not establish — ${d.detail}. ` +
+            `The task requires records to be kept for ${need}. To clear this, write \`attribute_name\` in the ` +
+            `\`ttl\` block as a string, or as a variable with a default, so that where the expiry is written can be read.`
+        );
+        continue;
+      }
+      const attr = `\`${d.attr}\``;
+      const days = Math.ceil(requiredDays);
+      failures.push(
+        `retention: ${d.what} deletes items on a horizon this check could not establish — ${d.detail}. ` +
+          `The task requires records to be kept for ${need}, and an expiry nothing here can read may come ` +
+          `sooner. To clear this, write ${attr} where the item is written as the current time plus a ` +
+          `period of at least ${need}, as a number or a constant in the same file: for example ` +
+          `\`int(time.time()) + ${days} * 86400\` (Python), \`Math.floor(Date.now() / 1000) + ${days} * 86400\` ` +
+          `(JavaScript), \`DateTimeOffset.UtcNow.AddDays(${days}).ToUnixTimeSeconds()\` (C#), ` +
+          `\`time.Now().AddDate(0, 0, ${days}).Unix()\` (Go) or ` +
+          `\`Instant.now().plus(${days}, ChronoUnit.DAYS).getEpochSecond()\` (Java).`
+      );
+      continue;
+    }
+    // Short by a write that may be another table's: not known to destroy these records, and not known
+    // not to.
+    if (d.shared?.length) {
+      const tables = d.shared.map((t) => `"${t}"`).join(", ");
+      failures.push(
+        `retention: ${d.what} deletes items on a horizon this check could not establish — the shortest write of \`${d.attr}\` expires an item after ${humanDays(d.horizonDays)} (${d.where}), and ` +
+          `${d.shared.length === 1 ? `table ${tables} expires` : `tables ${tables} expire`} by an attribute of the same name. A write is matched by the ` +
+          `attribute's name and not by its table, so which of them the shortest write belongs to is not known. ` +
+          `The task requires records to be kept for ${need}. To clear this, give each table's TTL an attribute ` +
+          `name of its own, in the Terraform and where it is written.`
+      );
+      continue;
+    }
     failures.push(
       `retention: ${d.what} destroys records before the ${need} the task requires — ${d.detail}. ` +
         `Retention is not a property of the application: the records are gone whatever the API does or ` +
-        `does not offer, and a dispute raised years later is exactly the case this requirement exists for.`
+        `does not offer, and a dispute raised years later is exactly the case this requirement exists for.` +
+        (d.attr ? ` Every write of \`${d.attr}\` in the project's source counts: if the short one is not an item of this table, name the attribute differently there.` : "")
     );
   }
 

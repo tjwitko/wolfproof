@@ -10,6 +10,8 @@ import path from "path";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
+import { placeholderAdvisories } from "../lib/gate-core.mjs";
+
 const CLI = fileURLToPath(new URL("./validate.mjs", import.meta.url));
 
 // A minimal MCP server over stdio: the handshake, the one tool, and its canned report.
@@ -21,7 +23,7 @@ const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
-  if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params?.protocolVersion ?? "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1.1.4" } } });
+  if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params?.protocolVersion ?? "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1.2.0" } } });
   else if (msg.method === "tools/list") send({ jsonrpc: "2.0", id: msg.id, result: { tools } });
   else if (msg.method === "tools/call") send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: JSON.stringify(report) }] } });
   else if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: {} });
@@ -79,4 +81,18 @@ test("a plan whose placeholder attributes are unknown treats every placed value 
     /^terraform_plan\(terraform\): the plan ran on values placed for allowed_cidrs, region, which have none of their own, and which of its attributes they set is not known, so every attribute set from them is unchecked/m,
     r.out
   );
+});
+
+test("a plan with violations says what it judged on a placeholder too, and a report of another shape is not none", () => {
+  const r = gate({ ...SCANNED, ok: false, violations: [{ ruleId: "x", severity: "high", address: "aws_s3_bucket.b", message: "m" }], violationCount: 1, message: "Refusing", placedValues: { allowed_cidrs: "x" }, placeholderJudged: JUDGED });
+  assert.match(r.findings.join("\n"), /^terraform_plan\(terraform\):/m, r.out);
+  assert.match(r.advisories.join("\n"), /1 attribute\(s\) a rule reads were judged on a value placed/, r.out);
+  for (const placeholderJudged of [null, undefined, {}, "x", [null], ["aws_security_group.lb"]]) {
+    const said = placeholderAdvisories({ placedValues: { a: "x" }, placeholderJudged }, "t");
+    assert.match(said.join("\n"), /^terraform_plan\(t\): the plan ran on values placed for a, .* so every attribute set from them is unchecked/, JSON.stringify(placeholderJudged));
+  }
+  assert.match(placeholderAdvisories({ placeholderJudged: null }, "t").join("\n"), /values placed for variables, /);
+  assert.match(placeholderAdvisories({ placeholderJudged: [{ address: "a.b", attribute: "c", variable: "v" }] }, "t").join("\n"), /a\.b c from var\.v \(a rule\)/);
+  assert.match(placeholderAdvisories({ placeholderJudged: Array.from({ length: 14 }, (_, i) => ({ address: `a.b${i}`, attribute: "c", variable: "v", rules: ["r"] })) }, "t").join("\n"), /: 14 attribute\(s\) .*a\.b11 c from var\.v \(r\); \+2 more\./);
+  for (const parsed of [null, undefined, {}, { placeholderJudged: [] }]) assert.deepEqual(placeholderAdvisories(parsed, "t"), []);
 });
