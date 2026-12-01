@@ -339,7 +339,7 @@ test("a pin is one whatever follows it, and a line that is not read does not tak
 });
 
 test("a lockfile covers a requirements file when it holds every name the file does not pin", () => {
-  const blocks = (files) => inDir({ "requirements.txt": "flask>=0.1\n", ...files }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).length);
+  const blocks = (files) => inDir({ "requirements.txt": "flask>=0.1\n", "pyproject.toml": "", Pipfile: "", ...files }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).length);
   const own = 'version = 1\n\n[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { virtual = "." }\n';
   for (const [name, text] of [
     ["uv.lock", ""],
@@ -376,8 +376,33 @@ test("a lockfile covers a requirements file when it holds every name the file do
   ]) assert.equal(blocks({ [name]: text }), 0, `${name}: ${text}`);
 });
 
+test("a lockfile counts only beside the manifest its tool installs from", () => {
+  const blocks = (files) => inDir(files, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).map((u) => u.manifest).join());
+  const lock = '[[package]]\nname = "flask"\nversion = "3.0.0"\n';
+  const R = { "requirements.txt": "flask>=0.1\n" };
+  for (const [name, text, manifest, other] of [
+    ["uv.lock", lock, "pyproject.toml", "Pipfile"],
+    ["poetry.lock", lock, "pyproject.toml", "Pipfile"],
+    ["pdm.lock", lock, "pyproject.toml", "Pipfile"],
+    ["Pipfile.lock", '{"default": {"flask": {"version": "==3.0.0"}}}', "Pipfile", "pyproject.toml"],
+  ]) {
+    const files = { ...R, [name]: text };
+    assert.equal(blocks({ ...files, [manifest]: "" }), "", name);
+    assert.equal(blocks(files), "requirements.txt", `${name} alone`);
+    assert.equal(blocks({ ...files, [other]: "" }), "requirements.txt", `${name} beside ${other}`);
+    assert.equal(blocks({ ...files, Dockerfile: "FROM python:3.13\nRUN pip install -r requirements.txt\n" }), "requirements.txt", `${name} and a Dockerfile`);
+    // In the same directory, and a file.
+    assert.equal(blocks({ ...files, [`sub/${manifest}`]: "" }), "requirements.txt", `${name}, its manifest below`);
+    assert.equal(blocks({ "svc/requirements.txt": "flask>=0.1\n", [`svc/${name}`]: text, [manifest]: "" }), "svc/requirements.txt", `${name}, its manifest above`);
+    assert.equal(blocks({ ...files, [`${manifest}/x`]: "" }), "requirements.txt", `${name}, a directory of the name`);
+    assert.equal(blocks({ "svc/requirements.txt": "flask>=0.1\n", [`svc/${name}`]: text, [`svc/${manifest}`]: "" }), "", `svc/${name}`);
+  }
+  // pip installs from these.
+  for (const name of ["pylock.toml", "pylock.dev.toml"]) assert.equal(blocks({ ...R, [name]: '[[packages]]\nname = "flask"\nversion = "3.0.0"\n' }), "", name);
+});
+
 test("the names a lockfile does not hold are the ones reported", () => {
-  const left = (text, locks) => inDir({ "requirements.txt": text, ...locks }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).flatMap((u) => u.unpinned));
+  const left = (text, locks) => inDir({ "requirements.txt": text, "pyproject.toml": "", ...locks }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).flatMap((u) => u.unpinned));
   const lock = (...names) => names.map((n) => `[[package]]\nname = "${n}"\nversion = "1.0"\n`).join("\n");
   const text = "flask>=0.1\njinja2\nsix==1.16.0\n";
   assert.deepEqual(left(text, { "uv.lock": lock("flask", "jinja2") }), []);
@@ -436,6 +461,9 @@ test("prose is not judged by its one-word lines, and one bad line does not make 
       ['django\nrequests\nflask --hash="a b c"\nsix --config-settings="x y z"\n', ["django", "requests"]],
       ["django\nrequests\nlib\\x\n..\\lib\\y\n", ["django", "requests"]],
       ["django\n-e lib\\x\n-e lib\\y\n", ["django"]],
+      // pip takes a dash and a space, and installs the rest.
+      ["flask>=0.1\n- fast\n- cheap\n", ["flask>=0.1"]],
+      ["flask\n- fast and/or cheap\n- read/write access\nsix\n", ["flask", "six"]],
       // A path: to an archive, or to a directory that is not there or has a space in its name.
       ["flask>=0.1\nlibs/a.whl\nvendor/b.tar.gz\n", ["flask>=0.1"]],
       ["flask\njinja2\nlibs/a.whl\nlibs/b.whl\n", ["flask", "jinja2"]],
