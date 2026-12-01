@@ -64,7 +64,8 @@ function gate(files, { links = {}, factory = false } = {}) {
 test("a requirements.txt's range is checked at its lowest version, and a name with none is named, through the CLI", () => {
   for (const at of ["", "svc/"]) {
     const r = gate({ [`${at}requirements.txt`]: "flask>=0.1\njinja2\n", "app.py": "print(1)\n" });
-    assert.deepEqual(r.findings, [], r.out.slice(0, 600));
+    // What blocks is that the file does not pin (requirements-unpinned.test.mjs), and nothing else.
+    assert.ok(r.findings.every((f) => /do not pin every requirement/.test(f)), r.out.slice(0, 600));
     assert.match(r.advisories.join("\n"), new RegExp(`^check_dependencies: \\d+ finding\\(s\\) at or above high severity in requirements a requirements file does not pin, checked at the lowest version each range allows — flask@0\\.1 in ${at}requirements\\.txt: `, "m"), at || "root");
     assert.match(r.advisories.join("\n"), new RegExp(`^check_dependencies: 1 requirement\\(s\\) in requirements files have no lowest version, so they were not checked for vulnerabilities — ${at}requirements\\.txt: jinja2\\.`, "m"), at || "root");
   }
@@ -152,6 +153,13 @@ test("a requirements file by another name is a dependency manifest, through the 
     assert.match(lines, new RegExp(`flask@0\\.1 in ${at.replace(/[.]/g, "\\.")}: STUB-flask`), at);
     assert.match(lines, /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING/m, at);
     assert.match(lines, new RegExp(`no lowest version, .* — ${at.replace(/[.]/g, "\\.")}: idna\\.`), at);
+    assert.match(r.findings.join("\n"), new RegExp(`do not pin every requirement and have no lockfile[^\n]*\n {2}- ${at.replace(/[.]/g, "\\.")}: flask>=0\\.1, idna\n`), at);
+  }
+  for (const factory of [false, true]) {
+    const alone = gate({ "requirements-dev.txt": "flask>=3\n", "app.py": "print(1)\n" }, { factory });
+    assert.match(alone.findings.join("\n"), /do not pin every requirement and have no lockfile[^\n]*\n {2}- requirements-dev\.txt: flask>=3\n/, alone.out.slice(0, 900));
+    const pinned = gate({ "requirements-dev.txt": "flask==3.0.0\n", "app.py": "print(1)\n" }, { factory });
+    assert.deepEqual([pinned.findings, pinned.notApplicable.includes("check_dependencies")], [[], false], pinned.out.slice(0, 900));
   }
   // Its name says what it is, though nothing of it is read.
   assert.match(gate({ "requirements-dev.txt": "this is prose\n", "app.py": "print(1)\n" }).advisories.join("\n"), /requirements-dev\.txt: line 1: /);
