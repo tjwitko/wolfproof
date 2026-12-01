@@ -1312,6 +1312,27 @@ out by name; in a repository git will not answer for, such as one another user o
 out. A committed file is read as it was in every case. What is left out is named in an advisory, so a
 file of your own that is not yet in git is not passed over in silence.
 
+**After v1.19.2: the controls are dep-audit v1.1.0 and identity-guard v1.0.5, which do not read modules a
+tool downloaded either.** The checkov step writes module sources into `.external_modules/`, inside the
+project, and both read them as the project's own. A project using `terraform-aws-modules/eks` blocked on
+two example manifests it never wrote, and the advisories of a module's example lockfile were reported as
+the project's. Both leave `.external_modules/` out now, and dep-audit `.terraform/` too, except for what
+git tracks there, which is read as before. Can turn a failing run green, in both modes. **dep-audit needs
+osv-scanner 2 or later:** on 1.x its scan fails and the run is exit 3.
+
+Outside a git repository, or in one git will not answer for, the directories are left out by name and
+nothing in them is checked. Each control says so (`skippedByName`), and the run adds an advisory that
+names them (`deps-skipped-by-name`, `identity-skipped-by-name`): not-checked, so it blocks in factory mode.
+Measured through the CLI, with a lockfile that pins a package with a high finding and a Deployment with no
+`serviceAccountName` under `terraform/.external_modules/`:
+
+| | v1.19.2 | now |
+|---|---|---|
+| in a repository, not tracked | both block | neither |
+| in a repository, tracked | both block | both block |
+| no repository | both block | neither; an advisory from each that names `terraform/.external_modules` |
+| the same files elsewhere in the project (control) | both block | both block |
+
 **After v1.19.2: an IRSA trust written in a `data "aws_iam_policy_document"` is read.** The IAM
 contract check read a role's trust policy from the text of its `aws_iam_role` block only, so a role
 written `assume_role_policy = data.aws_iam_policy_document.trust.json` blocked as one that "names
