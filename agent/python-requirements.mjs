@@ -23,12 +23,13 @@ const MANIFEST = (rel) => {
 
 /**
  * The tree's Python manifests (pyproject.toml, Pipfile, setup.cfg and requirements files), as paths
- * relative to `projectDir`, and the top-level module names the project provides itself: every
- * `<name>.py`, and every directory holding Python. Directories in SKIP_DIRS, and hidden ones, are not
- * walked.
+ * relative to `projectDir`; `links`, those that are symbolic links, which are not among them; and the
+ * top-level module names the project provides itself: every `<name>.py`, and every directory holding
+ * Python. Directories in SKIP_DIRS, and hidden ones, are not walked.
  */
 export function pythonFiles(projectDir) {
   const manifests = [];
+  const links = [];
   const own = new Set();
   const walk = (dir) => {
     let entries;
@@ -50,12 +51,15 @@ export function pythonFiles(projectDir) {
         }
         const rel = path.relative(projectDir, full).split(path.sep).join("/");
         if (MANIFEST(rel)) manifests.push(rel);
+      } else if (e.isSymbolicLink()) {
+        const rel = path.relative(projectDir, full).split(path.sep).join("/");
+        if (MANIFEST(rel)) links.push(rel);
       }
     }
     return hasPython;
   };
   walk(projectDir);
-  return { manifests: manifests.sort(), own };
+  return { manifests: manifests.sort(), links: links.sort(), own };
 }
 
 /** A file of the project as text, or { unread: why }: the shape lib/factory-deps.mjs reads. */

@@ -539,6 +539,25 @@ dependencies only in a PDM or uv development group, and a `Gemfile` whose declar
 **Reports without blocking:** CVEs in an unlocked `requirements.txt`, `go.mod` or `pom.xml`, which
 the scanner resolves to minimum-satisfying versions no real install produces.
 
+osv-scanner matches only what a `requirements*.txt` pins (`==` or `===`). A requirement written as a
+range is checked at the lowest version its range allows, as a `package.json` with no lockfile is:
+`flask>=0.1` and `flask~=0.1` as 0.1, `flask==0.1.*` as 0.1, `flask>0.1` as 0.1.1. A pin in a
+constraints file the requirements file names with `-c` is the version checked, in every file the same
+install reads; a file read both with the constraint and without it is checked at both. A pin is left to
+osv-scanner where it reads the file, and checked at its pin where it does not: a file without
+`requirements` in its own name (`requirements/dev.txt`), one that is a link, and `jinja2 (==2.4.1)`.
+A requirement with no lowest version is named as not checked: one with no version (`jinja2`), one with
+no lower bound (`flask<2`), and a URL, a VCS reference, or a path that is not a directory of the project,
+printed without a URL's user, password, token or query. One whose version is not one this reads is named
+alone. A directory of the project (`-e .`, `./lib`) is its own code, and is neither. Every
+`requirements*.txt` in the tree is read, a link to one included, and every file one names with `-r`, where
+that is a `.txt`, `.in` or `.pip` file inside the project, and so is what it leads to if it is a link; a line
+this does not read is named by its number, and the rest of its file is judged. Direct requirements only: what
+osv-scanner resolves for them is not reported.
+The CVEs found are reported without blocking, as above: pip installs the highest version a range
+allows, which may be past the fix. In factory mode the requirements named as not checked, and a
+requirements file or a line of one not read, are not-checked, and block.
+
 **In factory mode, also blocks on** a dependency the change adds that the pipeline did not approve,
 for npm, Python and Go: a name the base did not declare, a source other than the registry, a package
 new to the lockfile that runs code when installed, and a range that takes any version with no
