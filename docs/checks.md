@@ -276,12 +276,20 @@ Validators: `manifest_contract`, `k8s_manifest`, `iam_contract`.
 - an application that serves a health endpoint from containers that declare no probe
 - an IRSA role that the annotated ServiceAccount cannot assume; an IRSA annotation that is not a
   role ARN; a trust policy that names a ServiceAccount that does not exist; an annotation naming a
-  role the project does not define
+  role the project does not define. A role's trust is read where it is written: inline in
+  `assume_role_policy`, or in the `data "aws_iam_policy_document"` it names in the role's own
+  directory, including one indexed by a `for_each` key or a `count` index, whose `each.key` in a
+  `:sub` condition is that key. An `Allow` statement lets the account in when every condition of it on
+  the `:sub` holds (`StringEquals`, `StringEqualsIgnoreCase`, `StringLike`) and no `Deny` covers it
 - an attached AWS managed policy that does not exist, which `terraform plan` cannot see because it
   does not resolve managed-policy ARNs — the plan is clean and `apply` fails
 
 **Reports without blocking:** a manifest that pulls in a whole ConfigMap or Secret with `envFrom`,
-whose keys cannot be checked; a managed-policy name this check does not recognise and cannot show is
+whose keys cannot be checked; a role annotated onto a ServiceAccount whose trust this check does not
+follow (a module output, a variable, a `jsonencode` of a local, a policy document in another
+directory) or read (a `:sub` under another operator; a statement, effect or condition not written out; a document
+pulled in, a statement of which shares a `sid` with another's, since one of them replaces the other),
+named by role as not read, which blocks in factory mode; a managed-policy name this check does not recognise and cannot show is
 a near miss for a real one; a YAML file none of the three read — a Helm or Go template, or one that
 does not parse — named by file. A file is a template when an unquoted `{{ … }}` stands where YAML
 expects a key, a value or a list item, which is decided from the parsed document: `{{` in a comment,
@@ -334,6 +342,58 @@ phrasings that switch each one on.
 **Reports without blocking:** a retention period the task states and nothing in the project
 describes, or an expiry whose horizon cannot be read; a backup window offered as record retention;
 an immutability answer that cannot be determined when the task does not demand it.
+
+A DynamoDB TTL is judged as an S3 lifecycle rule is, on the horizon the application writes. The
+`ttl` block names the attribute; the check reads every place the application's source (not its
+tests) writes that attribute as a key, and parses the whole expression after it. It gives a horizon
+only when all of it is a form this reads:
+
+- the current time: `time.time()` or `datetime.now(...)` in Python, `Date.now()` or `new Date()` in
+  JavaScript, `DateTimeOffset.UtcNow` or `DateTime.UtcNow` in C#, `time.Now()` in Go, `Instant.now()`
+  and the like in Java;
+- offsets added or subtracted: a number of seconds (milliseconds beside `Date.now()`),
+  `timedelta(days=N)`, `TimeSpan.FromDays(N)`, `Duration.ofDays(N)`, `N * time.Hour`, `.AddDays(N)`,
+  `.Add(d)`, `.AddDate(y, m, d)`, `.plus(N, ChronoUnit.DAYS)`, `.plusDays(N)` and the same subtracted. A month is
+  the fewest days it can be, or 30 where the task states its period in months;
+- arithmetic on numbers and on constants every statement-level assignment of which, in the same
+  file, gives the same number, and which is given no other value there (`days -= 89`, a parameter, a loop, an import);
+- wrappers that keep the value: `int(…)`, `str(…)`, `Math.floor(…)`, `.ToString()`, `.timestamp()`,
+  `.ToUnixTimeSeconds()`, `.Unix()`, `.getEpochSecond()`, `new AttributeValue { N = … }`,
+  `AttributeValue.fromN(…)` and the like.
+
+Anything else in it (a conditional, a call this does not know, `min(…)`, a name that does not
+resolve, `- grace`) leaves it not established. A variable is read when every assignment of it
+in the file is the same expression; a second value, one like `exp -= …`, a parameter or a loop variable
+of that name, or one unpacked from several, leaves it not established too.
+
+A write is read where its key is the attribute's name written out, or a name the application
+source gives it (`TTL_ATTR = "expires_at"`, or under another by `import { TTL_KEY as k }` or
+`const { TTL_KEY: k } = require(…)`; one as common as `name` counts in its own file, its Go package and
+where it is imported, an alias in its own file and where it or that file is imported, and an argument's or
+a parameter's default in its own file), then `TTL_ATTR: …`, `keys.TTL_ATTR: …`,
+`[TTL_ATTR] = …` or `.put(TTL_ATTR, …)`, and a property of that name (`order.expires_at = …`), a shorthand
+property (`{ id, expires_at }`), a parameter's default that is a time and a field's default
+(`expires_at: int = Field(default_factory=…)`) are writes. One changed in place
+(`item["expires_at"] -= …`) leaves the horizon not established. A declaration is not a write: a type
+(`expires_at: number | null`), a default of `None`, or a column or field call that sets no value
+(`Column(Integer)`). Nor is writing `None` or `null`, which deletes nothing. What a string holds is not code, so a docstring or a template that shows a write is not one.
+
+The name in quotes, or a constant holding it, used in any other way leaves the horizon not established,
+since a write through it may not be among those read: handed to a call (`setattr(o, "expires_at", v)`,
+`Map.of("expires_at", v)`), or in an update expression (`SET expires_at = :e`, or `SET #e = :e` with
+`ExpressionAttributeNames={"#e": "expires_at"}`). Reading it is not such a use: `row["expires_at"]`,
+`row.get("expires_at")`, a local given one (`expires_at = int(row["expires_at"])`, or
+`const { expires_at } = row` with no default, not from a module), a filter, a list of names. So does a mention in a language whose expressions
+this does not read (Kotlin, Rust, Scala, Ruby, PHP and others), a source file that could not be read, or
+one over 8 MB that mentions it. A shell script is not read: a table's TTL is configured there by the same
+name, and an item written with the AWS CLI is not seen. A key built any other way, or a field a mapper gives the attribute's name
+(a Go `dynamodbav` tag, C# `DynamoDBProperty`, Java `DynamoDbAttribute`, a pydantic `alias`, a pynamodb
+`attr_name`), is not read: a pass means every write of those kinds was read, not every writer there is.
+The shortest write counts, and at or beyond the period records are kept for it and
+then deleted; a shorter one blocks. A write is matched by the attribute's name, not by its table: where
+another table's TTL has the same attribute, a shorter write is reported as not established, and blocks
+until each has a name of its own. So does a TTL with no horizon to read, saying what would
+make it readable.
 
 A test suite that cannot be started on this machine — no toolchain, dependencies not installed,
 killed at the time limit — is neither: the run exits 3. So is a run that exits 0 and names no test:
@@ -478,6 +538,39 @@ dependencies only in a PDM or uv development group, and a `Gemfile` whose declar
 
 **Reports without blocking:** CVEs in an unlocked `requirements.txt`, `go.mod` or `pom.xml`, which
 the scanner resolves to minimum-satisfying versions no real install produces.
+
+osv-scanner matches only what a `requirements*.txt` pins (`==` or `===`). A requirement written as a
+range is checked at the lowest version its range allows, as a `package.json` with no lockfile is:
+`flask>=0.1` and `flask~=0.1` as 0.1, `flask==0.1.*` as 0.1, `flask>0.1` as 0.1.1. A pin in a
+constraints file the requirements file names with `-c` is the version checked, in every file the same
+install reads; a file read both with the constraint and without it is checked at both. A pin is left to
+osv-scanner where it reads the file, and checked at its pin where it does not: a file without
+`requirements` in its own name (`requirements/dev.txt`), one that is a link, and `jinja2 (==2.4.1)`.
+A requirement with no lowest version is named as not checked: one with no version (`jinja2`), one with
+no lower bound (`flask<2`), and a URL, a VCS reference, or a path that is not a directory of the project,
+printed without a URL's user, password, token or query. One whose version is not one this reads is named
+alone. A directory of the project (`-e .`, `./lib`) is its own code, and is neither. Every
+`requirements*.txt` in the tree is read, and every `.txt` in a directory named `requirements` that holds a
+requirement; either is a dependency manifest on its own. A link to one is included, and so is every file one names with `-r`, where
+that is a `.txt`, `.in` or `.pip` file inside the project, and so is what it leads to if it is a link; a line
+this does not read is named by its number, and the rest of its file is judged. Direct requirements only: what
+osv-scanner resolves for them is not reported.
+The CVEs found are reported without blocking, as above: pip installs the highest version a range
+allows, which may be past the fix. In factory mode the requirements named as not checked, and a
+requirements file or a line of one not read, are not-checked, and block.
+
+A `requirements*.txt` that does not pin every requirement is a manifest with no lockfile, and
+blocks: pip installs the highest version a range allows, so it installs different code from one
+week to the next, as a `package.json` with no lockfile does. Pinned means `==` or `===`, or a pin in
+a constraints file that every install reading it names with `-c`; a VCS reference to a branch, or to no
+ref, is not pinned, editable or not, and a path or an archive URL is not a range. A `poetry.lock`, `uv.lock`, `pdm.lock`,
+`Pipfile.lock` or `pylock.toml` in its directory covers it when it holds every name the file does not pin; those
+no one lockfile there holds are named. One that cannot be read holds none. A file with a line that was not read is judged by the rest, unless
+it is prose: one with nothing in it that only a requirement can be, and more than one line that is not one, or mostly
+such lines. A line pip may read, one with an option, a variable or a path, is not such a line. Nothing of that is judged, and it is named as not read. The finding names the requirements that
+are not pinned, and says how to clear it: pin them (`pip freeze`), or generate a lock (`pip-compile`,
+`uv pip compile`). A [snapshot](configuration.md#known-findings) can hold it; held, it is an advisory
+on every run.
 
 **.NET.** A `.csproj`, `.fsproj` or `.vbproj`, a `packages.config`, a `Directory.Packages.props` and
 a lockfile (`packages.lock.json`, `packages.<project>.lock.json`) are dependency manifests. Each

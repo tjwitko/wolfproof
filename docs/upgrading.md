@@ -1293,6 +1293,113 @@ out by name; in a repository git will not answer for, such as one another user o
 out. A committed file is read as it was in every case. What is left out is named in an advisory, so a
 file of your own that is not yet in git is not passed over in silence.
 
+**After v1.19.2: an IRSA trust written in a `data "aws_iam_policy_document"` is read.** The IAM
+contract check read a role's trust policy from the text of its `aws_iam_role` block only, so a role
+written `assume_role_policy = data.aws_iam_policy_document.trust.json` blocked as one that "names
+neither a Federated principal nor sts:AssumeRoleWithWebIdentity", although the document names both.
+The document beside the role is followed now, including one indexed by a `for_each` key
+(`trust["app"]`) or a `count` index, and `each.key` in its `:sub` condition is that key. Can turn a
+blocked run green. Measured at `iamContractFailures`:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| a ServiceAccount `app` annotated with role `app`, whose trust is a data document allowing `sts:AssumeRoleWithWebIdentity` from a Federated OIDC provider, `:sub` `system:serviceaccount:default:app` | blocks | clean |
+| the same written with `for_each = toset(["app"])`, `${each.key}` in the `:sub`, referenced as `trust["app"]`, the provider from `module.eks.oidc_provider_arn` | blocks | clean |
+| the same document indexed by `"other"`, pinning `default:other` | blocks (names neither) | blocks (names a ServiceAccount that does not exist) |
+| a data document with a Service principal, or a Federated one with plain `sts:AssumeRole`, or an `AWS` principal | blocks (names neither) | blocks, saying which |
+| `assume_role_policy` a module output, a variable or a `jsonencode` of a local | blocks (names neither) | advisory: the trust was not read; blocks in factory mode |
+| a role with `for_each = toset(["app"])`, its trust (inline or `trust[each.key]`) pinning `default:${each.key}`, annotated onto ServiceAccount `other` | inline: clean; document: blocks (names neither) | blocks: pins default:app, but the ServiceAccount is default:other |
+| the same `:sub` with `${var.sa_name}`, no default, or a `for_each` over a variable | clean | advisory: the trust was not read |
+
+A `:sub` condition built from a key is compared for each literal key, inline trusts and documents
+alike: a role with `for_each = toset(["app"])` whose trust pins
+`system:serviceaccount:default:${each.key}` now blocks for a ServiceAccount `default:other`, where it
+passed before with nothing said. A map's `each.value` is its literal value, and a wildcard subject is
+read as one under the `StringLike` that holds it and as literal characters under `StringEquals`,
+whatever operator another condition uses. A `:sub` whose interpolation cannot be resolved (a `for_each` over a
+variable, a variable with no default) is reported as not read, an advisory that blocks in factory
+mode. A trailing comment on the reference (`….json # trust`) no longer stops it being followed.
+
+A trust is judged by its statements, inline and in documents alike. Can turn a passing run red: every
+condition on the `:sub` has to allow the ServiceAccount, a trust with only `Deny` statements lets nobody
+in, and a `Deny` that covers the ServiceAccount keeps it out. A `:sub` under an operator this does not
+read (`StringNotEquals`), or a statement, effect or condition that is not written out, is reported as
+not read. So is a document that pulls in another whose statement shares a `sid` with one of its own,
+where one replaces the other.
+
+A configuration using `terraform-aws-modules/eks`, which creates the cluster's OIDC provider while
+`enable_irsa` is on, or any other module, is no longer told it has no
+`aws_iam_openid_connect_provider`. Of the 34 calibration checkouts, the four controls, wolfproof and
+the 13 corpus deliverables, none changes.
+
+**After v1.19.2: a DynamoDB TTL is judged on the horizon the application writes.** Every enabled
+`ttl` on a record table blocked as one that "destroys records before the N day(s) the task
+requires", which the check did not know: it never read the application. Its advice, to show the
+expiry computed from the retention period where the item is written, could not clear the block, so
+the only way through was to remove the TTL, and records the task said were deleted after a period
+were kept forever. The check now reads where the application writes the attribute the `ttl` block
+names, and judges that horizon as a lifecycle rule is. Measured at `retentionFailures`, against "Order
+records are kept for 90 days and then deleted." unless stated:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `ttl { attribute_name = "expires_at" }`, written `int(time.time()) + 90 * 86400` in Python, or `DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds()` in C# (or the JavaScript, Go and Java forms) | blocks: "destroys records before the 90 day(s)" | clean: kept for the period and then deleted |
+| written `+ 30 * 86400` | blocks | blocks: items expire 30 day(s) after they are written, naming the file and line |
+| an `audit_log` table under a seven-year requirement, written `timedelta(days=1)` | blocks | blocks: items expire 1 day(s) |
+| the same with no write found, or one whose offset is a constant from another module | blocks: "destroys records before" | blocks: the horizon could not be established, with the forms that would clear it |
+
+Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, none
+changes; none of them has a DynamoDB TTL.
+
+**After v1.19.2: a requirements.txt's ranged requirements are checked, and those with no version are
+named.** osv-scanner matches only what a requirements file pins, so `flask>=0.1` and a bare `jinja2`
+were read as packages with no version and checked against nothing, and the run said nothing about
+either, at the root or nested. A ranged requirement is now checked at the lowest version its range
+allows, as a `package.json` with no lockfile is, and one with no lowest version is named as not
+checked. Both are advisories, so a verdict in the default mode does not move; in factory mode the
+requirements named as not checked block. A pin in a file osv-scanner does not read (one without
+`requirements` in its own name, or a link) is checked at its pin, and reported as any pin is. Measured
+through the CLI:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `requirements.txt` a link to `real/deps.txt`, or `requirements/dev.txt` beside a `requirements.txt`, holding `jinja2==2.4.1` | exit 0, no line about it | exit 0; its high CVEs reported without blocking |
+| `requirements.txt` holding `flask>=0.1` and `jinja2`, at the root or in `svc/` | exit 0, no line about either | exit 0; flask checked at 0.1, its high CVEs reported without blocking; `jinja2` named as not checked |
+| `idna<2` and `lib @ git+https://<user>:<token>@github.com/corp/lib.git@v1.0.0` | exit 0, nothing | exit 0; both named as not checked, the reference without its credentials |
+
+A requirements file by another name is a dependency manifest too. With `requirements-dev.txt` or
+`requirements/dev.txt` as a project's only one, the dependency check was "not applicable" and nothing in it
+was scanned. Now it runs: its CVEs are reported as any unlocked requirements file's are, without blocking,
+and one that does not pin every requirement blocks, as below.
+
+Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, six
+have a requirements file. Five pin every requirement and are unchanged. netbox's
+`base_requirements.txt` lists 43 names with no version and two ranges (no high CVE at their lowest
+versions), and now gets the two advisories; its `requirements.txt` pins everything.
+
+**After v1.19.2: a requirements.txt that does not pin every requirement blocks.** It is a manifest
+with no lockfile, as a `package.json` with none has been: pip installs the highest version a range
+allows, so what it installs changes from one week to the next. Pinned means `==`, `===` or a `-c`
+pin; a `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` in its directory that holds
+every name it does not pin covers it. A requirements file anywhere in the tree counts, one under `docs/` or a test's fixtures
+too, as a `package.json` does. Can turn a passing run red, **exit 1**, in both modes. `wolfproof known` holds it. Measured
+through the CLI:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `requirements.txt` holding `flask>=0.1`, `jinja2` and `idna==3.7` | 0 | **1**: names `flask>=0.1, jinja2`, and how to pin or lock them |
+| every requirement `==` or `===` (control) | 0 | 0 |
+| `flask>=0.1` with `-c constraints.txt` pinning `flask==3.0.0` (control) | 0 | 0 |
+| the same unpinned file beside a `poetry.lock` that holds flask and jinja2 (control) | 0 | 0 |
+| the same beside one that holds flask alone | 0 | **1**: names `jinja2` |
+| the same beside an empty `uv.lock`, or with a line this does not read | 0 | **1** |
+| held by `wolfproof known` | 0 | 0, and an advisory naming the file |
+
+Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, six
+have a requirements file, and one gets this finding: netbox's `base_requirements.txt`, the
+unpinned list from which its pinned `requirements.txt` is generated. Pin it, generate a lock, or
+hold it in a snapshot.
+
 **After v1.19.2: .NET's NuGet references are checked.** The dependency check's manifest list had
 no .NET entry, so a project whose only manifests were `.csproj` files was "not applicable:
 check_dependencies — no dependency manifest was found", and exit 0, with every NuGet reference
