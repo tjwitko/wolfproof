@@ -98,5 +98,5 @@ test("a plan with violations says what it judged on a placeholder too, and a rep
   assert.match(placeholderAdvisories({ placeholderJudged: Array.from({ length: 14 }, (_, i) => ({ address: `a.b${i}`, attribute: "c", variable: "v", rules: ["r"] })) }, "t").join("\n"), /: 14 attribute\(s\) .*a\.b11 c from var\.v \(r\); \+2 more\./);
   for (const rules of [undefined, null, "r", {}, [], [null], [{}]]) assert.match(placeholderAdvisories({ placeholderJudged: [{ ...entry, rules }] }, "t").join("\n"), /: 1 attribute\(s\) .* — a\.b c from var\.v \(a rule\)\./, JSON.stringify(rules));
   assert.match(placeholderAdvisories({ placeholderJudged: [entry] }, "t").join("\n"), /: 1 attribute\(s\) .* — a\.b c from var\.v \(r\)\./);
-  for (const parsed of [null, undefined, {}, { placeholderJudged: [] }]) assert.deepEqual(placeholderAdvisories(parsed, "t"), []);
+  for (const parsed of [null, undefined, {}, [], 5, "x", true, { placeholderJudged: [] }]) assert.deepEqual(placeholderAdvisories(parsed, "t"), []);
 });
