@@ -327,7 +327,7 @@ The checks you would expect, still necessary:
 | concern | blocks on |
 |---|---|
 | injection | request data reaching a shell, SQL, an evaluator, an outbound request's host (SSRF) or a file path, directly or through the project's own helpers — in Python, JavaScript/TypeScript, Go, Java, Ruby, C#, Rust, C, C++, PHP and Kotlin |
-| dependencies | high or critical CVEs; dependencies declared with no lockfile the scanner can read; in [factory mode](docs/factory-mode.md#dependencies), a dependency the change adds that nobody approved: a new name, a new source, a new install script, a range that takes any version |
+| dependencies | high or critical CVEs; dependencies declared with no lockfile the scanner can read, a `requirements*.txt` that does not pin every requirement among them; in [factory mode](docs/factory-mode.md#dependencies), a dependency the change adds that nobody approved: a new name, a new source, a new install script, a range that takes any version |
 | secrets | credentials hardcoded in any file, including ones split, joined or encoded |
 | infrastructure | Terraform plan and policy violations on AWS, such as a security group or EKS API open to `0.0.0.0/0` |
 | containers | a base image past end of life, in any build stage; with an image named, its packages' fixable high or critical vulnerabilities (Trivy) |
@@ -354,9 +354,10 @@ So that a clean verdict is read for what it is:
   dependencies checked at the lowest version each range allows, and the missing lockfile blocks.
   Once a [snapshot](docs/configuration.md#known-findings) holds it, it is an advisory, and the
   packages underneath stay unchecked until a lockfile is committed.
-- **Python requirements that are not pinned, as a block.** A `requirements*.txt` requirement written
-  as a range is checked at the lowest version the range allows, and one with no version, no lower
-  bound, or a URL, path or VCS reference is named as not checked. Both are advisories.
+- **What an unpinned Python requirement installs in turn.** A `requirements*.txt` that does not pin
+  every requirement blocks, as a `package.json` with no lockfile does; its ranges are checked at the
+  lowest version each allows and the rest are named. Once a snapshot holds it, it is an advisory,
+  and the packages underneath stay unchecked until every requirement is pinned or locked.
 - **Memory safety in C and C++**, beyond `gets()`.
 - **Authorisation** — what an authenticated caller may then do.
 - **The packages inside a built image**, unless you name the image: `trivy-image` in the Action,
