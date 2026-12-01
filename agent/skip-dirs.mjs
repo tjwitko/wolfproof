@@ -9,9 +9,12 @@
 // made, a run killed by a 143,066-token request, and a lockfile probe that reported an unlocked
 // project as locked.
 //
-// local-copilot-stack and terraform-guard-mcp keep their own copies on purpose: importing a
-// constant across optional sibling repos would put a load-order risk inside a security control.
-// Their tests pin the value. If you add an entry here, add it there too.
+// terraform-guard-mcp, identity-guard-mcp and the pre-commit validator kept outside this repository
+// have their own copies on purpose: importing a constant across optional sibling repos would put a
+// load-order risk inside a security control. identity-guard-mcp's list was the one walk still
+// missing `.external_modules`, so its workload-identity scan read a downloaded module's example
+// manifests as the project's own; its tests now pin it to hold every entry here. If you add an
+// entry here, add it to each of them too.
 export const SKIP_DIRS = new Set([
   ".git",
   ".terraform",

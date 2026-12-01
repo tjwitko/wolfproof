@@ -319,6 +319,10 @@ fetched from a secret manager is still a password.
 
 **Covers:** application code, Kubernetes manifests and Dockerfiles.
 
+**Left out:** what git does not track under `.external_modules/`, the modules Checkov downloads. Where git
+cannot say, the directory is left out by name, and an advisory names it (`identity-skipped-by-name`,
+not-checked, so it blocks in factory mode).
+
 **Why it exists:** a secret scanner asks whether a credential-shaped string is present. This asks
 whether the workload has an identity to authenticate with, so a file with no credential in it can
 still fail — and a connection string a secret scanner rightly ignores as a placeholder is a finding
@@ -538,6 +542,10 @@ dependencies only in a PDM or uv development group, and a `Gemfile` whose declar
 
 **Reports without blocking:** CVEs in an unlocked `requirements.txt`, `go.mod` or `pom.xml`, which
 the scanner resolves to minimum-satisfying versions no real install produces.
+
+**Left out:** what git does not track under `.external_modules/` and `.terraform/`, where Checkov and
+Terraform download modules. Where git cannot say, the directories are left out by name, and an advisory
+names them (`deps-skipped-by-name`, not-checked, so it blocks in factory mode).
 
 osv-scanner matches only what a `requirements*.txt` pins (`==` or `===`). A requirement written as a
 range is checked at the lowest version its range allows, as a `package.json` with no lockfile is:

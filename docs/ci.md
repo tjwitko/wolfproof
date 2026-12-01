@@ -88,7 +88,7 @@ without them reports exit 3 on every project. The composite action at
 |---|---|---|
 | `terraform` | 1.15.8 | terraform-guard |
 | `gitleaks` | 8.30.1 | secret-guard |
-| `osv-scanner` | 2.4.0 | dep-audit |
+| `osv-scanner` | 2.4.0 | dep-audit (2 or later) |
 | `checkov` | 3.3.10 | the gate's advisory coverage report |
 
 The versions are pinned to the ones `corpus/manifest.json` was measured with. The corpus compares
