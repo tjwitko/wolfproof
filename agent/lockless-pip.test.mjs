@@ -398,7 +398,7 @@ test("the names a lockfile does not hold are the ones reported", () => {
 
 // From the second review of this branch.
 test("prose is not judged by its one-word lines, and one bad line does not make a file prose", () => {
-  const read = (text, at = "requirements.txt") => inDir({ [at]: text, "base.txt": "six==1.16.0\n" }, (dir) => {
+  const read = (text, at = "requirements.txt") => inDir({ [at]: text, "base.txt": "six==1.16.0\n", "my dir/pkg/setup.py": "" }, (dir) => {
     const entries = requirementsToCheck(dir);
     const e = entries.find((x) => x.manifest === at);
     return { blocks: unpinnedRequirementsFiles(dir, entries).flatMap((u) => u.unpinned), named: [...e.unresolved, ...e.checked.map((c) => c.name)], unread: e.unread };
@@ -410,6 +410,9 @@ test("prose is not judged by its one-word lines, and one bad line does not make 
       "Requirements\n\nFunctional\nThe system shall respond in 2 s.\n\nSecurity\nUsers must log in.\n",
       "# Overview\nlogging\nUsers must log in.\n",
       "The service needs Python.\nIt logs each call.\nEach call is timed.\nPython>=3.9\n",
+      // With a "/" in it, prose is still prose.
+      "Read and/or write.\nUse a/b.\nlogging\n",
+      "Overview:\nDetails:\nlogging\n",
     ]) {
       const p = read(text, at);
       assert.deepEqual([p.blocks, p.named], [[], []], `${at}: ${text}`);
@@ -433,6 +436,15 @@ test("prose is not judged by its one-word lines, and one bad line does not make 
       ['django\nrequests\nflask --hash="a b c"\nsix --config-settings="x y z"\n', ["django", "requests"]],
       ["django\nrequests\nlib\\x\n..\\lib\\y\n", ["django", "requests"]],
       ["django\n-e lib\\x\n-e lib\\y\n", ["django"]],
+      // A path: to an archive, or to a directory that is not there or has a space in its name.
+      ["flask>=0.1\nlibs/a.whl\nvendor/b.tar.gz\n", ["flask>=0.1"]],
+      ["flask\njinja2\nlibs/a.whl\nlibs/b.whl\n", ["flask", "jinja2"]],
+      ["flask\nmy libs/a.whl\nmy libs/b-1.0.zip ; python_version > '3'\n", ["flask"]],
+      ["flask\nlibs/a.whl[x]\nlibs/b.tar.xz # c\n", ["flask"]],
+      ["flask\nlib/x\nlib/y ; python_version > '3'\n", ["flask"]],
+      ["flask\n~/a\n~me/b c\n", ["flask"]],
+      ["flask\nmy dir/pkg\nmy dir/pkg\n", ["flask"]],
+      ["flask\n-e lib/x\n-e my dir/y\n", ["flask"]],
     ]) {
       const p = read(text, at);
       assert.deepEqual(p.blocks, want, `${at}: ${text}`);

@@ -566,7 +566,7 @@ ref, is not pinned, editable or not, and a path or an archive URL is not a range
 `Pipfile.lock` or `pylock.toml` in its directory covers it when it holds every name the file does not pin; those
 no one lockfile there holds are named. One that cannot be read holds none. A file with a line that was not read is judged by the rest, unless
 it is prose: one with nothing in it that only a requirement can be, and more than one line that is not one, or mostly
-such lines. Nothing of that is judged, and it is named as not read. The finding names the requirements that
+such lines. A line pip may read, one with an option, a variable or a path, is not such a line. Nothing of that is judged, and it is named as not read. The finding names the requirements that
 are not pinned, and says how to clear it: pin them (`pip freeze`), or generate a lock (`pip-compile`,
 `uv pip compile`). A [snapshot](configuration.md#known-findings) can hold it; held, it is an advisory
 on every run.

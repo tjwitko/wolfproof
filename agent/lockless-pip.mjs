@@ -108,15 +108,22 @@ const OSV_READS = (rel) => path.posix.basename(rel).includes("requirements");
 // The text of a requirement that is printed: longer, and only its name is.
 const MAX_SHOWN = 300;
 
+/** Whether a line is a path: an editable one, one that starts as one, one word with a "/", or to an archive. */
+function isPathLine(line) {
+  const at = line.indexOf(";");
+  const t = (at < 0 ? line : line.slice(0, at)).trim();
+  return /^(?:-e\s|(?:\.{0,2}|~[^\s/]*)\/)/.test(t) || (t.includes("/") && !/\s/.test(t)) || /\.(?:whl|zip|tgz|tbz|txz|tlz|tar(?:\.(?:gz|bz2|xz|lz|lzma))?)$/i.test(t);
+}
+
 /**
  * Whether a file read line by line is something else than requirements: prose, whose one-word lines are
  * names by the look of them. pip takes no such file. Where nothing in it can only be a requirement's, two
  * lines of prose are enough, or as many as there are names; otherwise it is mostly prose.
  */
-function isProse({ deps, includes, indexes, unread }) {
+function isProse({ deps, includes, indexes, unread }, isThere) {
   // Not an option, or a requirement with a part this does not read (an option of its own, a variable, a
-  // Windows path): pip may read those. By the line as written, since an option is taken off before.
-  const prose = unread.filter((u) => u.text !== undefined && !/[=<>~!]=|[@[$\\]|--|:\/\//.test(u.line)).length;
+  // path): pip may read those. By the line as written, since an option is taken off before.
+  const prose = unread.filter((u) => u.text !== undefined && !/[=<>~!]=|[@[$\\]|--|:\/\//.test(u.line) && !isPathLine(u.line) && !isThere(u.text)).length;
   const bare = deps.filter((d) => !d.editable && d.source?.type === "registry" && /^[A-Za-z0-9._-]+$/.test(d.spec.trim())).length;
   const sure = deps.length - bare + includes.length + indexes.length;
   return prose > 0 && (sure === 0 ? prose > 1 || prose >= bare : prose > sure + bare);
@@ -162,7 +169,7 @@ export function requirementsToCheck(projectDir) {
       if (p.unread) {
         // A directory of the project's is its own code, however it is written (`.[dev]`, `-e lib`).
         p.unread = p.unread.filter((u) => u.text === undefined || !/^\S+(?: ?;.*)?$/.test(u.text) || !isOwnCode(rel, { spec: u.text }));
-        if ((found.manifests.includes(rel) || found.links.includes(rel)) && isProse(p)) parsed.set(rel, { error: linesOf(p.unread, rel) });
+        if ((found.manifests.includes(rel) || found.links.includes(rel)) && isProse(p, (text) => isPath(rel, text))) parsed.set(rel, { error: linesOf(p.unread, rel) });
       }
       if (!parsed.has(rel)) parsed.set(rel, p);
     }
@@ -172,6 +179,11 @@ export function requirementsToCheck(projectDir) {
   // its number alone of one that -r, -c or a link names.
   const linesOf = (unread, rel) =>
     `${unread.slice(0, 3).map((u) => (found.manifests.includes(rel) ? `${u.at}: ${u.why}` : `${u.at} is not one this rule reads`)).join("; ")}${unread.length > 3 ? `; +${unread.length - 3} more` : ""}`;
+  /** Whether a text with a "/" is something in the project, as pip reads a path. */
+  const isPath = (manifest, text) => {
+    const t = text.split(";", 1)[0].trim();
+    return t.length <= MAX_SHOWN && t.includes("/") && [path.join(projectDir, path.posix.dirname(manifest), t), path.join(projectDir, t)].some((full) => Boolean(realOf(full)));
+  };
   /** Whether a requirement is a directory of the project's, its own code: `-e .`, `./lib`, `file:lib[extra]`. */
   const isOwnCode = (manifest, d) => {
     const s = /^[A-Za-z0-9][A-Za-z0-9._-]*\s?(?:\[[^\]]*\])?\s?@\s?(\S+)/.exec(d.spec)?.[1] ?? (/^\S+/.exec(d.spec.trim())?.[0] ?? "");

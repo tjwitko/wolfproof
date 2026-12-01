@@ -118,3 +118,12 @@ test("a requirements.txt of prose does not block, and its lines are named as not
     prose.done();
   }
 });
+
+test("a requirements.txt with lines that are paths is judged by the rest, through the CLI", () => {
+  const p = project({ "requirements.txt": "flask\njinja2\nlibs/a.whl\nvendor/b-1.0.tar.gz\n" });
+  try {
+    assert.match(p.gate().findings.join("\n"), /do not pin every requirement and have no lockfile.*requirements\.txt: flask, jinja2/s);
+  } finally {
+    p.done();
+  }
+});
