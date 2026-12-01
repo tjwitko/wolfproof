@@ -1293,6 +1293,64 @@ out by name; in a repository git will not answer for, such as one another user o
 out. A committed file is read as it was in every case. What is left out is named in an advisory, so a
 file of your own that is not yet in git is not passed over in silence.
 
+**After v1.19.2: an IRSA trust written in a `data "aws_iam_policy_document"` is read.** The IAM
+contract check read a role's trust policy from the text of its `aws_iam_role` block only, so a role
+written `assume_role_policy = data.aws_iam_policy_document.trust.json` blocked as one that "names
+neither a Federated principal nor sts:AssumeRoleWithWebIdentity", although the document names both.
+The document beside the role is followed now, including one indexed by a `for_each` key
+(`trust["app"]`) or a `count` index, and `each.key` in its `:sub` condition is that key. Can turn a
+blocked run green. Measured at `iamContractFailures`:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| a ServiceAccount `app` annotated with role `app`, whose trust is a data document allowing `sts:AssumeRoleWithWebIdentity` from a Federated OIDC provider, `:sub` `system:serviceaccount:default:app` | blocks | clean |
+| the same written with `for_each = toset(["app"])`, `${each.key}` in the `:sub`, referenced as `trust["app"]`, the provider from `module.eks.oidc_provider_arn` | blocks | clean |
+| the same document indexed by `"other"`, pinning `default:other` | blocks (names neither) | blocks (names a ServiceAccount that does not exist) |
+| a data document with a Service principal, or a Federated one with plain `sts:AssumeRole`, or an `AWS` principal | blocks (names neither) | blocks, saying which |
+| `assume_role_policy` a module output, a variable or a `jsonencode` of a local | blocks (names neither) | advisory: the trust was not read; blocks in factory mode |
+| a role with `for_each = toset(["app"])`, its trust (inline or `trust[each.key]`) pinning `default:${each.key}`, annotated onto ServiceAccount `other` | inline: clean; document: blocks (names neither) | blocks: pins default:app, but the ServiceAccount is default:other |
+| the same `:sub` with `${var.sa_name}`, no default, or a `for_each` over a variable | clean | advisory: the trust was not read |
+
+A `:sub` condition built from a key is compared for each literal key, inline trusts and documents
+alike: a role with `for_each = toset(["app"])` whose trust pins
+`system:serviceaccount:default:${each.key}` now blocks for a ServiceAccount `default:other`, where it
+passed before with nothing said. A map's `each.value` is its literal value, and a wildcard subject is
+read as one under the `StringLike` that holds it and as literal characters under `StringEquals`,
+whatever operator another condition uses. A `:sub` whose interpolation cannot be resolved (a `for_each` over a
+variable, a variable with no default) is reported as not read, an advisory that blocks in factory
+mode. A trailing comment on the reference (`….json # trust`) no longer stops it being followed.
+
+A trust is judged by its statements, inline and in documents alike. Can turn a passing run red: every
+condition on the `:sub` has to allow the ServiceAccount, a trust with only `Deny` statements lets nobody
+in, and a `Deny` that covers the ServiceAccount keeps it out. A `:sub` under an operator this does not
+read (`StringNotEquals`), or a statement, effect or condition that is not written out, is reported as
+not read. So is a document that pulls in another whose statement shares a `sid` with one of its own,
+where one replaces the other.
+
+A configuration using `terraform-aws-modules/eks`, which creates the cluster's OIDC provider while
+`enable_irsa` is on, or any other module, is no longer told it has no
+`aws_iam_openid_connect_provider`. Of the 34 calibration checkouts, the four controls, wolfproof and
+the 13 corpus deliverables, none changes.
+
+**After v1.19.2: a DynamoDB TTL is judged on the horizon the application writes.** Every enabled
+`ttl` on a record table blocked as one that "destroys records before the N day(s) the task
+requires", which the check did not know: it never read the application. Its advice, to show the
+expiry computed from the retention period where the item is written, could not clear the block, so
+the only way through was to remove the TTL, and records the task said were deleted after a period
+were kept forever. The check now reads where the application writes the attribute the `ttl` block
+names, and judges that horizon as a lifecycle rule is. Measured at `retentionFailures`, against "Order
+records are kept for 90 days and then deleted." unless stated:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `ttl { attribute_name = "expires_at" }`, written `int(time.time()) + 90 * 86400` in Python, or `DateTimeOffset.UtcNow.AddDays(90).ToUnixTimeSeconds()` in C# (or the JavaScript, Go and Java forms) | blocks: "destroys records before the 90 day(s)" | clean: kept for the period and then deleted |
+| written `+ 30 * 86400` | blocks | blocks: items expire 30 day(s) after they are written, naming the file and line |
+| an `audit_log` table under a seven-year requirement, written `timedelta(days=1)` | blocks | blocks: items expire 1 day(s) |
+| the same with no write found, or one whose offset is a constant from another module | blocks: "destroys records before" | blocks: the horizon could not be established, with the forms that would clear it |
+
+Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, none
+changes; none of them has a DynamoDB TTL.
+
 **After v1.19.2: a requirements.txt's ranged requirements are checked, and those with no version are
 named.** osv-scanner matches only what a requirements file pins, so `flask>=0.1` and a bare `jinja2`
 were read as packages with no version and checked against nothing, and the run said nothing about

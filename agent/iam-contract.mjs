@@ -8,7 +8,8 @@ import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { hclResources, hclBlocks, hclAttr, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
+import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
+import { trustStatements, subjectAllowed, denies, podShape, ownAttribute, sharedSid, withoutHclComments } from "./trust-statements.mjs";
 import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -198,13 +199,82 @@ function resolveInterpolation(value, defaults) {
 // names a ServiceAccount that does not exist cannot be assumed by anything -- correct shape, wrong
 // subject. Graded on a deliverable whose conditions said "webhook-receiver" while every manifest
 // and every pod used "webhook-receiver-sa".
-const SUB_CONDITION = /system:serviceaccount:([\w.-]+):([\w.-]+)/g;
+const SUBJECT = "system:serviceaccount:";
+
+/**
+ * Whether `name` matches an IAM StringLike pattern: `*` any run of characters, `?` one. Walked, with
+ * one place to go back to, and not made a regular expression: the pattern is the project's, and a
+ * few stars in one took minutes to fail.
+ */
+function globMatch(pattern, name) {
+  let p = 0;
+  let n = 0;
+  let star = -1;
+  let from = 0;
+  while (n < name.length) {
+    if (pattern[p] === "*") {
+      star = p++;
+      from = n;
+    } else if (p < pattern.length && (pattern[p] === "?" || pattern[p] === name[n])) {
+      p++;
+      n++;
+    } else if (star >= 0) {
+      p = star + 1;
+      n = ++from;
+    } else return false;
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
+}
+
+/**
+ * Whether a trust policy lets `subject` in: { verdict: "in" | "out" | "refused" | "unread", why,
+ * subjects }, `subjects` the ones its Allow statements name. Any one Allow statement does, with every
+ * condition of it on the `:sub` held, unless a Deny refuses it.
+ */
+function admits({ policy, partial, shared }, subject) {
+  const { statements, unread } = trustStatements(policy);
+  if (!statements.length) return { verdict: "unread", why: "its statements are not written out where this check reads them", subjects: [] };
+  const allows = statements.filter((st) => st.effect !== "Deny");
+  const whole = allows.filter((st) => podShape(st, globMatch) === true);
+  const judged = whole.map((st) => {
+    const r = subjectAllowed(st, subject, globMatch);
+    return st.effect === null && r.result !== false ? { result: null, why: "a statement's effect is not a literal this check could read" } : r;
+  });
+  const subjects = allows.flatMap((st) => st.conditions.filter((c) => c.sub).flatMap((c) => c.values.map((v) => v.replace(SUBJECT, ""))));
+  const unreadOf = (why) => ({ verdict: "unread", why, subjects });
+  if (shared) return unreadOf(SHARED_SID);
+  for (const st of statements) {
+    if (st.effect !== "Deny" && st.effect !== null) continue;
+    const refused = denies(st, subject, globMatch, whole.filter((a) => a !== st));
+    // One whose effect is not a literal may be a Deny.
+    if (st.effect === null) {
+      if (refused !== false && whole.some((a) => a !== st)) return unreadOf("a statement's effect is not a literal this check could read");
+      continue;
+    }
+    // One with a sid may be replaced by a document that is not read.
+    if (refused === true && !(partial && st.sid)) return { verdict: "refused", why: null, subjects };
+    if (refused !== false) return unreadOf("a Deny statement in it may refuse this ServiceAccount");
+  }
+  // One that is not written out may be a Deny, or the Allow.
+  if (unread || partial) return unreadOf("one of its statements is not written out where this check reads it");
+  if (judged.some((x) => x.result === true)) return { verdict: "in", why: null, subjects };
+  const maybe = judged.find((x) => x.result === null);
+  if (maybe) return unreadOf(maybe.why);
+  if (allows.some((st) => podShape(st, globMatch) === null && subjectAllowed(st, subject, globMatch).result !== false)) return unreadOf(REFERENCE);
+  return { verdict: "out", why: null, subjects };
+}
+const SHARED_SID = "two of the documents it is made of have statements that share a sid, or may, and one replaces the other";
+const REFERENCE = "a statement's principal or action is a reference, or is said by what it leaves out";
+
+/** The project's Terraform with its comments blanked: a trust that is commented out is not the role's. */
+const terraformCode = (projectDir) => walkFiles(projectDir, [".tf"]).map((f) => ({ rel: f.rel, text: withoutHclComments(f.text) }));
 
 /** aws_iam_role blocks, with the text of each so its trust policy can be read. */
 function terraformRoles(projectDir) {
   const defaults = variableDefaults(projectDir);
   const roles = [];
-  for (const f of walkFiles(projectDir, [".tf"])) {
+  for (const f of terraformCode(projectDir)) {
     const re = /resource\s+"aws_iam_role"\s+"([\w-]+)"\s*\{/g;
     let m;
     while ((m = re.exec(f.text))) {
@@ -223,12 +293,14 @@ function terraformRoles(projectDir) {
         }
       }
       const body = f.text.slice(m.index, end);
-      const nameMatch = /\bname\s*=\s*"([^"]+)"/.exec(body);
+      // Its own: an inline_policy in it has a name as well.
+      const named = ownAttribute(body, "name")?.trim() ?? null;
+      const nameMatch = named && /^"([^"]+)"$/.exec(named);
       roles.push({
         file: f.rel,
         label: m[1],
         name: nameMatch ? resolveInterpolation(nameMatch[1], defaults) : null,
-        rawName: nameMatch ? nameMatch[1] : null,
+        rawName: nameMatch ? nameMatch[1] : named,
         body,
       });
     }
@@ -239,6 +311,227 @@ function terraformRoles(projectDir) {
 const WEB_IDENTITY = /sts:AssumeRoleWithWebIdentity/;
 const FEDERATED_PRINCIPAL = /\bFederated\b/;
 const SERVICE_PRINCIPAL = /\bService\s*=\s*"([^"]+)"|"Service"\s*:\s*"([^"]+)"/;
+// A principal of a kind a pod can never use, named as a literal: `AWS = ...`, `"AWS": ...`,
+// `type = "AWS"`, a `"*"` principal. With one in view the trust is wrong whatever else is a reference.
+const OTHER_PRINCIPAL = /\b(?:AWS|CanonicalUser)\s*=|"(?:AWS|CanonicalUser)"\s*:|\btype\s*=\s*"(?:AWS|CanonicalUser|\*)"|\bPrincipal\s*=\s*"\*"|"Principal"\s*:\s*"\*"/;
+// Any STS action written as a literal.
+const STS_ACTION = /sts:[\w*]+/;
+
+/** The service a trust names, inline (`Service = "ec2.amazonaws.com"`) or in a policy document's
+ *  `principals { type = "Service" identifiers = [...] }`. */
+function servicePrincipal(text) {
+  const inline = SERVICE_PRINCIPAL.exec(text);
+  if (inline) return inline[1] || inline[2];
+  for (const p of hclBlocks(text, "principals")) {
+    if (hclAttr(p, "type") !== "Service") continue;
+    const id = /\bidentifiers\s*=\s*\[\s*"([^"]+)"/.exec(p);
+    return id ? id[1] : "Service";
+  }
+  return null;
+}
+
+// Most Terraform does not write a trust policy in the role. It writes
+// `assume_role_policy = data.aws_iam_policy_document.trust.json` and the statement in the data
+// source, so a check that reads only the role's own text finds neither half of a correct trust and
+// calls it one that "names neither". The document is followed, in the role's own directory (a data
+// source is local to its module), including one indexed by a `for_each` key or a `count` index,
+// whose `each.key` or `count.index` in a `:sub` condition is that key.
+const TRUST_DOCUMENT_REF = /^data\.aws_iam_policy_document\.([\w-]+)(?:\[\s*(?:"([^"]*)"|(\d+)|([^\]]+?))\s*\])?\.json$/;
+const INCLUDED_DOCUMENT = /data\.aws_iam_policy_document\.([\w-]+)(?:\[\s*(?:"([^"]*)"|(\d+)|[^\]]+?)\s*\])?\.json/g;
+const INCLUDES = /\b(?:source_policy_documents|override_policy_documents|source_json|override_json)\s*=/;
+/** Whether a document pulls in anything that is not a data document's `.json`. */
+function includesElse(text) {
+  for (const m of text.matchAll(new RegExp(INCLUDES.source, "g"))) {
+    const value = attrExpression(text.slice(m.index), m[0].replace(/\s*=$/, "")) ?? "";
+    if (value.replace(new RegExp(INCLUDED_DOCUMENT.source, "g"), "").replace(/[[\],\s]/g, "")) return true;
+  }
+  return false;
+}
+// What a trust can be built from that this check does not follow: a variable, a local, a module
+// output, an each/count value, a file read at plan time. Looked for only in the trust itself.
+const UNFOLLOWED_REFERENCE = /(?:^|[^\w."'\/:-])(?:var|local|module|data|each|count)\.[\w-]+|\b(?:file|templatefile)\s*\(/;
+
+/** `<attr> = <expression>` in an HCL body: to the end of the line, or of the bracket or heredoc
+ *  the expression opens. */
+function attrExpression(body, attr) {
+  const m = new RegExp(`\\b${attr}\\s*=\\s*`).exec(body);
+  if (!m) return null;
+  const start = m.index + m[0].length;
+  const heredoc = /^<<-?\s*(\w+)[^\n]*\n/.exec(body.slice(start));
+  if (heredoc) {
+    const end = new RegExp(`\\n\\s*${heredoc[1]}\\s*(\\n|$)`).exec(body.slice(start));
+    return body.slice(start, end ? start + end.index : body.length);
+  }
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < body.length; i++) {
+    const c = body[i];
+    if (c === '"' && body[i - 1] !== "\\") inString = !inString;
+    if (inString) continue;
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (c === "\n" && depth <= 0) return body.slice(start, i);
+  }
+  return body.slice(start);
+}
+
+/** The bodies of every top-level `<kind> "<label>" { … }` block, such as `module "eks" { … }`. */
+function hclBlocksNamed(text, kind) {
+  const out = [];
+  const re = new RegExp(`(?:^|\\n)\\s*${kind}\\s+"[\\w-]+"\\s*\\{`, "g");
+  let m;
+  while ((m = re.exec(text))) {
+    const body = blockAt(text, m.index + m[0].length - 1);
+    if (body !== null) out.push(body);
+  }
+  return out;
+}
+
+/** Every `data "aws_iam_policy_document"` block, keyed by its directory and label. */
+function policyDocuments(projectDir) {
+  const docs = new Map();
+  for (const f of terraformCode(projectDir)) {
+    const re = /data\s+"aws_iam_policy_document"\s+"([\w-]+)"\s*\{/g;
+    let m;
+    while ((m = re.exec(f.text))) {
+      const body = blockAt(f.text, m.index + m[0].length - 1);
+      if (body !== null) docs.set(`${path.dirname(f.rel)}\0${m[1]}`, { file: f.rel, label: m[1], body });
+    }
+  }
+  return docs;
+}
+
+/** A document's text with a `for_each` key or `count` index put in for each.key / count.index. */
+function documentText(doc, key, index) {
+  // A set's each.value is its key, a map's the literal value it has for that key, and anything else is
+  // not known.
+  const keys = roleKeys(doc.body);
+  const value = keys?.find((k) => k.key === key)?.value;
+  return withKey(doc.body, key, index, value);
+}
+
+/**
+ * `text` with a `for_each` key put in for each.key, and for each.value when `value` is given (a set's
+ * value is its key; a map's is not known here), or a `count` index for count.index.
+ */
+function withKey(text, key, index, value) {
+  // `"…:${each.key}"` inside a string, and a bare `each.key` as a string of its own.
+  if (key !== undefined) text = text.replace(/\$\{\s*each\.key\s*\}/g, key).replace(/\beach\.key\b/g, JSON.stringify(key));
+  if (value !== undefined) text = text.replace(/\$\{\s*each\.value\s*\}/g, value).replace(/\beach\.value\b/g, JSON.stringify(value));
+  if (index !== undefined) text = text.replace(/\$\{\s*count\.index\s*\}/g, index).replace(/\bcount\.index\b/g, index);
+  return text;
+}
+
+/**
+ * The top-level entries of an HCL map's text, [{ key, value }], `value` the string a plain literal
+ * gives and undefined for anything else, or null when its braces do not balance or it has none.
+ */
+function mapEntries(text) {
+  const keys = [];
+  let depth = 0;
+  let quote = false;
+  let segment = "";
+  const flush = () => {
+    const m = /^\s*(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*=\s*([\s\S]*)$/.exec(segment);
+    if (m) {
+      const literal = /^"([^"$]*)"\s*$/.exec(m[3]);
+      keys.push({ key: m[1] ?? m[2], value: literal ? literal[1] : undefined });
+    }
+    segment = "";
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' && text[i - 1] !== "\\") quote = !quote;
+    if (!quote && (c === "{" || c === "[")) depth++;
+    else if (!quote && (c === "}" || c === "]")) depth--;
+    if (depth < 0) return null;
+    if (!quote && depth === 0 && (c === "," || c === "\n")) flush();
+    else segment += c;
+  }
+  flush();
+  return depth === 0 && keys.length ? keys : null;
+}
+
+// More instances than this are not read one by one: the number is the project's.
+const MAX_INSTANCES = 256;
+
+/**
+ * A role's own instance keys: [{ key, value }] for a literal `for_each` (a list or `toset([...])`, whose
+ * value is its key), [{ key, value }] for a literal map, `value` its value when that is a plain string
+ * and undefined otherwise, or [{ index }] for a literal `count`; null for a `for_each` or `count` this
+ * cannot read (`var.service_accounts`); undefined for a role with neither.
+ */
+function literalKeys(body) {
+  const fe = ownAttribute(body, "for_each")?.trim();
+  if (fe) {
+    const list = /^(?:toset\(\s*)?\[([^\]]*)\]\s*\)?$/.exec(fe);
+    if (list) {
+      const keys = [...list[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+      return keys.length && list[1].replace(/"[^"]*"|[\s,]/g, "") === "" ? keys.map((key) => ({ key, value: key })) : null;
+    }
+    if (/^\{[\s\S]*\}$/.test(fe)) {
+      return mapEntries(fe.slice(1, -1));
+    }
+    return null;
+  }
+  const count = ownAttribute(body, "count")?.trim();
+  if (count) return /^\d+$/.test(count) && Number(count) <= MAX_INSTANCES ? Array.from({ length: Number(count) }, (_, i) => ({ index: String(i) })) : null;
+  return undefined;
+}
+
+/** literalKeys, or null for more instances than are read one by one. */
+export function roleKeys(body) {
+  const keys = literalKeys(body);
+  return keys && keys.length > MAX_INSTANCES ? null : keys;
+}
+
+/** The name a role instance has for a key, when its `name` is built from each.key or count.index. */
+function instanceName(role, k, defaults) {
+  const raw = role.rawName;
+  if (!raw) return null;
+  const named = resolveInterpolation(withKey(raw, k.key, k.index, k.value).replace(/^"|"$/g, ""), defaults);
+  return /\$\{|\beach\.|\bcount\./.test(named) ? null : named;
+}
+
+/**
+ * The text a role's trust is judged on, and whether it could be read. Inline (`jsonencode({...})`,
+ * a heredoc), it is the role's own text, as it always was. A reference to a policy document beside
+ * the role is followed, with the documents it pulls in through `source_policy_documents` or
+ * `override_policy_documents`. `followed` names the document when one was.
+ */
+function trustOf(role, docs, defaults, k = {}) {
+  // A comment after a one-line reference is not part of it: `….json # trust` was not followed.
+  let expr = attrExpression(role.body, "assume_role_policy")?.trim() ?? null;
+  if (expr && !expr.includes("\n")) expr = expr.replace(/\s+(?:#|\/\/).*$/, "").trim();
+  const ref = expr ? TRUST_DOCUMENT_REF.exec(expr) : null;
+  if (!ref) return { text: resolveInterpolation(withKey(role.body, k.key, k.index, k.value), defaults), policy: resolveInterpolation(withKey(attrExpression(role.body, "assume_role_policy") ?? "", k.key, k.index, k.value), defaults), expr, followed: null };
+  const dir = path.dirname(role.file);
+  const doc = docs.get(`${dir}\0${ref[1]}`);
+  if (!doc) return { text: "", policy: "", expr, followed: null, missing: true };
+  // A literal index names the key; `[each.key]` or `[count.index]` names the role instance's own.
+  // `[each.value]` names the value of the role's own key, which is the key only for a set.
+  const key = ref[2] ?? (ref[4] && /^each\.key$/.test(ref[4].trim()) ? k.key : ref[4] && /^each\.value$/.test(ref[4].trim()) ? k.value : undefined);
+  const index = ref[3] ?? (ref[4] && /^count\.index$/.test(ref[4].trim()) ? k.index : undefined);
+  let text = documentText(doc, key, index);
+  // What a document pulls in that is not a document beside the role, or is one's own, is not read.
+  let partial = includesElse(text);
+  const documents = [text];
+  const seen = new Set();
+  for (const inc of [...text.matchAll(INCLUDED_DOCUMENT)]) {
+    if (inc[1] === ref[1] || seen.has(inc[0])) continue;
+    seen.add(inc[0]);
+    const other = docs.get(`${dir}\0${inc[1]}`);
+    if (!other) partial = true;
+    else {
+      const theirs = documentText(other, inc[2], inc[3]);
+      if (INCLUDES.test(theirs)) partial = true;
+      documents.push(theirs);
+    }
+  }
+  const read = documents.map((t) => resolveInterpolation(t, defaults));
+  text = read.join("\n");
+  return { partial, shared: read.length > 1 && sharedSid(read), text, policy: text, expr, followed: doc };
+}
 
 // ServiceAccounts declared through Terraform rather than as YAML. A project managing its cluster
 // from Terraform had no IRSA annotation this check could see, so neither the trust-policy verdict
@@ -290,41 +583,99 @@ export function checkIrsa(projectDir) {
       unmatched: [],
       mismatchedSubject: [],
       malformed: [],
+      unreadTrust: [],
       unread,
     };
 
   const roles = terraformRoles(projectDir);
-  const hasOidcProvider = walkFiles(projectDir, [".tf"]).some((f) =>
-    /resource\s+"aws_iam_openid_connect_provider"/.test(f.text)
+  const docs = policyDocuments(projectDir);
+  const defaults = variableDefaults(projectDir);
+  const tf = terraformCode(projectDir);
+  // terraform-aws-modules/eks creates the cluster's OIDC provider itself while `enable_irsa` is on,
+  // which is its default, so a project using it has a provider and no resource for it.
+  const eksModuleProvider = tf.some((f) =>
+    hclBlocksNamed(f.text, "module").some((b) => /\bsource\s*=\s*"[^"]*terraform-aws-modules\/(?:eks\/aws|terraform-aws-eks)\b/.test(b) && !/\benable_irsa\s*=\s*false\b/.test(b))
   );
+  const hasOidcProvider = eksModuleProvider || tf.some((f) => /resource\s+"aws_iam_openid_connect_provider"/.test(f.text));
+  // Another module may create one as well; this check does not read modules, so it does not say a
+  // configuration that uses one has no provider.
+  const usesModules = tf.some((f) => /^\s*module\s+"[\w-]+"\s*\{/m.test(f.text));
 
   const broken = [];
   const unmatched = [];
   const mismatchedSubject = [];
+  const unreadTrust = [];
 
   // A ${...} value is already reported by the k8s manifest check, which owns unexpanded
   // interpolation wherever it appears. Reporting it here too would give one defect two names and
   // two different remediations.
   const malformed = annotated.filter((a) => a.malformed && !/\$\{/.test(a.arn || ""));
   for (const a of annotated.filter((x) => x.role)) {
-    const role = roles.find((r) => r.name === a.role || r.label === a.role);
-    if (!role) {
+    const role =
+      roles.find((r) => r.name === a.role || r.label === a.role) ??
+      roles.find((r) => (roleKeys(r.body) || []).some((k) => instanceName(r, k, defaults) === a.role));
+    // One whose count is 0 is not created.
+    if (!role || roleKeys(role.body)?.length === 0) {
       unmatched.push(a);
       continue;
     }
-    const federated = FEDERATED_PRINCIPAL.test(role.body);
-    const webIdentity = WEB_IDENTITY.test(role.body);
-    if (webIdentity && federated) {
-      // Right shape, wrong subject. The condition pins one ServiceAccount by name; if that is not
+    const trust = trustOf(role, docs, defaults);
+    if (trust.missing) {
+      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: "a policy document not defined beside the role" });
+      continue;
+    }
+    // What lets a pod in is an Allow statement, so the two halves are looked for in those. A policy
+    // whose statements are not found here (a module output, a local) is judged on its text, as it was.
+    const { statements, unread } = trustStatements(trust.policy);
+    const statementUnread = unread || trust.partial || trust.shared;
+    const allows = statements.filter((st) => st.effect !== "Deny");
+    const shapes = allows.map((st) => podShape(st, globMatch));
+    // One that is not written out may be the Allow, or the half that is missing.
+    if (statementUnread && !shapes.includes(true)) {
+      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: trust.shared ? SHARED_SID : "one of its statements is not written out where this check reads it" });
+      continue;
+    }
+    if (statements.length && !allows.length) {
+      broken.push({ ...a, roleFile: role.file, reason: "has only Deny statements, and only an Allow lets a pod in", hasOidcProvider });
+      continue;
+    }
+    const allowText = statements.length ? allows.map((st) => st.text).join("\n") : trust.text;
+    const federated = FEDERATED_PRINCIPAL.test(allowText);
+    const webIdentity = WEB_IDENTITY.test(allowText);
+    if (statements.length && !shapes.includes(true)) {
+      if (shapes.includes(null)) {
+        unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: trust.followed ? `data.aws_iam_policy_document.${trust.followed.label}, whose principal or action is a reference, or is said by what it leaves out` : REFERENCE });
+        continue;
+      }
+      // Both halves in view, and in different statements: neither lets a pod in.
+      if (federated && webIdentity) {
+        broken.push({ ...a, roleFile: role.file, reason: "has no one Allow statement that names a Federated principal and allows sts:AssumeRoleWithWebIdentity", hasOidcProvider });
+        continue;
+      }
+    }
+    if (statements.length ? shapes.includes(true) : webIdentity && federated) {
+      // Right shape, wrong subject. The conditions pin the ServiceAccount by name; if that is not
       // the ServiceAccount carrying the annotation, the projected token's `sub` never matches and
       // the role cannot be assumed. Only checked when this annotation came from a ServiceAccount
       // object, since a pod-template annotation does not tell us the account's own name.
       if (a.saName) {
-        SUB_CONDITION.lastIndex = 0;
-        const subs = [...role.body.matchAll(SUB_CONDITION)].map((x) => `${x[1]}:${x[2]}`);
+        // Each instance the annotation can name, its own key put in: a role with a literal
+        // for_each or count is compared key by key, and only the keys whose instance carries the
+        // annotated name when the name is built from the key.
+        const keys = roleKeys(role.body);
+        const named = (keys || []).filter((k) => instanceName(role, k, defaults) === a.role);
+        const trusts = keys ? (named.length ? named : keys).map((k) => trustOf(role, docs, defaults, k)) : [trust];
         const expected = `${a.saNamespace}:${a.saName}`;
-        if (subs.length > 0 && !subs.includes(expected)) {
-          mismatchedSubject.push({ ...a, roleFile: role.file, expected, found: subs });
+        const verdicts = trusts.map((t) => admits(t, `${SUBJECT}${expected}`));
+        const not = (v) => verdicts.find((x) => x.verdict === v);
+        if (not("in")) {
+          /* the ServiceAccount can assume it */
+        } else if (not("unread")) {
+          unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: not("unread").why });
+        } else if (not("refused")) {
+          broken.push({ ...a, roleFile: role.file, reason: `refuses ServiceAccount ${expected} in a Deny statement`, hasOidcProvider });
+        } else {
+          mismatchedSubject.push({ ...a, roleFile: role.file, expected, found: [...new Set(verdicts.flatMap((v) => v.subjects))] });
         }
       }
       continue;
@@ -335,16 +686,29 @@ export function checkIrsa(projectDir) {
     // principal paired with plain sts:AssumeRole names the right party for the wrong call --
     // graded on a real deliverable, where reporting it as "no recognisable principal" would have
     // sent someone looking for a missing principal that was already there.
-    const svc = SERVICE_PRINCIPAL.exec(role.body);
+    const svc = servicePrincipal(allowText);
+    // A half that is missing from the text may be behind something this check does not follow: a
+    // variable, a local, a module output. Then the trust was not read, which is not the same as
+    // naming neither, and it is reported as not read. Only two cases are: no principal of any kind
+    // in view, or a Federated principal whose actions are not in view. A Service, AWS or "*"
+    // principal is wrong for a pod whatever the action, and a Federated one with a literal STS
+    // action other than sts:AssumeRoleWithWebIdentity is wrong as written, so neither is taken for
+    // unread.
+    const principalUnseen = !federated && !svc && !OTHER_PRINCIPAL.test(allowText);
+    const actionUnseen = federated && !STS_ACTION.test(allowText);
+    if ((principalUnseen || actionUnseen) && UNFOLLOWED_REFERENCE.test(trust.followed ? trust.text : trust.expr ?? "")) {
+      unreadTrust.push({ ...a, roleFile: role.file, expr: trust.expr, why: trust.followed ? `data.aws_iam_policy_document.${trust.followed.label}, whose principal or action is a reference` : "a reference this check does not follow" });
+      continue;
+    }
     const reason = federated
       ? "names a Federated principal but allows sts:AssumeRole rather than sts:AssumeRoleWithWebIdentity"
       : svc
-        ? `trusts the service principal ${svc[1] || svc[2]}, which is an EC2 instance-profile trust`
+        ? `trusts the service principal ${svc}, which is an EC2 instance-profile trust`
         : "names neither a Federated principal nor sts:AssumeRoleWithWebIdentity";
     broken.push({ ...a, roleFile: role.file, reason, hasOidcProvider });
   }
   const definesRoles = roles.length > 0;
-  return { ran: true, unknown: null, broken, unmatched, mismatchedSubject, malformed, definesRoles, hasOidcProvider, unread };
+  return { ran: true, unknown: null, broken, unmatched, mismatchedSubject, malformed, unreadTrust, definesRoles, hasOidcProvider, usesModules, unread };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -383,7 +747,7 @@ export function iamContractFailures(projectDir) {
     const list = irsa.broken
       .map((b) => `${b.where} (${b.file}) -> role "${b.role}" in ${b.roleFile}, which ${b.reason}`)
       .join("; ");
-    const oidcNote = irsa.hasOidcProvider
+    const oidcNote = irsa.hasOidcProvider || irsa.usesModules
       ? ""
       : ` There is also no aws_iam_openid_connect_provider resource anywhere in the configuration, so ` +
         `the cluster has no OIDC provider for such a trust policy to name.`;
@@ -395,6 +759,15 @@ export function iamContractFailures(projectDir) {
         `uses and cannot be assumed by a pod. Both artifacts look right on their own -- the ` +
         `annotation names a real role, the role exists -- and the defect is only in the gap, so ` +
         `nothing else here reports it. The pod gets no credentials and every AWS call fails.${oidcNote}`
+    );
+  }
+  if (irsa.ran && irsa.unreadTrust.length > 0) {
+    const list = irsa.unreadTrust.map((u) => `${u.where} (${u.file}) -> role "${u.role}" in ${u.roleFile}, assume_role_policy = ${(u.expr || "").split("\n")[0].slice(0, 120)} (${u.why})`).join("; ");
+    advisories.push(
+      `iam: ${irsa.unreadTrust.length} trust ${irsa.unreadTrust.length === 1 ? "policy" : "policies"} of a role annotated onto a ServiceAccount ${irsa.unreadTrust.length === 1 ? "was" : "were"} not read — ${list}. ` +
+        `Whether a pod can assume the role was not checked. Write the trust inline, or in a data ` +
+        `"aws_iam_policy_document" beside the role whose principal type and actions are literals, ` +
+        `for the check to read it.`
     );
   }
   if (irsa.ran && irsa.malformed.length > 0) {
