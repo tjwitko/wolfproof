@@ -648,7 +648,8 @@ A variable with no value is given a placeholder so that a scan-only plan can run
 reads an attribute set from one judged the placeholder: each such attribute is named as not checked,
 with its variable and rule (not-checked, so it blocks in factory mode), and the deployer's value is
 to be supplied and judged by running the gate again. A plan terraform-guard cannot say that of is
-reported the same, for every attribute set from a placeholder.
+reported the same, for every attribute set from a placeholder. An answer of terraform-guard's that is not the
+report of a scan is a check that could not run (exit 3).
 
 **Reports without blocking:** checkov's findings on Terraform for any cloud, CloudFormation, ARM and
 Bicep. Without checkov a Terraform run says so in one line of information; a checkov that is

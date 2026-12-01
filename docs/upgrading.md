@@ -1267,7 +1267,8 @@ var.allowed_cidrs (aws.network.sg-open-ingress-sensitive-port)`. It is not-check
 factory mode. A plan that cannot name them is reported for every attribute set from a placeholder.
 Supply the variable its value (terraform.tfvars, `*.auto.tfvars` or TF_VAR_*) and run the gate again.
 The pin moves to terraform-guard v1.2.0 with it. Can turn a blocked run green in the default mode: a plan that
-failed on a placeholder now runs. Measured through the CLI on a security group open on port 22 to a variable:
+failed on a placeholder now runs. An answer that is not the report of a scan (a
+number, a text, `{}`, nothing, a call that timed out) is could-not-run, **exit 3**, and passed before. Measured through the CLI on a security group open on port 22 to a variable:
 
 | `allowed_cidrs` | v1.19.2 | now |
 |---|---|---|
