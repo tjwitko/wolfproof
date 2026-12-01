@@ -375,9 +375,15 @@ export function scanUnpinnedRequirements(projectDir, { summarize, threshold = "h
   }
 }
 
-// Lockfiles a requirements file's directory may hold, which pin what installs there whatever the
-// requirements file says: those the no-lockfile check already accepts for Python.
-const PY_LOCKS = /^(?:poetry\.lock|uv\.lock|pdm\.lock|Pipfile\.lock|pylock(?:\.[^/]+)?\.toml)$/;
+// Lockfiles a requirements file's directory may hold, which pin what installs there where the project
+// installs from them: those the no-lockfile check already accepts for Python, each with the manifest its tool
+// reads, without which nothing installs from it. pip installs from a pylock.toml. Where both are there, which
+// of the lockfile and the requirements file an install takes (a Dockerfile's, a CI step's) is not read.
+const PY_LOCKS = [
+  [/^(?:poetry|uv|pdm)\.lock$/, "pyproject.toml"],
+  [/^Pipfile\.lock$/, "Pipfile"],
+  [/^pylock(?:\.[^/]+)?\.toml$/, null],
+];
 const MAX_LOCK = 64 * 1024 * 1024;
 
 /** The packages a Python lockfile holds, by the name PyPI has them under: none for one that cannot be read. */
@@ -406,8 +412,8 @@ function lockedNames(full) {
 }
 
 /**
- * The requirements files that do not pin every requirement and have no Python lockfile beside them that
- * holds the rest: [{ manifest, unpinned: [text] }], the requirements no one lockfile's names cover (the
+ * The requirements files that do not pin every requirement and have no Python lockfile beside them, with
+ * its manifest, that holds the rest: [{ manifest, unpinned: [text] }], the requirements no one lockfile's names cover (the
  * one that covers the most). pip installs the highest version a range allows, so such a file installs different
  * code from one week to the next, as a package.json with no lockfile does. A file with lines that were
  * not read is judged by the rest of them.
@@ -418,7 +424,9 @@ export function unpinnedRequirementsFiles(projectDir, entries) {
     if (!known.has(dir)) {
       let names = [];
       try {
-        names = readdirSync(path.join(projectDir, dir)).filter((n) => PY_LOCKS.test(n)).sort();
+        const there = readdirSync(path.join(projectDir, dir));
+        const isFile = (n) => there.includes(n) && statSync(path.join(projectDir, dir, n), { throwIfNoEntry: false })?.isFile();
+        names = there.filter((n) => PY_LOCKS.some(([lock, manifest]) => lock.test(n) && (manifest === null || isFile(manifest)))).sort();
       } catch {
         /* no lockfile this can see */
       }

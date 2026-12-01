@@ -37,6 +37,9 @@ function project(files) {
   return { dir, gate, known: () => spawnSync(process.execPath, [CLI, "known", dir], { encoding: "utf8", timeout: 300_000 }), done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+// What poetry.lock, uv.lock and pdm.lock count beside.
+const PYPROJECT = '[project]\nname = "app"\nversion = "0.1.0"\n';
+const LOCK = '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[[package]]\nname = "jinja2"\nversion = "3.1.4"\n';
 const UNPINNED = /^check_dependencies: 1 requirements file\(s\) do not pin every requirement and have no lockfile that holds the rest, so what they install changes as new versions are published, and what is checked is not what installs:\n {2}- requirements\.txt: flask>=0\.1, jinja2\n/m;
 
 test("a requirements.txt that does not pin every requirement blocks, through the CLI", () => {
@@ -55,7 +58,7 @@ test("pinned, constrained, or beside a lockfile, it does not; a snapshot holds i
   for (const files of [
     { "requirements.txt": "flask==3.0.0\njinja2===3.1.4\n" },
     { "requirements.txt": "-c constraints.txt\nflask>=0.1\n", "constraints.txt": "flask==3.0.0\n" },
-    { "requirements.txt": "flask>=0.1\njinja2\n", "poetry.lock": '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[[package]]\nname = "jinja2"\nversion = "3.1.4"\n\n[metadata]\nlock-version = "2.0"\n' },
+    { "requirements.txt": "flask>=0.1\njinja2\n", "poetry.lock": '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[[package]]\nname = "jinja2"\nversion = "3.1.4"\n\n[metadata]\nlock-version = "2.0"\n', "pyproject.toml": PYPROJECT },
   ]) {
     const p = project(files);
     try {
@@ -79,7 +82,8 @@ test("pinned, constrained, or beside a lockfile, it does not; a snapshot holds i
 
 test("an empty lockfile does not cover it, and a line that is not read does not take it out, through the CLI", () => {
   for (const files of [
-    { "requirements.txt": "flask>=0.1\njinja2\n", "uv.lock": "" },
+    { "requirements.txt": "flask>=0.1\njinja2\n", "uv.lock": "", "pyproject.toml": PYPROJECT },
+    { "requirements.txt": "flask>=0.1\njinja2\n", "uv.lock": LOCK, Dockerfile: "FROM python:3.13\nCOPY . .\nRUN pip install -r requirements.txt\nUSER app\n" },
     { "requirements.txt": "flask>=0.1\njinja2\nthis is prose\n" },
     { "requirements.txt": "flask>=0.1\njinja2\n-rbase.txt\n", "base.txt": "six==1.16.0\n" },
   ]) {
@@ -99,7 +103,7 @@ test("an empty lockfile does not cover it, and a line that is not read does not 
 });
 
 test("a lockfile that does not hold one of its names leaves that name blocking, through the CLI", () => {
-  const p = project({ "requirements.txt": "flask>=0.1\njinja2\n", "poetry.lock": '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[metadata]\nlock-version = "2.0"\n' });
+  const p = project({ "requirements.txt": "flask>=0.1\njinja2\n", "poetry.lock": '[[package]]\nname = "flask"\nversion = "3.0.0"\n\n[metadata]\nlock-version = "2.0"\n', "pyproject.toml": PYPROJECT });
   try {
     assert.match(p.gate().findings.join("\n"), /do not pin every requirement and have no lockfile that holds the rest, .*:\n {2}- requirements\.txt: jinja2\n/);
   } finally {
