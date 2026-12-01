@@ -94,3 +94,12 @@ test("Paket's files, and a project file that does not parse, are named and block
   assert.equal(broken.code, 1, broken.out);
   assert.match(broken.findings.join("\n"), /- Api\/Api\.csproj: its <project> is not closed/);
 });
+
+test("what a project's other packages report does not count NuGet's, through the CLI", () => {
+  const lock = JSON.stringify({ name: "a", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "a", version: "1.0.0", dependencies: { lodash: "4.17.4" } }, "node_modules/lodash": { version: "4.17.4", resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.4.tgz", integrity: "sha512-x" } } });
+  const r = gate({ "package.json": '{"name":"a","version":"1.0.0","dependencies":{"lodash":"4.17.4"}}\n', "package-lock.json": lock, "Api/Api.csproj": API });
+  const other = r.findings.find((f) => /^check_dependencies: \d+ finding\(s\) at or above high severity(?: |:)\n?/.test(f) && /lodash/.test(f));
+  assert.ok(other, r.findings.join("\n"));
+  assert.doesNotMatch(other, /NuGet|Newtonsoft|"counts"|unclassifiedFindings|packagesWithFindings/);
+  assert.match(r.findings.join("\n"), CVE);
+});
