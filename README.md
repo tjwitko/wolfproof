@@ -105,7 +105,7 @@ first row; add the rows for the languages and files you have:
 
 | your project has | install | it runs |
 |---|---|---|
-| anything | `gitleaks`, `osv-scanner` | hardcoded-credential and dependency-CVE scans |
+| anything | `gitleaks`, `osv-scanner` 2 or later | hardcoded-credential and dependency-CVE scans |
 | Python | `semgrep`, `ruff`; `pytest` if it has tests | injection checks, static checks, the test suite |
 | JavaScript / TypeScript | `semgrep` | injection checks; tests run with the project's own tooling |
 | Go | `semgrep`, `go`, `docker` | injection checks, the build and the tests |
