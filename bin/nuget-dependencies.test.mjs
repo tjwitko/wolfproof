@@ -58,14 +58,14 @@ test("central package management is read, a floating version with no lockfile bl
   assert.match(cpm.findings.join("\n"), /Newtonsoft\.Json@12\.0\.3 in Api\/Api\.csproj: GHSA-5crp-9r3c-p9vr/, cpm.out);
   const floating = gate({ "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="13.*" />\n    <PackageReference Include="AWSSDK.S3" Version="[,3.8)" />') });
   assert.equal(floating.code, 1, floating.out);
-  assert.match(floating.findings.join("\n"), /^check_dependencies: 1 \.NET manifest\(s\) reference a floating version and have no packages\.lock\.json, so what restores is the newest version on the day, and it was not checked:\n {2}- Api\/Api\.csproj: Newtonsoft\.Json 13\.\*, AWSSDK\.S3 \[,3\.8\)\n/m);
+  assert.match(floating.findings.join("\n"), /^check_dependencies: 1 \.NET manifest\(s\) reference a floating version and have no packages\.lock\.json that holds it as the project asks, so what restores is the newest version on the day, and it was not checked:\n {2}- Api\/Api\.csproj: Newtonsoft\.Json 13\.\*, AWSSDK\.S3 \[,3\.8\)\n/m);
   const lock = '{"version":1,"dependencies":{"net8.0":{"Newtonsoft.Json":{"type":"Direct","requested":"[13.*, )","resolved":"13.0.3","contentHash":"x"},"System.Text.RegularExpressions":{"type":"Transitive","resolved":"4.3.0","contentHash":"y"}}}}\n';
   const locked = gate({ "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="13.*" />'), "Api/packages.lock.json": lock });
   assert.ok(!locked.findings.some((f) => /floating/.test(f)), locked.findings.join("\n"));
   // The lockfile is scanned as it is, transitive packages included.
   assert.match(locked.findings.join("\n"), /System\.Text\.RegularExpressions@4\.3\.0 in Api\/packages\.lock\.json: GHSA-cmhx-cq75-c4mj/, locked.out);
   const unread = gate({ "Api/Api.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="$(JsonVersion)" />') });
-  assert.match(unread.findings.join("\n"), /^check_dependencies: 1 \.NET manifest\(s\) reference NuGet packages at a version this check could not read, so they were not checked:\n {2}- Api\/Api\.csproj: Newtonsoft\.Json \$\(JsonVersion\): a property this does not resolve/m, unread.out);
+  assert.match(unread.findings.join("\n"), /^check_dependencies: 1 \.NET manifest\(s\) reference NuGet packages by a name or at a version this check could not read, so they were not checked:\n {2}- Api\/Api\.csproj: Newtonsoft\.Json \$\(JsonVersion\): a property this does not resolve/m, unread.out);
 });
 
 test("references a file projects share holds are checked, and the transitive packages they bring in are named as not checked, through the CLI", () => {
@@ -102,4 +102,68 @@ test("what a project's other packages report does not count NuGet's, through the
   assert.ok(other, r.findings.join("\n"));
   assert.doesNotMatch(other, /NuGet|Newtonsoft|"counts"|unclassifiedFindings|packagesWithFindings/);
   assert.match(r.findings.join("\n"), CVE);
+});
+
+// dep-audit's NuGet findings were left out whenever the NuGet scan ran, in files it does not read too.
+const PKG = { "package.json": '{"name":"a","version":"1.0.0"}\n', "package-lock.json": JSON.stringify({ name: "a", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "a", version: "1.0.0" } } }) };
+const LOCK = (v) => JSON.stringify({ version: 1, dependencies: { "net8.0": { "Newtonsoft.Json": { type: "Direct", requested: `[${v}, )`, resolved: v, contentHash: "x" } } } });
+const DEPS = (v) =>
+  JSON.stringify({
+    runtimeTarget: { name: ".NETCoreApp,Version=v8.0" },
+    targets: { ".NETCoreApp,Version=v8.0": { "A/1.0.0": { dependencies: { "Newtonsoft.Json": v }, runtime: { "A.dll": {} } }, [`Newtonsoft.Json/${v}`]: { runtime: { "lib/netstandard2.0/Newtonsoft.Json.dll": {} } } } },
+    libraries: { "A/1.0.0": { type: "project", serviceable: false, sha512: "" }, [`Newtonsoft.Json/${v}`]: { type: "package", serviceable: true, sha512: "x" } },
+  });
+const BOM = (v) => JSON.stringify({ bomFormat: "CycloneDX", specVersion: "1.5", version: 1, components: [{ type: "library", name: "Newtonsoft.Json", version: v, purl: `pkg:nuget/Newtonsoft.Json@${v}` }] });
+const ONCE = /GHSA-5crp-9r3c-p9vr/g;
+
+for (const [file, text] of [
+  ["Api/packages.lock.json", LOCK],
+  ["dist/packages.lock.json", LOCK],
+  ["bin/packages.lock.json", LOCK],
+  ["venv/packages.lock.json", LOCK],
+  ["obj/packages.lock.json", LOCK],
+  ["Api/A.deps.json", DEPS],
+  ["bom.json", BOM],
+  ["a.cdx.json", BOM],
+]) {
+  test(`a vulnerable NuGet package in ${file} blocks, once, and a fixed one does not, through the CLI`, () => {
+    const bad = gate({ ...PKG, [file]: text("12.0.3") });
+    assert.equal(bad.code, 1, bad.out);
+    assert.equal(bad.findings.filter((f) => /Newtonsoft\.Json/.test(f)).length, 1, bad.findings.join("\n"));
+    assert.equal(bad.findings.join("\n").match(ONCE)?.length, 1, bad.findings.join("\n"));
+    const good = gate({ ...PKG, [file]: text("13.0.3") });
+    assert.deepEqual([good.code, good.findings], [0, []], good.out);
+    // Beside a project that references the same package at another version, each is its own.
+    const beside = gate({ ...PKG, [file]: text("12.0.3"), "Web/Web.csproj": proj('    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />') });
+    assert.equal(beside.code, 1, beside.out);
+    assert.match(beside.findings.join("\n"), /Newtonsoft\.Json/, beside.out);
+  });
+}
+
+test("a project in a build's output directory is checked, and one git ignores is not applicable, through the CLI", () => {
+  for (const dir of ["bin", "dist", "obj"]) {
+    const bad = gate({ [`${dir}/Api.csproj`]: API });
+    assert.equal(bad.code, 1, bad.out);
+    assert.match(bad.findings.join("\n"), new RegExp(`Newtonsoft\\.Json@12\\.0\\.3 in ${dir}/Api\\.csproj`));
+    const good = gate({ [`${dir}/Api.csproj`]: API.replace("12.0.3", "13.0.3") });
+    assert.deepEqual([good.code, good.findings, good.notApplicable.includes("check_dependencies")], [0, [], false], good.out);
+    const ignored = gate({ ".gitignore": `${dir}/\n`, [`${dir}/Api.csproj`]: API });
+    assert.deepEqual([ignored.code, ignored.findings, ignored.notApplicable.includes("check_dependencies")], [0, [], true], ignored.out);
+  }
+});
+
+test("a lockfile that is not the project's, or not as it asks, does not cover, and one under another name is scanned, through the CLI", () => {
+  const p = (v, props = "") => `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework>${props}</PropertyGroup><ItemGroup><PackageReference Include="Newtonsoft.Json" Version="${v}" /></ItemGroup></Project>\n`;
+  const stale = gate({ "Api/Api.csproj": p("12.0.3"), "Api/packages.lock.json": LOCK("13.0.3") });
+  assert.equal(stale.code, 1, stale.out);
+  assert.match(stale.findings.join("\n"), /Newtonsoft\.Json@12\.0\.3 in Api\/Api\.csproj/);
+  const right = gate({ "Api/Api.csproj": p("13.0.3"), "Api/packages.lock.json": LOCK("13.0.3") });
+  assert.deepEqual([right.code, right.findings], [0, []], right.out);
+  for (const [lock, props] of [["Api/packages.Api.lock.json", ""], ["locks/api.json", "<NuGetLockFilePath>../locks/api.json</NuGetLockFilePath>"]]) {
+    const bad = gate({ "Api/Api.csproj": p("12.0.3", props), [lock]: LOCK("12.0.3") });
+    assert.equal(bad.code, 1, bad.out);
+    assert.match(bad.findings.join("\n"), new RegExp(`Newtonsoft\\.Json@12\\.0\\.3 in ${lock.replaceAll(".", "\\.")}: GHSA-5crp`), bad.out);
+    const good = gate({ "Api/Api.csproj": p("13.0.3", props), [lock]: LOCK("13.0.3") });
+    assert.deepEqual([good.code, good.findings], [0, []], good.out);
+  }
 });

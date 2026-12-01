@@ -480,23 +480,36 @@ dependencies only in a PDM or uv development group, and a `Gemfile` whose declar
 the scanner resolves to minimum-satisfying versions no real install produces.
 
 **.NET.** A `.csproj`, `.fsproj` or `.vbproj`, a `packages.config`, a `Directory.Packages.props` and
-a `packages.lock.json` are dependency manifests. Each reference is checked at the version NuGet
-restores for it, which is the lowest its version allows (`12.0.3`, `[12.0.3, )` and `[12.0.3]` are
-12.0.3; `[1.0, 2.0)` is 1.0), so a reference written as a fixed version restores the same package
-every time, and a high or critical CVE in it blocks. Central package management is read here, since
-osv-scanner reads none of it: a reference with no version takes the one the nearest
-`Directory.Packages.props` names (a `VersionOverride` wins), and `$(Property)` the value its
-`PropertyGroup` or a `Directory.Build.props` above it sets. A floating version (`*`, `13.*`) or a
-range with no lower bound (`[,3.8)`) restores the newest version on the day, so with no lockfile it
-was not what was checked, and blocks, named. A reference whose version this cannot read blocks,
-named, rather than passing unchecked. A reference a `.props` or
-`.targets` file holds (`Directory.Build.props`, or one that is imported), and a `GlobalPackageReference`,
-is that file's. A version a condition chooses is checked at each it may be. A `packages.lock.json` is
-scanned as it is, transitive packages included, and covers the references of the project file beside it
-that it holds. A manifest that does not parse, and Paket's, are named as not read, and block. Without one a project file's transitive packages,
-or those of a file projects share, are not checked, and an advisory names it (not-checked, so it
-blocks in factory mode). Commit one with
-`RestorePackagesWithLockFile`. A [snapshot](configuration.md#known-findings) can hold each finding.
+a lockfile (`packages.lock.json`, `packages.<project>.lock.json`) are dependency manifests. Each
+reference is checked at the version NuGet restores for it, which is the lowest its version allows
+(`12.0.3`, `[12.0.3, )` and `[12.0.3]` are 12.0.3; `[1.0, 2.0)` is 1.0), so a reference written as a
+fixed version restores the same package every time, and a high or critical CVE in it blocks.
+
+What a project restores is also set by the nearest `Directory.Build.props`, `Directory.Build.targets`
+and `Directory.Packages.props`, its `.user` file, and any file these import, under any name and in any
+directory of the project. MSBuild is not run or followed in its order. A version, a central version or a
+`$(Property)` that more than one of those places sets is checked at every value found, and so is one a
+condition chooses. There are two exceptions: a property's default (`Condition="'$(V)' == ''"`) is left
+out where an unconditional value is set, and of two `Include`s of a name in a file the first is taken,
+as NuGet takes it. A reference in a file projects share, and a `GlobalPackageReference`, is that file's.
+
+Blocks, named, rather than passing unchecked:
+
+- A floating version (`*`, `13.*`) or a range with no lower bound (`[,3.8)`), with no lockfile that holds it. It
+  restores the newest version on the day, which is not what was checked.
+- A name or a version that does not come to plain text: a property nothing sets, an item list
+  (`@(Deps)`), a property function.
+- A manifest that does not parse or has a DOCTYPE, one that is a link out of the project, an import of a
+  file outside it, and Paket's files.
+
+A lockfile is scanned as it is, transitive packages included. It covers a project's reference where what
+it requested is what the project asks for, in each framework the project builds for: where they differ,
+NuGet restores anew, so the reference is checked on its own. A version that nothing in the project sets
+(one of the SDK's own properties) is taken from the lockfile. Without one a project's transitive
+packages, or those of a file projects share, are not checked, and an advisory names it (not-checked, so
+it blocks in factory mode). Commit one with `RestorePackagesWithLockFile`. `bin/`, `obj/`, `dist/` and
+`venv/` are read unless git ignores them. A [snapshot](configuration.md#known-findings) can hold each
+finding.
 
 **In factory mode, also blocks on** a dependency the change adds that the pipeline did not approve,
 for npm, Python and Go: a name the base did not declare, a source other than the registry, a package
