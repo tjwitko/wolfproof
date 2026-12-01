@@ -4,7 +4,7 @@ import { symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
-import { lowestPep440, requirementsToCheck, sameVersion, scanUnpinnedRequirements } from "./lockless-pip.mjs";
+import { lowestPep440, requirementsToCheck, sameVersion, scanUnpinnedRequirements, unpinnedRequirementsFiles } from "./lockless-pip.mjs";
 
 function inDir(files, fn) {
   const dir = mkdtempSync(path.join(tmpdir(), "lockless-pip-"));
@@ -70,7 +70,7 @@ test("every requirements file, its -r includes and -c pins, markers and extras",
   };
   const got = inDir(files, requirementsToCheck);
   assert.deepEqual(got.map((e) => e.manifest), ["requirements.txt", "svc/requirements-dev.txt", "svc/base.txt"]);
-  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0, pins: [] });
+  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0, pins: [], unpinned: [{ name: "flask", shown: "flask>=0.1" }, { name: "jinja2", shown: "jinja2" }] });
   // The -c pin is the version checked; the marker and the extras are read as the requirement's.
   assert.deepEqual(got[1].checked, [{ name: "requests", version: "2.0.0", constrained: true }, { name: "werkzeug", version: "0.5", constrained: false }]);
   assert.deepEqual(got[1].unresolved, ["idna<2", "lib @ git+https://github.com/corp/lib.git@v1"]);
@@ -96,12 +96,14 @@ test("a constraint applies to every file the same install reads, and a file read
   const constraints = { "constraints.txt": "urllib3==1.26.18\n" };
   // Named by the root, for a file the root includes; through two includes; and the other way up.
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\n-c constraints.txt\n", "base.txt": "urllib3>=1.0\n" }, "base.txt").checked, [U("1.26.18", true)]);
-  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0, pins: [] });
+  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0, pins: [], unpinned: [] });
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\nurllib3>=1.0\n", "base.txt": "-c constraints.txt\n" }, "requirements.txt").checked, [U("1.26.18", true)]);
   // Installed under a constraint by one file, and without it by another or on its own: both.
   assert.deepEqual(at({ ...constraints, "requirements-dev.txt": "-r requirements.txt\n-c constraints.txt\n", "requirements.txt": "urllib3>=1.0\n" }, "requirements.txt").checked.map((c) => c.version).sort(), ["1.0", "1.26.18"]);
   const both = at({ ...constraints, "requirements-a.txt": "-r base.txt\n-c constraints.txt\n", "requirements-b.txt": "-r base.txt\n", "base.txt": "urllib3\n" }, "base.txt");
   assert.deepEqual([both.checked, both.unresolved], [[U("1.26.18", true)], ["urllib3"]]);
+  // Pinned only where every install that reads the file pins it.
+  assert.deepEqual(both.unpinned.map((u) => u.shown), ["urllib3"]);
   // Files that name each other are each read once.
   assert.deepEqual(inDir({ "requirements.txt": "-r base.txt\nflask>=1\n", "base.txt": "-r requirements.txt\nurllib3>=1.0\n" }, requirementsToCheck).map((e) => e.manifest), ["requirements.txt", "base.txt"]);
 });
@@ -268,7 +270,7 @@ test("a directory of the project is its own code, and another path, a URL and a 
 
 test("a requirements.txt that is a link is read where it leads into the project, and named where not", () => {
   const got = linked({ "real/deps.txt": "jinja2==2.4.1\nflask>=0.1\nidna\n" }, { "requirements.txt": "real/deps.txt" });
-  assert.deepEqual(got, [{ manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], pins: [{ name: "jinja2", version: "2.4.1" }], unresolved: ["idna"], pinned: 1 }]);
+  assert.deepEqual(got, [{ manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], pins: [{ name: "jinja2", version: "2.4.1" }], unresolved: ["idna"], pinned: 1, unpinned: [{ name: "flask", shown: "flask>=0.1" }, { name: "idna", shown: "idna" }] }]);
   // What it names is beside the link, as pip reads it.
   const named = linked({ "real/deps.txt": "-r base.txt\n", "base.txt": "flask>=1\n", "real/base.txt": "flask>=9\n" }, { "requirements.txt": "real/deps.txt" });
   assert.deepEqual(named.map((e) => [e.manifest, e.checked.map((c) => c.version)]), [["requirements.txt", []], ["base.txt", ["1"]]]);
@@ -317,4 +319,163 @@ test("a requirements file of any shape is read in no time", () => {
   const got = inDir(files, requirementsToCheck);
   assert.equal(got.length, 60);
   assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+});
+
+test("an editable install is unpinned by what it names", () => {
+  const unpinned = (line) => inDir({ "requirements.txt": `${line}\n` }, requirementsToCheck)[0].unpinned.length;
+  for (const l of ["-e git+https://github.com/o/r.git@main#egg=x", "-e git+https://github.com/o/r.git#egg=x", "git+https://github.com/o/r.git@main#egg=x"]) assert.equal(unpinned(l), 1, l);
+  for (const l of ["-e .", "-e ./local", `-e git+https://github.com/o/r.git@${"a".repeat(40)}#egg=x`, `git+https://github.com/o/r.git@${"a".repeat(40)}#egg=x`]) assert.equal(unpinned(l), 0, l);
+});
+
+// From the first review of this branch.
+test("a pin is one whatever follows it, and a line that is not read does not take its file out", () => {
+  const files = (text, more = {}) => inDir({ "requirements.txt": text, ...more }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).map((u) => [u.manifest, u.unpinned]));
+  assert.deepEqual(files("torch==2.1.0+cu118\na==1!2.0\nb==2.0.0-rc1\nc==2004d\n-e .\n./lib\n", { "lib/a.py": "" }), []);
+  assert.deepEqual(files("torch==2.1.*\na==${V}\n"), [["requirements.txt", ["torch==2.1.*", "a"]]]);
+  for (const line of ["this is prose", "--frobnicate", "-rbase.txt", "-cpins.txt"]) assert.deepEqual(files(`flask>=0.1\n${line}\n`, { "base.txt": "six==1.16.0\n", "pins.txt": "six==1.16.0\n" }), [["requirements.txt", ["flask>=0.1"]]], line);
+  assert.deepEqual(files("flask==0.1\nthis is prose\n"), []);
+  assert.deepEqual(files("flask>=0.1\n-cpins.txt\n", { "pins.txt": "flask==0.1\n" }), []);
+  assert.deepEqual(linked({ "real/deps.txt": "flask>=0.1\n" }, { "requirements.txt": "real/deps.txt" }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).map((u) => u.manifest)), ["requirements.txt"]);
+});
+
+test("a lockfile covers a requirements file when it holds every name the file does not pin", () => {
+  const blocks = (files) => inDir({ "requirements.txt": "flask>=0.1\n", "pyproject.toml": "", Pipfile: "", ...files }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).length);
+  const own = 'version = 1\n\n[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { virtual = "." }\n';
+  for (const [name, text] of [
+    ["uv.lock", ""],
+    ["uv.lock", 'version = 1\nrequires-python = ">=3.12"\n'],
+    ["uv.lock", own],
+    ["uv.lock", own.replace("virtual", "editable")],
+    ["uv.lock", '# [[package]]\n# name = "flask"\n'],
+    ["uv.lock", "\u0000\u0001"],
+    ["poetry.lock", 'package = []\n\n[metadata]\nlock-version = "2.0"\n'],
+    ["pdm.lock", "[metadata]\n"],
+    ["Pipfile.lock", ""],
+    ["Pipfile.lock", '{"_meta": {}, "default": {}, "develop": {}}'],
+    ["Pipfile.lock", "null"],
+    ["pylock.toml", 'lock-version = "1.0"\npackages = []\n'],
+    ["pylock.dev.toml", ""],
+    ["svc/uv.lock", '[[package]]\nname = "flask"\n'],
+    // One that locks something else, or names it only as what something else requires.
+    ["uv.lock", '[[package]]\nname = "six"\nversion = "1.16.0"\nsource = { registry = "https://pypi.org/simple" }\n'],
+    ["uv.lock", '[[package]]\nname = "six"\nversion = "1.16.0"\ndependencies = [\n    { name = "flask" },\n]\n'],
+    ["poetry.lock", '[[package]]\nname = "six"\nversion = "1"\n\n[package.dependencies]\nname = "flask"\n'],
+    ["poetry.lock", '[[package]]\nversion = "1"\n\n[package.source]\nname = "flask"\n'],
+    ["pylock.toml", '[[packages]]\nname = "flask-login"\nversion = "1"\n'],
+    ["Pipfile.lock", '{"_meta": {"flask": {}}, "default": {"six": {"version": "==1.16.0"}}}'],
+    ["Pipfile.lock", '{"default": ["flask"]}'],
+  ]) assert.equal(blocks({ [name]: text }), 1, `${name}: ${text}`);
+  for (const [name, text] of [
+    ["uv.lock", `${own}\n[[package]]\nname = "flask"\nversion = "3.0.0"\nsource = { registry = "https://pypi.org/simple" }\n`],
+    ["poetry.lock", '[[package]]\nname = "flask"\nversion = "3.0.0"\n'],
+    ["pdm.lock", '[[package]]\r\nname = "flask"\r\nversion = "3.0.0"\r\n'],
+    ["Pipfile.lock", '{"default": {"flask": {"version": "==3.0.0"}}}'],
+    ["Pipfile.lock", '{"develop": {"flask": {"version": "==3.0.0"}}}'],
+    ["pylock.toml", '[[packages]]\nname = "flask"\nversion = "3.0.0"\n'],
+    ["pylock.dev.toml", '[[packages]]\nname = "flask"\nversion = "3.0.0"\n'],
+  ]) assert.equal(blocks({ [name]: text }), 0, `${name}: ${text}`);
+});
+
+test("a lockfile counts only beside the manifest its tool installs from", () => {
+  const blocks = (files) => inDir(files, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).map((u) => u.manifest).join());
+  const lock = '[[package]]\nname = "flask"\nversion = "3.0.0"\n';
+  const R = { "requirements.txt": "flask>=0.1\n" };
+  for (const [name, text, manifest, other] of [
+    ["uv.lock", lock, "pyproject.toml", "Pipfile"],
+    ["poetry.lock", lock, "pyproject.toml", "Pipfile"],
+    ["pdm.lock", lock, "pyproject.toml", "Pipfile"],
+    ["Pipfile.lock", '{"default": {"flask": {"version": "==3.0.0"}}}', "Pipfile", "pyproject.toml"],
+  ]) {
+    const files = { ...R, [name]: text };
+    assert.equal(blocks({ ...files, [manifest]: "" }), "", name);
+    assert.equal(blocks(files), "requirements.txt", `${name} alone`);
+    assert.equal(blocks({ ...files, [other]: "" }), "requirements.txt", `${name} beside ${other}`);
+    assert.equal(blocks({ ...files, Dockerfile: "FROM python:3.13\nRUN pip install -r requirements.txt\n" }), "requirements.txt", `${name} and a Dockerfile`);
+    // In the same directory, and a file.
+    assert.equal(blocks({ ...files, [`sub/${manifest}`]: "" }), "requirements.txt", `${name}, its manifest below`);
+    assert.equal(blocks({ "svc/requirements.txt": "flask>=0.1\n", [`svc/${name}`]: text, [manifest]: "" }), "svc/requirements.txt", `${name}, its manifest above`);
+    assert.equal(blocks({ ...files, [`${manifest}/x`]: "" }), "requirements.txt", `${name}, a directory of the name`);
+    assert.equal(blocks({ "svc/requirements.txt": "flask>=0.1\n", [`svc/${name}`]: text, [`svc/${manifest}`]: "" }), "", `svc/${name}`);
+  }
+  // pip installs from these.
+  for (const name of ["pylock.toml", "pylock.dev.toml"]) assert.equal(blocks({ ...R, [name]: '[[packages]]\nname = "flask"\nversion = "3.0.0"\n' }), "", name);
+});
+
+test("the names a lockfile does not hold are the ones reported", () => {
+  const left = (text, locks) => inDir({ "requirements.txt": text, "pyproject.toml": "", ...locks }, (dir) => unpinnedRequirementsFiles(dir, requirementsToCheck(dir)).flatMap((u) => u.unpinned));
+  const lock = (...names) => names.map((n) => `[[package]]\nname = "${n}"\nversion = "1.0"\n`).join("\n");
+  const text = "flask>=0.1\njinja2\nsix==1.16.0\n";
+  assert.deepEqual(left(text, { "uv.lock": lock("flask", "jinja2") }), []);
+  assert.deepEqual(left(text, { "uv.lock": lock("flask") }), ["jinja2"]);
+  assert.deepEqual(left(text, { "uv.lock": lock("six") }), ["flask>=0.1", "jinja2"]);
+  // By one lockfile, and not by some of each: an install takes one.
+  assert.deepEqual(left(text, { "uv.lock": lock("flask"), "poetry.lock": lock("jinja2") }), ["flask>=0.1"]);
+  assert.deepEqual(left(text, { "uv.lock": lock("flask"), "poetry.lock": lock("jinja2", "flask") }), []);
+  // Names are compared as PyPI folds them.
+  assert.deepEqual(left("Flask_Login[x]>=1\nzope.interface\n", { "uv.lock": lock("flask-login", "zope-interface") }), []);
+  // A VCS reference, by the name it installs.
+  const vcs = "git+https://github.com/o/r.git@main#egg=mylib\nlib @ git+https://github.com/o/lib.git\n";
+  assert.deepEqual(left(vcs, { "uv.lock": lock("mylib", "lib") }), []);
+  assert.deepEqual(left(vcs, { "uv.lock": lock("lib") }), ["git+https://github.com/o/r.git@main#egg=mylib"]);
+  // What a constraint pins in one install and not another is still not pinned.
+  assert.deepEqual(left("-c pins.txt\nflask\njinja2\n", { "pins.txt": "flask==0.1\n", "uv.lock": lock("jinja2") }), []);
+});
+
+// From the second review of this branch.
+test("prose is not judged by its one-word lines, and one bad line does not make a file prose", () => {
+  const read = (text, at = "requirements.txt") => inDir({ [at]: text, "base.txt": "six==1.16.0\n", "my dir/pkg/setup.py": "" }, (dir) => {
+    const entries = requirementsToCheck(dir);
+    const e = entries.find((x) => x.manifest === at);
+    return { blocks: unpinnedRequirementsFiles(dir, entries).flatMap((u) => u.unpinned), named: [...e.unresolved, ...e.checked.map((c) => c.name)], unread: e.unread };
+  });
+  for (const at of ["requirements.txt", "docs/requirements.txt", "requirements/overview.txt"]) {
+    for (const text of [
+      "The system shall respond in 2 s.\nUsers must log in.\nlogging\n",
+      "Functional\nThe system shall respond in 2 s.\nSecurity\nUsers must log in.\n",
+      "Requirements\n\nFunctional\nThe system shall respond in 2 s.\n\nSecurity\nUsers must log in.\n",
+      "# Overview\nlogging\nUsers must log in.\n",
+      "The service needs Python.\nIt logs each call.\nEach call is timed.\nPython>=3.9\n",
+      // With a "/" in it, prose is still prose.
+      "Read and/or write.\nUse a/b.\nlogging\n",
+      "Overview:\nDetails:\nlogging\n",
+    ]) {
+      const p = read(text, at);
+      assert.deepEqual([p.blocks, p.named], [[], []], `${at}: ${text}`);
+      assert.match(p.unread, /^line \d+: a requirement this rule does not read/, `${at}: ${text}`);
+    }
+    for (const [text, want] of [
+      ["flask>=0.1\njinja2\nthis is prose\n", ["flask>=0.1", "jinja2"]],
+      ["flask\njinja2\nthis is prose\n", ["flask", "jinja2"]],
+      ["flask>=0.1\nthis is prose\n", ["flask>=0.1"]],
+      ["flask>=0.1\njinja2\nthis is prose\nand so is this\n", ["flask>=0.1", "jinja2"]],
+      ["flask\njinja2\nsix==1.16.0\nthis is prose\nand so is this\n", ["flask", "jinja2"]],
+      // Lines pip may read and this does not are not prose: an option, a requirement with one.
+      ["flask>=0.1\n--new-option a\n--other-option b\n", ["flask>=0.1"]],
+      ["jinja2\n--new-option a\n--other-option b\n", ["jinja2"]],
+      ["jinja2\n{{ name }}==1.0\n{{ other }}>=2\n", ["jinja2"]],
+      ["-i https://host.example/simple\njinja2\nthis is prose\n", ["jinja2"]],
+      // From the third review: a variable, an option of one requirement's, and a Windows path.
+      ["django\nrequests\n${PKG}\n${OTHER}\n", ["django", "requests"]],
+      ["django\nrequests\n$PKG and more\n$OTHER and more\n", ["django", "requests"]],
+      ["django\nrequests\nflask --global-option='a b'\nsix --global-option='a b'\n", ["django", "requests"]],
+      ['django\nrequests\nflask --hash="a b c"\nsix --config-settings="x y z"\n', ["django", "requests"]],
+      ["django\nrequests\nlib\\x\n..\\lib\\y\n", ["django", "requests"]],
+      ["django\n-e lib\\x\n-e lib\\y\n", ["django"]],
+      // pip takes a dash and a space, and installs the rest.
+      ["flask>=0.1\n- fast\n- cheap\n", ["flask>=0.1"]],
+      ["flask\n- fast and/or cheap\n- read/write access\nsix\n", ["flask", "six"]],
+      // A path: to an archive, or to a directory that is not there or has a space in its name.
+      ["flask>=0.1\nlibs/a.whl\nvendor/b.tar.gz\n", ["flask>=0.1"]],
+      ["flask\njinja2\nlibs/a.whl\nlibs/b.whl\n", ["flask", "jinja2"]],
+      ["flask\nmy libs/a.whl\nmy libs/b-1.0.zip ; python_version > '3'\n", ["flask"]],
+      ["flask\nlibs/a.whl[x]\nlibs/b.tar.xz # c\n", ["flask"]],
+      ["flask\nlib/x\nlib/y ; python_version > '3'\n", ["flask"]],
+      ["flask\n~/a\n~me/b c\n", ["flask"]],
+      ["flask\nmy dir/pkg\nmy dir/pkg\n", ["flask"]],
+      ["flask\n-e lib/x\n-e my dir/y\n", ["flask"]],
+    ]) {
+      const p = read(text, at);
+      assert.deepEqual(p.blocks, want, `${at}: ${text}`);
+    }
+  }
 });
