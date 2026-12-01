@@ -19,10 +19,11 @@
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": "check_dependencies 0 -> 1 on 2026-10-13: proxy-addr 2.0.7 in this deliverable's own dependencies, GHSA-jqcg-44mw-7w3h (critical), published 2026-10-05 -- after these verdicts were measured. The advisory database moved; the deliverable and the controls did not. Applied from the CI run on 425c4ec, which measured all thirteen with a working Docker: nine matched exactly and these four moved by this one finding and nothing else. Not re-derived locally, because Docker on the measuring machine was wedged and a local --update would have frozen an incomplete Go verdict.",
       "factory": {
-        "expectedBlocking": 5,
+        "expectedBlocking": 6,
         "expectedFindings": {
           "check_dependencies": 1,
           "factory: new-dependency": 3,
+          "factory: nothing checked (terraform_plan)": 1,
           "tests": 1
         }
       }
@@ -63,11 +64,12 @@
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": "check_dependencies 0 -> 1 on 2026-10-13: proxy-addr 2.0.7 in this deliverable's own dependencies, GHSA-jqcg-44mw-7w3h (critical), published 2026-10-05 -- after these verdicts were measured. The advisory database moved; the deliverable and the controls did not. Applied from the CI run on 425c4ec, which measured all thirteen with a working Docker: nine matched exactly and these four moved by this one finding and nothing else. Not re-derived locally, because Docker on the measuring machine was wedged and a local --update would have frozen an incomplete Go verdict.",
       "factory": {
-        "expectedBlocking": 9,
+        "expectedBlocking": 10,
         "expectedFindings": {
           "check_dependencies": 1,
           "factory: agent-instructions": 2,
           "factory: new-dependency": 6,
+          "factory: nothing checked (terraform_plan)": 1,
           "tests": 1
         }
       }
@@ -408,7 +410,7 @@
     "docker": "29.6.2"
   },
   "factory": {
-    "measured": "2026-11-25",
+    "measured": "2026-12-01",
     "base": "an empty commit before the fixture, so the whole deliverable is the change; no allowlist, no policy",
     "toolchain": {
       "node": "26.5.1",
