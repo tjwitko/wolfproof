@@ -361,6 +361,18 @@ So that a clean verdict is read for what it is:
   every requirement blocks, as a `package.json` with no lockfile does; its ranges are checked at the
   lowest version each allows and the rest are named. Once a snapshot holds it, it is an advisory,
   and the packages underneath stay unchecked until every requirement is pinned or locked.
+- **Transitive NuGet packages without a `packages.lock.json`.** A .NET project's references are
+  checked at the version NuGet restores for each. The packages they bring in are named as not
+  checked until a lockfile is committed (`RestorePackagesWithLockFile`). That blocks in factory mode.
+- **Terraform values nobody supplied.** When a required variable has no value, the plan runs on a
+  placeholder, and each attribute a rule judged on one is named as not checked. That blocks in
+  factory mode. Give the variable its value to have it checked.
+- **An IRSA trust the check cannot follow.** A role whose trust comes from a module output, a
+  variable or a local, or whose `:sub` cannot be resolved, is named as not read. That blocks in
+  factory mode.
+- **Modules a tool downloaded into the project.** Under `.external_modules/` and `.terraform/`, the
+  build check and dep-audit read only what git tracks. identity-guard does the same under
+  `.external_modules/`. The rest is named as left out.
 - **Memory safety in C and C++**, beyond `gets()`.
 - **Authorisation** — what an authenticated caller may then do.
 - **The packages inside a built image**, unless you name the image: `trivy-image` in the Action,

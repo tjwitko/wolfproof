@@ -1256,6 +1256,25 @@ it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof i
 
 ### After v1.19.2
 
+Nine changes, and verdicts move both ways:
+
+- **Can turn a passing run red:**
+  - a `requirements*.txt` that does not pin every requirement;
+  - .NET's NuGet references, now checked;
+  - an IRSA trust judged by its statements, so a negated, denied or keyed `:sub` no longer passes.
+- **Can turn a failing run green:**
+  - modules a tool downloaded into the project, no longer read by the build check, dep-audit or
+    identity-guard;
+  - a Terraform plan that failed on a placeholder, which now runs;
+  - an IRSA trust in a `data "aws_iam_policy_document"`, now read;
+  - a DynamoDB TTL whose application writes an expiry past the period.
+- **Can turn a blocked run into exit 3:** a pytest failure that is this machine's missing package,
+  and an answer from terraform-guard that is not the report of a scan.
+
+The controls move to dep-audit v1.1.0, identity-guard v1.0.5 and terraform-guard v1.2.0, and
+dep-audit needs osv-scanner 2 or later. On the 48 calibration apps the authentication check is
+unchanged: 3748 routes, 1745 open, 29 apps blocked, and no finding moved in the 53 projects measured.
+
 **After v1.19.2: a Terraform rule that judged a placeholder says so.** When a required variable has
 no value, terraform-guard places one so that a scan-only plan can run, and a clean plan with it said
 nothing here. A list feeding `cidr_blocks` is given a private range, so `cidr_blocks = var.allowed_cidrs`

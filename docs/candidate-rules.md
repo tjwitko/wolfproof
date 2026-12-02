@@ -2980,6 +2980,102 @@ at 4.17.4. A member of the root's workspace, a manifest with a lockfile of its o
   (`+(tools)`, `!+(web)`) is reported until it names or excludes the directory plainly. None of the
   39 projects has one.
 
+### 40. A requirements file read only for its pins, and only under one name — fixed after v1.19.2
+
+osv-scanner matches only what a requirements file pins, and reads a file only by its name. So
+everything else in a Python project's requirements passed with nothing said. A range (`flask>=0.1`)
+or a bare name (`jinja2`) was read as a package with no version and checked against nothing. A pin in
+a file osv-scanner does not read was not scanned: `requirements/dev.txt`, `Requirements.txt`, a file
+included with `--requirement=`, the form `jinja2 (==2.4.1)`, and a `requirements.txt` that is a link.
+A project whose only one was `requirements-dev.txt` or `requirements/dev.txt` was "not applicable"
+for dependencies, since the manifest list named `requirements.txt` alone. And a file that does not pin
+every requirement installs whatever is newest on the day, where a `package.json` with no lockfile
+blocked.
+
+**Measured** on v1.19.2, through the CLI:
+
+- `jinja2` and `flask>=0.1` in the root's `requirements.txt`, or one in `svc/`: exit 0, no line
+  naming the file or either name.
+- `requirements/dev.txt` holding `jinja2==2.4.1` beside a `requirements.txt` holding `six==1.16.0`:
+  exit 0, no dependency line. The same pin in `requirements.txt`: 8 high findings.
+- `requirements.txt` a committed link to `real/deps.txt` holding `jinja2==2.4.1`: exit 0, no
+  dependency line. Factory mode exited 3, naming the link.
+- `requirements-dev.txt` or `requirements/dev.txt` holding `jinja2==2.4.1`, and no other manifest:
+  "not applicable: check_dependencies", exit 0.
+
+**Fixed:** a ranged requirement is checked at the lowest version its range allows, as a
+`package.json` with no lockfile is, and one with no lowest version is named as not checked. A pin in
+a file osv-scanner does not read is checked at its pin, and a link is read where it leads inside the
+project and named where it does not. A requirements file by another name is a manifest. A file that
+does not pin every requirement blocks, exit 1, unless a lockfile in its directory holds every name it
+does not pin; `wolfproof known` holds it. Each case above now reports what it holds.
+
+- *Calibration.* Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus
+  deliverables, six have a requirements file. Five pin every requirement and are unchanged. netbox's
+  `base_requirements.txt`, the unpinned list its pinned `requirements.txt` is generated from, blocks.
+
+### 41. .NET's NuGet references checked by nothing — fixed after v1.19.2
+
+The dependency check's manifest list had no .NET entry. A project whose only manifests were `.csproj`
+files was "not applicable: check_dependencies — no dependency manifest was found", exit 0, with every
+NuGet reference unchecked. The README said other languages still got the project-wide dependency
+scan, and osv-scanner reads a `.csproj`'s direct references when it is run on one.
+
+**Measured** on v1.19.2, through the CLI: an ASP.NET Core service built with the gate in a
+gate-value pilot, referencing AWSSDK.S3 and AWSSDK.DynamoDBv2, gave the "not applicable" line and
+exit 0. `Api/Api.csproj` referencing Newtonsoft.Json 12.0.3: exit 0; `osv-scanner scan source -r .`
+on the same tree reports GHSA-5crp-9r3c-p9vr, high, fixed in 13.0.1.
+
+**Fixed:** `.csproj`, `.fsproj`, `.vbproj`, `packages.config`, `Directory.Packages.props` and
+`packages.lock.json` are manifests. Each reference is checked at the version NuGet restores for it,
+read from wherever the project sets it, central package management included, which osv-scanner does
+not read. A lockfile NuGet would keep is scanned with its transitive packages. A floating version with
+no lockfile, a reference whose name or version does not come to plain text, and a file that is not
+read are named and block. Without a lockfile the transitive packages are named as not checked, which
+blocks in factory mode. The rules were measured against `dotnet restore` 10.0.402 from a local feed.
+The reproduction above is exit 1 on GHSA-5crp-9r3c-p9vr. `docs/checks.md` says what is read.
+
+- *Calibration.* The four .NET projects in the calibration set (bitwarden, dvcsharp-api, eshop and
+  jellyfin, 154 project files) have no reference this does not read and no manifest in error. None
+  has a floating version. All four lack a lockfile for some project, which is the advisory.
+
+### 42. An IRSA trust's subject read by its shape — fixed after v1.19.2
+
+The IAM contract check compares the ServiceAccount a role is annotated onto with the `:sub` its trust
+policy pins. It read the `:sub` without its operator, the statement's effect or an interpolation.
+
+**Measured** on v1.19.2, at `iamContractFailures`, with a ServiceAccount annotated onto role `app` and
+an inline `jsonencode` trust with a Federated principal and `sts:AssumeRoleWithWebIdentity`:
+
+- `StringNotEquals` on `:sub` = the annotated account (`default/app-web`): clean, though that is the
+  one account the trust refuses.
+- The only statement a `Deny` naming the account: clean.
+- A role with `for_each = toset(["app"])` whose `:sub` pins `system:serviceaccount:default:${each.key}`,
+  annotated onto ServiceAccount `other`: clean. So was a `:sub` built from a variable with no default.
+
+**Fixed:** a trust is judged by its statements. Every condition on the `:sub` has to allow the
+ServiceAccount, a trust with only `Deny` statements lets nobody in, and a `Deny` that covers the
+account keeps it out. A `:sub` built from a key is compared for each literal key. One under an
+operator this does not read, or whose interpolation cannot be resolved, is reported as not read, an
+advisory that blocks in factory mode. Of the cases above, the negated `:sub` is reported as not read.
+The `Deny` blocks. The `for_each` role blocks too: it pins `default:app`, but the ServiceAccount is
+`default:other`. The variable is reported as not read.
+
+- *Calibration.* Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus
+  deliverables, none changes.
+
+### 43. An answer from `terraform_plan` that is no report read as a clean scan — fixed after v1.19.2
+
+The gate took terraform-guard's answer as a report unless it said `planScanned: false` or carried a
+problem's words. An answer with neither was a plan that ran and found nothing.
+
+**Measured** on v1.19.2, through the CLI with a stub terraform-guard: `{}`, `[]`, `null`, `true`, `0`,
+`123`, `"text"`, an empty answer and plain text were each exit 0, with nothing said. It needs a
+control that misbehaves, so no project was found that causes it.
+
+**Fixed:** an answer that is not the report of a scan (`planScanned: true` with its violations, or
+`ok`) is a check that could not run, exit 3, naming what came back.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
