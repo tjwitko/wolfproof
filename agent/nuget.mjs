@@ -1380,7 +1380,10 @@ export function scanNuget(projectDir, { summarize, threshold = "high", run = spa
     const paths = direct.map((s) => put("packages.config", `<?xml version="1.0" encoding="utf-8"?>\n<packages>\n${s.refs.filter((x) => !x.covered).map((r) => `  <package id="${xmlEscape(r.name)}" version="${xmlEscape(r.version)}" />`).join("\n")}\n</packages>\n`));
     // osv-scanner knows a lockfile by its name.
     const lockPaths = locks.map((l) => (standard(l.lock) ? path.join(projectDir, l.lock) : put("packages.lock.json", read(projectDir, l.lock, MAX_LOCK_BYTES) ?? "")));
-    const r = scanLockfiles([...paths, ...lockPaths].filter((p) => existsSync(p)), { summarize, threshold, run });
+    // Each finding goes back to its file by where it is in this list, so none is left out of it.
+    const gone = locks.filter((l, i) => !existsSync(lockPaths[i])).map((l) => l.lock);
+    if (gone.length) return { error: `${gone.length === 1 ? "a lockfile" : "lockfiles"} found in the project ${gone.length === 1 ? "was" : "were"} gone when it was to be scanned: ${gone.slice(0, 5).join(", ")}`, files, scanned, locks };
+    const r = scanLockfiles([...paths, ...lockPaths], { summarize, threshold, run });
     if (r.error) return { error: r.error, files, scanned, locks };
     direct.forEach((s, i) => (s.findings = r.findings[i]));
     locks.forEach((l, i) => (l.findings = r.findings[direct.length + i]));

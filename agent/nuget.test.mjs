@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync, readFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
 
-import { nugetVersion, nugetReferences, nugetFiles, hasNugetManifest, packageKey, parseXml } from "./nuget.mjs";
+import { nugetVersion, nugetReferences, nugetFiles, hasNugetManifest, packageKey, parseXml, scanNuget } from "./nuget.mjs";
 
 function inDir(files, fn) {
   const dir = mkdtempSync(path.join(tmpdir(), "nuget-"));
@@ -628,4 +628,24 @@ test("an optional import by a function, of a file no file of the project is name
   });
   // Another function may make another name of it, and a name that is not written is not known.
   for (const p of ["$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'locAl.props').Replace('A', 'x'))", "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', $([System.String]::Copy('local.props'))))", "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '$(Nope)'))", "$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'local.*'))", "$([System.IO.Path]::GetDirectoryName('local.props/x'))", "$([System.IO.Path]::Combine('a','local.props')[0])", "build/$([MSBuild]::IsOSPlatform('Windows')).props"]) assert.match(problems(imp(p)).join(), /an import this does not resolve/, p);
+});
+
+// From the third review: a file the scan was to read and did not find takes no other file's findings.
+test("a lockfile that is gone when it is scanned is an error, not another file's findings", () => {
+  const lock = (name, version) => JSON.stringify({ version: 1, dependencies: { "net8.0": { [name]: { type: "Direct", requested: `[${version}, )`, resolved: version, contentHash: "x" } } } });
+  const project = (name, version) => `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="${name}" Version="${version}" /></ItemGroup></Project>`;
+  inDir({ "A/A.csproj": project("Safe.Pkg", "1.0.0"), "A/packages.lock.json": lock("Safe.Pkg", "1.0.0"), "C/C.csproj": project("Bad.Pkg", "1.0.0"), "C/packages.lock.json": lock("Bad.Pkg", "1.0.0") }, (dir) => {
+    // osv-scanner's part: Bad.Pkg has a high finding, where it is.
+    const run = (_, args) => {
+      const locks = args.filter((a, i) => args[i - 1] === "-L");
+      return { status: 1, stdout: JSON.stringify({ results: locks.map((l) => ({ source: { path: l, type: "lockfile" }, packages: /Bad\.Pkg/.test(readFileSync(l, "utf8")) ? [{ package: { name: "Bad.Pkg", version: "1.0.0", ecosystem: "NuGet" }, vulnerabilities: [{ id: "STUB-1", affected: [] }], groups: [{ ids: ["STUB-1"], max_severity: "8.0" }] }] : [] })) }) };
+    };
+    const summarize = (osv) => ({ high: (osv.results || []).flatMap((x) => x.packages.flatMap((p) => p.groups.map((g) => ({ package: p.package.name, version: p.package.version, id: g.ids[0] })))) });
+    const files = nugetFiles(dir);
+    const ok = scanNuget(dir, { summarize, run, files });
+    assert.deepEqual(ok.locks.map((l) => [l.lock, l.findings.map((f) => f.package)]), [["A/packages.lock.json", []], ["C/packages.lock.json", ["Bad.Pkg"]]]);
+    // B's is gone between the walk and the scan.
+    const gone = scanNuget(dir, { summarize, run, files: { ...nugetFiles(dir), locks: ["A/packages.lock.json", "B/packages.lock.json", "C/packages.lock.json"] } });
+    assert.match(gone.error ?? "", /B\/packages\.lock\.json/, JSON.stringify(gone.locks?.map((l) => [l.lock, l.findings])));
+  });
 });
