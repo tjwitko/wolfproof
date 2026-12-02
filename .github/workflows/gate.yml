@@ -193,8 +193,12 @@ jobs:
         # another (the unit-test job on this job's Node, 240s and then 160s on one tree half an hour
         # apart; this step, 419s and then 297s on trees two tests apart, 1.4 times).
         # docs/candidate-rules.md #18 has where the time goes.
+        # Measured 2 December, from the `tests` line of the merges and heads since 1 December: f78da5e
+        # 993s (1,462 tests), 4bff3ba 1,154s (1,468), 240a874 1,363s and 9ccb5f3 1,479s (1,531), and
+        # 6965ed9 and 46a385c killed at 1500 on main. The limit became 3000: 1.7 times 1,479s is
+        # 2,514s. Raise it again when the `tests` line passes 2,000s.
         env:
-          WOLFPROOF_TEST_TIMEOUT: "1500"
+          WOLFPROOF_TEST_TIMEOUT: "3000"
         with:
           project: .
           task-file: .github/gate-task.txt
