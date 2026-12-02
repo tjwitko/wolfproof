@@ -12,5 +12,6 @@ jobs:
     # found nothing. No finding fails it.
     with:
       on-unfinished: fail
+      max-input-tokens: 2000000
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

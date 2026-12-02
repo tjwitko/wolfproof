@@ -1443,6 +1443,42 @@ have a requirements file, and one gets this finding: netbox's `base_requirements
 unpinned list from which its pinned `requirements.txt` is generated. Pin it, generate a lock, or
 hold it in a snapshot.
 
+**After v1.19.2: .NET's NuGet references are checked.** The dependency check's manifest list had
+no .NET entry, so a project whose only manifests were `.csproj` files was "not applicable:
+check_dependencies — no dependency manifest was found", and exit 0, with every NuGet reference
+unchecked. A `.csproj`, `.fsproj`, `.vbproj`, `packages.config`, `Directory.Packages.props` and
+lockfile are manifests now. Each reference is checked at the version NuGet restores for
+it, central package management included, which osv-scanner does not read; a lockfile is scanned
+with its transitive packages. Can turn a passing run red, **exit 1**. Measured through the CLI:
+
+| The change | v1.19.2 | now |
+|---|---|---|
+| `Api/Api.csproj` referencing Newtonsoft.Json 12.0.3 and AWSSDK.S3 3.7.400 | **0**, not applicable | **1**: GHSA-5crp-9r3c-p9vr in Newtonsoft.Json 12.0.3 (fixed in 13.0.1); an advisory that the transitive packages were not checked |
+| the same in a `.fsproj`, a `.vbproj` or a `packages.config` | **0** | **1** |
+| the reference in a `Directory.Build.props`, a `Directory.Build.targets`, a file the project imports or its `.user` file, or a `GlobalPackageReference` | **0** | **1** |
+| two places that set the version, or a property in it, one of them 12.0.3 | **0** | **1** |
+| `Include="$(Name)"`, with the property in the project | **0** | **1** |
+| central package management: the version in `Directory.Packages.props`, none in the `.csproj` | **0** | **1** |
+| `Version="13.*"` and `[,3.8)`, with no `packages.lock.json` | **0** | **1**: floating, not checked |
+| the same with a `packages.lock.json` | **0** | **1** on the lockfile's transitive System.Text.RegularExpressions 4.3.0, and nothing about floating |
+| `Version="$(JsonVersion)"` with the property set nowhere | **0** | **1**: a version this check could not read |
+| a `packages.lock.json` whose frameworks or direct entries are not exactly the project's, that requested another version, or that lacks a project it references or a package of one | **0** | **1**: each reference is checked on its own, and a floating one is not checked |
+| a fixed version that the `packages.lock.json` resolved to another | **0** | **1**: checked as written too |
+| an import by a property function, or a property naming a file the SDK imports, with Newtonsoft.Json 12.0.3 in the file | **0** | **1** |
+| a reference a target's task adds, or a `Directory.Build.rsp` that sets a property a project reads | **0** | **1**: not read |
+| a `paket.dependencies` and a `paket.lock` | **0** | **1**: Paket's, which this check does not read |
+| a `.csproj` that does not parse | **0** | **1**: not read |
+
+A project with a `packages.lock.json` that holds its references, or with no package references, is
+unchanged unless something in the lockfile has a high or critical CVE. One whose references have none
+passes with an advisory, until it has a lockfile. A [snapshot](configuration.md#known-findings) can
+hold each finding.
+
+A project that already had another manifest was scanned by osv-scanner, which reads project files
+and lockfiles but not central package management, and its NuGet findings blocked only where the
+project had some lockfile. A package this scan judges at a version is now this scan's. What it does not
+read (a `.deps.json`, an SBOM) is judged as before.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
