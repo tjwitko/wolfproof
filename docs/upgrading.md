@@ -1256,6 +1256,26 @@ it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof i
 
 ### After v1.19.2
 
+**After v1.19.2: a Terraform rule that judged a placeholder says so.** When a required variable has
+no value, terraform-guard places one so that a scan-only plan can run, and a clean plan with it said
+nothing here. A list feeding `cidr_blocks` is given a private range, so `cidr_blocks = var.allowed_cidrs`
+was judged as closed ingress although the deployer's ranges may be `0.0.0.0/0`. From terraform-guard
+v1.2.0, which names each attribute a rule read that a placed value set, the run adds an advisory for
+each: `terraform_plan(terraform): 1 attribute(s) a rule reads were judged on a value placed for a
+variable with none, so the deployer's value is unchecked — aws_security_group.lb ingress from
+var.allowed_cidrs (aws.network.sg-open-ingress-sensitive-port)`. It is not-checked, so it blocks in
+factory mode. A plan that cannot name them is reported for every attribute set from a placeholder.
+Supply the variable its value (terraform.tfvars, `*.auto.tfvars` or TF_VAR_*) and run the gate again.
+The pin moves to terraform-guard v1.2.0 with it. Can turn a blocked run green in the default mode: a plan that
+failed on a placeholder now runs. An answer that is not the report of a scan (a
+number, a text, `{}`, nothing, a call that timed out) is could-not-run, **exit 3**, and passed before. Measured through the CLI on a security group open on port 22 to a variable:
+
+| `allowed_cidrs` | v1.19.2 | now |
+|---|---|---|
+| no value | **1**, both modes: `plan-failed`, `"tfguard-scan-a" is not a valid CIDR block`, and no plan rule ran | **0** with the advisory; **1** in factory mode, on it |
+| `["10.0.0.0/16"]` in terraform.tfvars (control) | 0, both modes | 0, both modes |
+| `["0.0.0.0/0"]` in terraform.tfvars (control) | **1**, both modes: the rule fires | **1**, both modes |
+
 **After v1.19.2: a pytest test that fails on a package the project declares and this machine's
 Python lacks could not run, and does not block.** pytest ran in whatever `python3` is on `PATH`, and
 a test that failed with `ModuleNotFoundError` counted as the project's test failing. So a project
