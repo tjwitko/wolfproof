@@ -11,7 +11,7 @@ import { fileURLToPath } from "url";
 
 const CLI = fileURLToPath(new URL("./validate.mjs", import.meta.url));
 
-function gate(files) {
+function gate(files, nodeArgs = []) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "nuget-cli-")));
   const git = (...a) => spawnSync("git", ["-C", dir, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
   try {
@@ -22,7 +22,7 @@ function gate(files) {
     git("init", "-q", "-b", "main");
     git("add", "-A");
     git("commit", "-qm", "x");
-    const r = spawnSync(process.execPath, [CLI, dir, "--json"], { encoding: "utf8", timeout: 300_000, maxBuffer: 1 << 26 });
+    const r = spawnSync(process.execPath, [...nodeArgs, CLI, dir, "--json"], { encoding: "utf8", timeout: 300_000, maxBuffer: 1 << 26 });
     let doc = null;
     try {
       doc = JSON.parse(r.stdout);
@@ -30,7 +30,7 @@ function gate(files) {
       /* the assertions say what came instead */
     }
     const deps = (xs) => (xs || []).map((x) => (typeof x === "string" ? x : x.message)).filter((m) => m.startsWith("check_dependencies"));
-    return { code: r.status, out: `${r.stdout}${r.stderr}`.slice(0, 800), findings: deps(doc?.findings), advisories: deps(doc?.advisories), notApplicable: (doc?.notApplicable || []).map((n) => n.tool) };
+    return { code: r.status, out: `${r.stdout}${r.stderr}`.slice(0, 800), ran: doc?.validatorsRun || [], couldNotRun: deps(doc?.couldNotRun), findings: deps(doc?.findings), advisories: deps(doc?.advisories), notApplicable: (doc?.notApplicable || []).map((n) => n.tool) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -206,3 +206,30 @@ for (const [name, want, bad, good] of [
     assert.deepEqual([b.code, b.findings, b.notApplicable.includes("check_dependencies")], [0, [], false], b.out);
   });
 }
+
+test("a NuGet scan that fails is a check that could not run, and the other checks run, through the CLI", () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "nuget-throws-")));
+  try {
+    // \`fn\` of fs, called from agent/nuget.mjs on a path that matches \`when\`, does \`then\`.
+    const preload = (name, fn, when, then) => {
+      const f = path.join(dir, `${name}.mjs`);
+      writeFileSync(f, `import fs from "fs";\nimport { syncBuiltinESMExports } from "module";\nconst real = fs.${fn};\nfs.${fn} = (p, ...a) => (${when}.test(String(p)) && /agent.nuget\\.mjs/.test(new Error().stack) ? (${then})() : real(p, ...a));\nsyncBuiltinESMExports();\n`);
+      return f;
+    };
+    const full = '() => { throw new Error("ENOSPC: no space left\\non device"); }';
+    for (const [name, args, said] of [
+      // A full disk, where the scan makes its scratch directory, and where it writes there.
+      ["mkdtemp", ["mkdtempSync", "/wolfproof-nuget-/", full], /^check_dependencies: the NuGet references could not be checked — the scan failed: ENOSPC: no space left on device\.$/m],
+      ["write", ["writeFileSync", "/packages\\.config$/", full], /^check_dependencies: the NuGet references could not be checked — the scan failed: ENOSPC: no space left on device\.$/m],
+      // The walk that looks for manifests, given what it cannot use.
+      ["walk", ["readdirSync", "/nuget-cli-[^/]*$/", "() => null"], /^check_dependencies: the \.NET manifests could not be looked for, so none was checked — .*\.$/m],
+    ]) {
+      const r = gate({ "Api/Api.csproj": API }, ["--import", preload(name, ...args)]);
+      assert.equal(r.code, 3, `${name}: ${r.out}`);
+      assert.match(r.couldNotRun.join("\n"), said, `${name}: ${r.out}`);
+      assert.ok(r.ran.includes("check_auth_posture") && r.ran.includes("scan_path"), `${name}: ${r.out}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
