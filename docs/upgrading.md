@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.19.2
+wolfproof 1.20.0
   terraform-guard  v1.1.3  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.0.4  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.19.2
-- uses: tjwitko/wolfproof@v1.19.2
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.20.0
+- uses: tjwitko/wolfproof@v1.20.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.19.2
+npm install --save-dev github:tjwitko/wolfproof#v1.20.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -1254,7 +1254,7 @@ An option that takes a value given it as the next word (`--factory --base HEAD`)
 it takes one (`--base takes a value: --base=<ref>`), as at v1.19.1. `wolfproof init`, `known` and
 `review` refused one too many already.
 
-### After v1.19.2
+### In v1.20.0
 
 Nine changes, and verdicts move both ways:
 
@@ -1275,7 +1275,7 @@ The controls move to dep-audit v1.1.0, identity-guard v1.0.5 and terraform-guard
 dep-audit needs osv-scanner 2 or later. On the 48 calibration apps the authentication check is
 unchanged: 3748 routes, 1745 open, 29 apps blocked, and no finding moved in the 53 projects measured.
 
-**After v1.19.2: a Terraform rule that judged a placeholder says so.** When a required variable has
+**In v1.20.0: a Terraform rule that judged a placeholder says so.** When a required variable has
 no value, terraform-guard places one so that a scan-only plan can run, and a clean plan with it said
 nothing here. A list feeding `cidr_blocks` is given a private range, so `cidr_blocks = var.allowed_cidrs`
 was judged as closed ingress although the deployer's ranges may be `0.0.0.0/0`. From terraform-guard
@@ -1295,7 +1295,7 @@ number, a text, `{}`, nothing, a call that timed out) is could-not-run, **exit 3
 | `["10.0.0.0/16"]` in terraform.tfvars (control) | 0, both modes | 0, both modes |
 | `["0.0.0.0/0"]` in terraform.tfvars (control) | **1**, both modes: the rule fires | **1**, both modes |
 
-**After v1.19.2: a pytest test that fails on a package the project declares and this machine's
+**In v1.20.0: a pytest test that fails on a package the project declares and this machine's
 Python lacks could not run, and does not block.** pytest ran in whatever `python3` is on `PATH`, and
 a test that failed with `ModuleNotFoundError` counted as the project's test failing. So a project
 whose `requirements.txt` lists `boto3`, gated where `boto3` is not installed, blocked with "2 of 3
@@ -1314,7 +1314,7 @@ machine's. Measured through the CLI, with ruff on `PATH`:
 
 A run in which every failure is one is exit 3, never a pass. The gate still installs nothing.
 
-**After v1.19.2: the build check does not read modules a tool downloaded into the project.**
+**In v1.20.0: the build check does not read modules a tool downloaded into the project.**
 Checkov's `--download-external-modules` writes module sources under `.external_modules/` and
 `terraform init` writes them under `.terraform/modules/`. A syntax error in a module's script under
 the first, or an unused import under either, was reported as the project's, and one `.go` file under
@@ -1332,7 +1332,7 @@ out by name; in a repository git will not answer for, such as one another user o
 out. A committed file is read as it was in every case. What is left out is named in an advisory, so a
 file of your own that is not yet in git is not passed over in silence.
 
-**After v1.19.2: the controls are dep-audit v1.1.0 and identity-guard v1.0.5, which do not read modules a
+**In v1.20.0: the controls are dep-audit v1.1.0 and identity-guard v1.0.5, which do not read modules a
 tool downloaded either.** The checkov step writes module sources into `.external_modules/`, inside the
 project, and both read them as the project's own. A project using `terraform-aws-modules/eks` blocked on
 two example manifests it never wrote, and the advisories of a module's example lockfile were reported as
@@ -1353,7 +1353,7 @@ Measured through the CLI, with a lockfile that pins a package with a high findin
 | no repository | both block | neither; an advisory from each that names `terraform/.external_modules` |
 | the same files elsewhere in the project (control) | both block | both block |
 
-**After v1.19.2: an IRSA trust written in a `data "aws_iam_policy_document"` is read.** The IAM
+**In v1.20.0: an IRSA trust written in a `data "aws_iam_policy_document"` is read.** The IAM
 contract check read a role's trust policy from the text of its `aws_iam_role` block only, so a role
 written `assume_role_policy = data.aws_iam_policy_document.trust.json` blocked as one that "names
 neither a Federated principal nor sts:AssumeRoleWithWebIdentity", although the document names both.
@@ -1392,7 +1392,7 @@ A configuration using `terraform-aws-modules/eks`, which creates the cluster's O
 `aws_iam_openid_connect_provider`. Of the 34 calibration checkouts, the four controls, wolfproof and
 the 13 corpus deliverables, none changes.
 
-**After v1.19.2: a DynamoDB TTL is judged on the horizon the application writes.** Every enabled
+**In v1.20.0: a DynamoDB TTL is judged on the horizon the application writes.** Every enabled
 `ttl` on a record table blocked as one that "destroys records before the N day(s) the task
 requires", which the check did not know: it never read the application. Its advice, to show the
 expiry computed from the retention period where the item is written, could not clear the block, so
@@ -1411,7 +1411,7 @@ records are kept for 90 days and then deleted." unless stated:
 Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus deliverables, none
 changes; none of them has a DynamoDB TTL.
 
-**After v1.19.2: a requirements.txt's ranged requirements are checked, and those with no version are
+**In v1.20.0: a requirements.txt's ranged requirements are checked, and those with no version are
 named.** osv-scanner matches only what a requirements file pins, so `flask>=0.1` and a bare `jinja2`
 were read as packages with no version and checked against nothing, and the run said nothing about
 either, at the root or nested. A ranged requirement is now checked at the lowest version its range
@@ -1437,7 +1437,7 @@ have a requirements file. Five pin every requirement and are unchanged. netbox's
 `base_requirements.txt` lists 43 names with no version and two ranges (no high CVE at their lowest
 versions), and now gets the two advisories; its `requirements.txt` pins everything.
 
-**After v1.19.2: a requirements.txt that does not pin every requirement blocks.** It is a manifest
+**In v1.20.0: a requirements.txt that does not pin every requirement blocks.** It is a manifest
 with no lockfile, as a `package.json` with none has been: pip installs the highest version a range
 allows, so what it installs changes from one week to the next. Pinned means `==`, `===` or a `-c`
 pin; a `poetry.lock`, `uv.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` in its directory that holds
@@ -1462,7 +1462,7 @@ have a requirements file, and one gets this finding: netbox's `base_requirements
 unpinned list from which its pinned `requirements.txt` is generated. Pin it, generate a lock, or
 hold it in a snapshot.
 
-**After v1.19.2: .NET's NuGet references are checked.** The dependency check's manifest list had
+**In v1.20.0: .NET's NuGet references are checked.** The dependency check's manifest list had
 no .NET entry, so a project whose only manifests were `.csproj` files was "not applicable:
 check_dependencies — no dependency manifest was found", and exit 0, with every NuGet reference
 unchecked. A `.csproj`, `.fsproj`, `.vbproj`, `packages.config`, `Directory.Packages.props` and

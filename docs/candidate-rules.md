@@ -2980,7 +2980,7 @@ at 4.17.4. A member of the root's workspace, a manifest with a lockfile of its o
   (`+(tools)`, `!+(web)`) is reported until it names or excludes the directory plainly. None of the
   39 projects has one.
 
-### 40. A requirements file read only for its pins, and only under one name — fixed after v1.19.2
+### 40. A requirements file read only for its pins, and only under one name — fixed in v1.20.0
 
 osv-scanner matches only what a requirements file pins, and reads a file only by its name. So
 everything else in a Python project's requirements passed with nothing said. A range (`flask>=0.1`)
@@ -3014,7 +3014,7 @@ does not pin; `wolfproof known` holds it. Each case above now reports what it ho
   deliverables, six have a requirements file. Five pin every requirement and are unchanged. netbox's
   `base_requirements.txt`, the unpinned list its pinned `requirements.txt` is generated from, blocks.
 
-### 41. .NET's NuGet references checked by nothing — fixed after v1.19.2
+### 41. .NET's NuGet references checked by nothing — fixed in v1.20.0
 
 The dependency check's manifest list had no .NET entry. A project whose only manifests were `.csproj`
 files was "not applicable: check_dependencies — no dependency manifest was found", exit 0, with every
@@ -3039,7 +3039,7 @@ The reproduction above is exit 1 on GHSA-5crp-9r3c-p9vr. `docs/checks.md` says w
   jellyfin, 154 project files) have no reference this does not read and no manifest in error. None
   has a floating version. All four lack a lockfile for some project, which is the advisory.
 
-### 42. An IRSA trust's subject read by its shape — fixed after v1.19.2
+### 42. An IRSA trust's subject read by its shape — fixed in v1.20.0
 
 The IAM contract check compares the ServiceAccount a role is annotated onto with the `:sub` its trust
 policy pins. It read the `:sub` without its operator, the statement's effect or an interpolation.
@@ -3064,7 +3064,7 @@ The `Deny` blocks. The `for_each` role blocks too: it pins `default:app`, but th
 - *Calibration.* Of the 34 calibration checkouts, the four controls, wolfproof and the 13 corpus
   deliverables, none changes.
 
-### 43. An answer from `terraform_plan` that is no report read as a clean scan — fixed after v1.19.2
+### 43. An answer from `terraform_plan` that is no report read as a clean scan — fixed in v1.20.0
 
 The gate took terraform-guard's answer as a report unless it said `planScanned: false` or carried a
 problem's words. An answer with neither was a plan that ran and found nothing.
