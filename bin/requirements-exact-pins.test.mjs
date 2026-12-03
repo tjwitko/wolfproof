@@ -58,7 +58,8 @@ function gate(files) {
   }
 }
 
-const APP = { "app.py": "print(1)\n" };
+// No .py file: the rule reads requirements files, and a .py file starts ruff, which CI does not have.
+const APP = {};
 
 test("a finding in a requirement pinned with == blocks with no lockfile, through the CLI", () => {
   for (const line of ["jinja2==2.4.1", "Jinja2[i18n]==2.4.1; python_version >= \"3.0\"", "jinja2 == 2.4.1  # pinned", "jinja2===2.4.1", "jinja2==2.4.1.0"]) {
