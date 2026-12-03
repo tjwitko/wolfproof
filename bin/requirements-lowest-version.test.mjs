@@ -134,13 +134,14 @@ test("a line that is not read is named beside what the others require, through t
 
 test("a requirements.txt that is a link, and a pin in a file osv-scanner does not read, are checked, through the CLI", () => {
   const link = gate({ "real/deps.txt": "jinja2==2.4.1\n", "app.py": "print(1)\n" }, { links: { "requirements.txt": "real/deps.txt" } });
-  assert.match(link.advisories.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING: in requirements files osv-scanner does not read, which pin them — jinja2@2\.4\.1 in requirements\.txt: STUB-jinja2/m, link.out.slice(0, 900));
+  // A pin is what pip installs, so its findings block (requirements-exact-pins.test.mjs).
+  assert.match(link.findings.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity in requirements files osv-scanner does not read, which pin them with == — jinja2@2\.4\.1 in requirements\.txt: STUB-jinja2/m, link.out.slice(0, 900));
   const dir = gate({ "requirements.txt": "six==1.16.0\n", "requirements/dev.txt": "jinja2==2.4.1\n", "app.py": "print(1)\n" });
-  assert.match(dir.advisories.join("\n"), /jinja2@2\.4\.1 in requirements\/dev\.txt: STUB-jinja2/);
+  assert.match(dir.findings.join("\n"), /STUB-jinja2/);
   // One its scan reported is not reported twice.
   const both = gate({ "requirements.txt": "jinja2==2.4.1\n-r base.txt\n", "base.txt": "jinja2==2.4.1\n", "app.py": "print(1)\n" });
-  assert.doesNotMatch(both.advisories.join("\n"), /osv-scanner does not read/);
-  assert.match(both.advisories.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING/m);
+  assert.doesNotMatch(both.out, /osv-scanner does not read/);
+  assert.equal(both.findings.filter((f) => /STUB-jinja2/.test(f)).length, 1, both.out.slice(0, 900));
   const out = gate({ "app.py": "print(1)\n" }, { links: { "requirements.txt": tmpdir() } });
   assert.match(out.advisories.join("\n"), /requirements\.txt: a link out of the project, which is not read/);
 });
@@ -151,14 +152,16 @@ test("a requirements file by another name is a dependency manifest, through the 
     assert.ok(!r.notApplicable.includes("check_dependencies"), `${at}: ${r.out.slice(0, 900)}`);
     const lines = r.advisories.join("\n");
     assert.match(lines, new RegExp(`flask@0\\.1 in ${at.replace(/[.]/g, "\\.")}: STUB-flask`), at);
-    assert.match(lines, /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING/m, at);
+    // The pin's finding blocks (requirements-exact-pins.test.mjs).
+    assert.match(r.findings.join("\n"), /STUB-jinja2/, at);
     assert.match(lines, new RegExp(`no lowest version, .* — ${at.replace(/[.]/g, "\\.")}: idna\\.`), at);
     assert.match(r.findings.join("\n"), new RegExp(`do not pin every requirement and have no lockfile[^\n]*\n {2}- ${at.replace(/[.]/g, "\\.")}: flask>=0\\.1, idna\n`), at);
   }
   for (const factory of [false, true]) {
     const alone = gate({ "requirements-dev.txt": "flask>=3\n", "app.py": "print(1)\n" }, { factory });
     assert.match(alone.findings.join("\n"), /do not pin every requirement and have no lockfile[^\n]*\n {2}- requirements-dev\.txt: flask>=3\n/, alone.out.slice(0, 900));
-    const pinned = gate({ "requirements-dev.txt": "flask==3.0.0\n", "app.py": "print(1)\n" }, { factory });
+    // A pin of a package with no finding, so nothing else blocks.
+    const pinned = gate({ "requirements-dev.txt": "six==1.16.0\n", "app.py": "print(1)\n" }, { factory });
     assert.deepEqual([pinned.findings, pinned.notApplicable.includes("check_dependencies")], [[], false], pinned.out.slice(0, 900));
   }
   // Its name says what it is, though nothing of it is read.

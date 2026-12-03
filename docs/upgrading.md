@@ -1498,6 +1498,27 @@ and lockfiles but not central package management, and its NuGet findings blocked
 project had some lockfile. A package this scan judges at a version is now this scan's. What it does not
 read (a `.deps.json`, an SBOM) is judged as before.
 
+### After v1.20.0
+
+**After v1.20.0: a CVE in a requirement pinned with `==` blocks without a lockfile.** With no lockfile
+in the project, every high or critical finding in a `requirements.txt` was an advisory, on the grounds
+that osv-scanner resolves what the requirements require to versions no install produces. That is true
+of what the pins require, not of the pins: pip installs exactly the version `==` names, so a
+requirements file holding `pg8000==1.31.2`, with two high advisories fixed in 1.31.5, passed. A
+finding in a package some requirements file pins at the version it is in now blocks, and a
+[snapshot](configuration.md#known-findings) can hold it; the rest stay in the advisory, which names
+them. Can turn a passing run red.
+
+| `requirements.txt`, no lockfile | v1.20.0 | now |
+|---|---|---|
+| `pg8000==1.31.2` (high advisories) | 0, both advisory | **1** |
+| `pkg[extra]==1.2.3; python_version >= "3.10"`, or `===1.2.3` | 0 | **1** on its findings |
+| `sphinx==4.0.0`, a finding in sphinx and one in what it requires | 0 | **1** on sphinx's; the other an advisory |
+| `pkg==1.2.*`, or `pkg>=1.2` | blocks as a file that does not pin | the same |
+
+A pin in a file osv-scanner does not read (`requirements/dev.txt`, a link, `jinja2 (==2.4.1)`) was an
+advisory too, and blocks the same way now.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

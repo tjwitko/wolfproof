@@ -541,7 +541,9 @@ run. Declaring indirectly counts: a `pyproject.toml` with `dynamic = ["dependenc
 dependencies only in a PDM or uv development group, and a `Gemfile` whose declaration is `gemspec`.
 
 **Reports without blocking:** CVEs in an unlocked `requirements.txt`, `go.mod` or `pom.xml`, which
-the scanner resolves to minimum-satisfying versions no real install produces.
+the scanner resolves to minimum-satisfying versions no real install produces. A CVE in a package a
+requirements file pins with `==` or `===` (extras and a marker included, a `.*` or a `${...}` not) is
+at the version pip installs, and blocks without a lockfile; what the pinned packages require does not.
 
 **Left out:** what git does not track under `.external_modules/` and `.terraform/`, where Checkov and
 Terraform download modules. Where git cannot say, the directories are left out by name, and an advisory
