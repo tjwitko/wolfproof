@@ -1519,6 +1519,22 @@ them. Can turn a passing run red.
 A pin in a file osv-scanner does not read (`requirements/dev.txt`, a link, `jinja2 (==2.4.1)`) was an
 advisory too, and blocks the same way now.
 
+**After v1.20.0: a CVE in a module a `go.mod` requires blocks without a `go.sum`.** A `go.mod` was read
+like a manifest of ranges, so with no `go.sum` in the project its findings were an advisory: a `go.mod`
+requiring `golang.org/x/text v0.3.0`, which has high advisories, passed when the project had no Go files
+for the build check to build. From `go 1.17` on, a `go.mod` lists every module the build needs, indirect
+ones marked, at the version that builds, so a finding at a version one requires (or a `replace` names)
+blocks now, as a `go.sum`'s does. Can turn a passing run red.
+
+| `go.mod`, no `go.sum` | v1.20.0 | now |
+|---|---|---|
+| `go 1.17` or later, a finding in a required module, direct or `// indirect` | advisory | **blocks** |
+| `go 1.16` or earlier, or no `go` line | advisory | advisory |
+| a finding in the standard library, at the `go` line's version | advisory | advisory |
+
+Each `go.mod`, a nested module's included, is judged on its own `go` line and for its own requires.
+A missing `go.sum` is not itself a finding.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

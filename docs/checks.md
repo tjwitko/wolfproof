@@ -544,6 +544,9 @@ dependencies only in a PDM or uv development group, and a `Gemfile` whose declar
 the scanner resolves to minimum-satisfying versions no real install produces. A CVE in a package a
 requirements file pins with `==` or `===` (extras and a marker included, a `.*` or a `${...}` not) is
 at the version pip installs, and blocks without a lockfile; what the pinned packages require does not.
+So does a CVE in a module a `go.mod` of `go 1.17` or later requires, indirect ones and a `replace`'s
+version included: from 1.17 go.mod lists the whole build list at the versions that build. Each go.mod
+counts for its own requires, on its own `go` line; below 1.17, or for the standard library, it does not.
 
 **Left out:** what git does not track under `.external_modules/` and `.terraform/`, where Checkov and
 Terraform download modules. Where git cannot say, the directories are left out by name, and an advisory

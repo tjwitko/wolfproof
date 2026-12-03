@@ -79,7 +79,7 @@ test("a finding in a requirement pinned with == blocks with no lockfile, through
 test("what a pin requires is not pinned by it, and stays an advisory, through the CLI", () => {
   const r = gate({ "requirements.txt": "sphinx==4.0.0\n", ...APP });
   assert.equal(r.code, 1, r.out.slice(0, 900));
-  assert.match(r.findings.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity in packages a requirements file pins with ==:\n[\s\S]*STUB-sphinx/m);
+  assert.match(r.findings.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity in packages a requirements file pins with ==, or a go\.mod of go 1\.17 or later requires:\n[\s\S]*STUB-sphinx/m);
   assert.doesNotMatch(r.findings.join("\n"), /STUB-jinja2/);
   assert.match(r.advisories.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING: no lockfile, [\s\S]*these are in packages none pins at that version: PyPI\/jinja2@2\.9\.6: STUB-jinja2\./m);
   // The transitive one is not pinned by another file's pin at another version either.
