@@ -769,7 +769,9 @@ names when it asks for a newer one. A `go` line that is not a release number, or
 image, is a check that could not run. The project is mounted read-only and built in a copy, so
 `go mod tidy` and `go build` write nothing into it. A copy that cannot be made whole, such as one with a
 file or directory the container cannot read, or a file that changes while it is copied, is a check that
-could not run: nothing is built ([troubleshooting](troubleshooting.md)).
+could not run: nothing is built ([troubleshooting](troubleshooting.md)). With a `go.work` at the root,
+each module it uses is built, as `go list -m` lists them, with no `-mod` flag and no `go mod tidy`;
+without one, the root module's `./...` is, after `go mod tidy`.
 
 **Left out:** modules a tool downloaded into the project: a file under `.external_modules/` that git
 does not track, and, for the undefined-names pass, under `.terraform/`. A file git tracks there is

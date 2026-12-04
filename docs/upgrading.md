@@ -1556,6 +1556,19 @@ project. The gate was editing the project it judged, and then blocked on its own
 with a module in a subdirectory, `go mod tidy` rewrote the root `go.mod`, and the run failed as
 uncommitted work it had written itself. It is mounted read-only and built in a copy now.
 
+**After v1.20.0: a project with a `go.work` builds.** `build_check` ran `go build ./...` with
+`GOFLAGS=-mod=mod`, and the go command refuses `-mod=mod` in workspace mode, so every project with a
+`go.work` at its root blocked as build errors: `-mod may only be set to readonly or vendor when in
+workspace mode`. With a `go.work`, each module it uses is now built, with no `-mod` flag; without one,
+the build is as it was. Can turn a blocking run green.
+
+| The project | v1.20.0 | now |
+|---|---|---|
+| a `go.work` using two modules, one importing the other | **blocks**: `-mod may only be set …` | builds |
+| the same, with no `go.sum` in either module | **blocks** | builds |
+| a `go.work` the go command rejects | **blocks** | **blocks**, with go's own error |
+| no `go.work` | as before | as before |
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
