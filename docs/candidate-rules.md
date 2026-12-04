@@ -3076,6 +3076,66 @@ control that misbehaves, so no project was found that causes it.
 **Fixed:** an answer that is not the report of a scan (`planScanned: true` with its violations, or
 `ok`) is a check that could not run, exit 3, naming what came back.
 
+### 44. A requirement pinned with `==` read as a range when there is no lockfile — fixed after v1.20.0
+
+With no lockfile in the project, every high or critical finding in a requirements file was an
+advisory, because osv-scanner resolves what the requirements require to versions no install
+produces. That holds for the packages the pins bring in. It does not hold for the pins: pip installs
+exactly the version `==` names. So a known-vulnerable package pinned at that version passed.
+
+**Measured** on v1.20.0, through the CLI: a `requirements.txt` holding `pg8000==1.31.2` alone
+(PYSEC-2026-1766 and GHSA-wq2g-r956-j8cc, high, fixed in 1.31.5) gave exit 0, `BLOCKING: none`, both
+findings in the NOT BLOCKING advisory. Factory mode blocked it, but only as a new dependency, so a pin
+the base already declared passed there too.
+
+**Fixed:** a finding in a package a requirements file pins with `==` or `===` is at the version pip
+installs, and blocks without a lockfile. Extras and an environment marker don't change that; a `.*`
+version or a `${...}` does. A [snapshot](configuration.md#known-findings) can hold it. What the
+pinned packages require stays in the advisory, which names them. The reproduction above is exit 1 on
+both findings. The upgrade note has the cases.
+
+### 45. A `go.mod` read as a manifest of ranges when there is no `go.sum` — fixed after v1.20.0
+
+The same mechanism, in Go. With no `go.sum`, a high finding in a module a `go.mod` requires was an
+advisory ("may not be what installs"). From `go 1.17` on, a `go.mod` lists the whole build list,
+indirect modules included, at the exact versions that build. A `go.mod` with no Go files passed.
+Every other Go project was reported correctly in v1.20.0 for a reason unrelated to the rule: its
+build's `go mod tidy` wrote a `go.sum` into the project, which the scan then read. Once the build ran
+read-only, in a copy (also in this release), it would have passed every project with no `go.sum`.
+
+**Measured** on v1.20.0, through the CLI: a `go.mod` with `go 1.22` requiring
+`golang.org/x/text v0.3.0`, no Go files and no `go.sum`, gave exit 0, its 6 high findings in the NOT
+BLOCKING advisory.
+
+**Fixed:** a finding at a version a `go.mod` of `go 1.17` or later requires blocks, as one in a
+`go.sum` does. That covers indirect requires and the version a `replace` names. A module a `replace`
+takes out of the build is not counted at the version it replaced. A `go.mod` under `testdata/`,
+which the go command ignores, is not read. Below `go 1.17`, and for the standard library, the
+finding stays an advisory. The reproduction above is exit 1: 8 findings, the 6 high and 2 with no
+severity score (entry 46).
+
+### 46. An advisory with no severity score neither blocked nor was mentioned — fixed after v1.20.0
+
+dep-audit placed an advisory with no CVSS score in an "unknown" band and returned only high and
+above, and the gate said nothing about the rest, in its text or its `--json` report. The Go
+vulnerability database scores none of its own advisories. So a Go module whose advisories had no
+reviewed GitHub advisory passed in silence, however severe they were.
+
+**Measured** on v1.20.0, through the CLI: a `go.mod` with `go 1.22` requiring
+`golang.org/x/net v0.20.0`, for which osv-scanner reports 25 advisories, 17 of them unscored, gave
+exit 0 and `BLOCKING: none`, with nothing about the 17 anywhere. In a Go service with a committed
+`go.sum`, five advisories on `golang.org/x/net` that NVD's secondary scoring rates 7.5 to
+9.1 went unmentioned in the same way.
+
+**Fixed:** dep-audit v1.2.0 returns them, marked unscored, and the controls move to it. The gate
+judges each one where it would judge a high finding: it blocks where a high one would, is an advisory
+where a high one would be, and a snapshot can hold it. It is never called high. Each is listed with
+`(no severity score)`, and a count names the two kinds apart. The reproduction above is exit 1,
+`17 finding(s) with no severity score (treated as blocking)`.
+
+- *Calibration.* No verdict moved: each calibration project that gained such findings was already
+  blocked on scored ones. The upgrade note lists them.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not

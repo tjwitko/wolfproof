@@ -327,7 +327,7 @@ The checks you would expect, still necessary:
 | concern | blocks on |
 |---|---|
 | injection | request data reaching a shell, SQL, an evaluator, an outbound request's host (SSRF) or a file path, directly or through the project's own helpers — in Python, JavaScript/TypeScript, Go, Java, Ruby, C#, Rust, C, C++, PHP and Kotlin |
-| dependencies | high or critical CVEs, in npm, PyPI, Go, Maven, Gradle, Cargo, RubyGems, Packagist and NuGet (.NET) packages; dependencies declared with no lockfile the scanner can read, a `requirements*.txt` that does not pin every requirement among them; in [factory mode](docs/factory-mode.md#dependencies), a dependency the change adds that nobody approved: a new name, a new source, a new install script, a range that takes any version |
+| dependencies | high or critical CVEs, and advisories with no severity score, in npm, PyPI, Go, Maven, Gradle, Cargo, RubyGems, Packagist and NuGet (.NET) packages; dependencies declared with no lockfile the scanner can read, a `requirements*.txt` that does not pin every requirement among them; in [factory mode](docs/factory-mode.md#dependencies), a dependency the change adds that nobody approved: a new name, a new source, a new install script, a range that takes any version |
 | secrets | credentials hardcoded in any file, including ones split, joined or encoded |
 | infrastructure | Terraform plan and policy violations on AWS, such as a security group or EKS API open to `0.0.0.0/0` |
 | containers | a base image past end of life, in any build stage; with an image named, its packages' fixable high or critical vulnerabilities (Trivy) |
