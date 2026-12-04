@@ -11,6 +11,8 @@ import path from "path";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
+import { classifyAdvisory } from "../lib/advisory-classes.mjs";
+
 const CLI = fileURLToPath(new URL("./validate.mjs", import.meta.url));
 
 // osv-scanner's part, with no network: every go.mod's requires. A module whose path holds "noscore" has
@@ -72,7 +74,13 @@ function project(files) {
     git("commit", "-qm", "snapshot");
     return r;
   };
-  return { gate, known, done: () => rmSync(dir, { recursive: true, force: true }) };
+  // A change after the snapshot, committed.
+  const write = (rel, text) => {
+    writeFileSync(path.join(dir, rel), text);
+    git("add", "-A");
+    git("commit", "-qm", "change");
+  };
+  return { gate, known, write, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 const gomod = (goLine, body) => `module example.com/app\n\ngo ${goLine}\n\n${body}`;
@@ -87,7 +95,9 @@ test("a finding with no severity score blocks where a high one would, and is not
     try {
       const r = p.gate();
       assert.equal(r.code, 1, `${label}: ${r.out}`);
-      assert.match(r.findings, /^check_dependencies: 1 finding\(s\) at or above high severity[^:\n]* \(1 with no severity score; treated as blocking\):/m, label);
+      assert.match(r.findings, /^check_dependencies: 1 finding\(s\) with no severity score \(treated as blocking\)[^:\n]*:$/m, label);
+      // Never "high": none of them has a score.
+      assert.doesNotMatch(r.findings, /at or above high/, label);
       assert.match(r.findings, /STUB-example-com-noscore/, label);
     } finally {
       p.done();
@@ -100,7 +110,7 @@ test("beside a scored finding, the count says how many have no score, through th
   try {
     const r = p.gate();
     assert.equal(r.code, 1, r.out);
-    assert.match(r.findings, /^check_dependencies: 2 finding\(s\) at or above high severity[^:\n]* \(1 with no severity score; treated as blocking\):/m);
+    assert.match(r.findings, /^check_dependencies: 2 finding\(s\)[^(:\n]* \(1 at or above high severity, 1 with no severity score; treated as blocking\):$/m);
   } finally {
     p.done();
   }
@@ -109,6 +119,7 @@ test("beside a scored finding, the count says how many have no score, through th
   try {
     const r = q.gate();
     assert.equal(r.code, 1, r.out);
+    assert.match(r.findings, /^check_dependencies: 1 finding\(s\) at or above high severity[^(:\n]*:$/m);
     assert.doesNotMatch(r.findings, /no severity score/);
   } finally {
     q.done();
@@ -122,7 +133,8 @@ test("where a high finding is an advisory, one with no score is too, and says so
     const r = p.gate();
     assert.equal(r.code, 0, r.out);
     assert.doesNotMatch(r.findings, /noscore/);
-    assert.match(r.advisories, /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING: .* 1 of them has no severity score, and would block where a high finding does\./m);
+    assert.match(r.advisories, /^check_dependencies: 1 finding\(s\) with no severity score — NOT BLOCKING: .* 1 of them has no severity score, and would block where a high finding does\./m);
+    assert.doesNotMatch(r.advisories, /at or above high/);
   } finally {
     p.done();
   }
@@ -137,6 +149,37 @@ test("a snapshot holds a finding with no severity score, through the CLI", () =>
     const r = p.gate();
     assert.equal(r.code, 0, r.out);
     assert.doesNotMatch(r.findings, /noscore/);
+  } finally {
+    p.done();
+  }
+});
+
+test("each form of an unscored count is an advisory the factory still classifies", () => {
+  for (const [text, id] of [
+    ["check_dependencies: 3 finding(s) at or above high severity — NOT BLOCKING: no lockfile", "deps-unlocked"],
+    ["check_dependencies: 17 finding(s) with no severity score — NOT BLOCKING: no lockfile", "deps-unlocked"],
+    ["check_dependencies: 2 finding(s) (1 at or above high severity, 1 with no severity score) — NOT BLOCKING: no lockfile", "deps-unlocked"],
+    ["check_dependencies: 2 finding(s) with no severity score in requirements a requirements file does not pin, checked at the lowest version each range allows — x", "deps-requirements-lowest"],
+    ["check_dependencies: 2 finding(s) in requirements a requirements file does not pin, checked at the lowest version each range allows (1 at or above high severity, 1 with no severity score) — x", "deps-requirements-lowest"],
+  ]) {
+    assert.deepEqual(classifyAdvisory(text), { id, class: "finding" }, text);
+  }
+});
+
+test("a mixed count beside findings a snapshot set aside names both kinds and the set-aside ones, through the CLI", () => {
+  // The snapshot holds the first high finding; the change then adds one with no score and another high one.
+  const p = project({ "go.mod": gomod("1.22", "require example.com/vuln v1.0.0\n") });
+  try {
+    const made = p.known();
+    assert.ok([0, 3].includes(made.status), `${made.stdout}${made.stderr}`.slice(0, 600));
+    p.write("go.mod", gomod("1.22", "require (\n\texample.com/vuln v1.0.0\n\texample.com/noscore v1.0.0\n\texample.com/vulntwo v1.0.0\n)\n"));
+    const r = p.gate();
+    assert.equal(r.code, 1, r.out);
+    assert.match(
+      r.findings,
+      /^check_dependencies: 2 finding\(s\)[^(:\n]* \(1 at or above high severity, 1 with no severity score; treated as blocking\) \(1 more set aside, listed separately\):$/m
+    );
+    assert.doesNotMatch(r.findings, /STUB-example-com-vuln\b(?!two)/);
   } finally {
     p.done();
   }

@@ -553,9 +553,11 @@ out of the build is not counted at the version it replaced.
 **No severity score:** an advisory with none is judged where a high one is: it blocks where a high CVE
 would, is an advisory where one would be, and a [snapshot](configuration.md#known-findings) can hold it.
 The Go vulnerability database scores none of its own, so in Go most advisories have no score. It is
-never called high: each is marked `(no severity score)` where it is listed, and a count that holds some
-says how many, as in `2 finding(s) at or above high severity (1 with no severity score; treated as
-blocking)`. This needs dep-audit v1.2.0 or later; an earlier one leaves them out.
+never called high: each is marked `(no severity score)` where it is listed, and a count counts the two
+kinds apart: `17 finding(s) with no severity score (treated as blocking)` when none has a score, and
+`2 finding(s) (1 at or above high severity, 1 with no severity score; treated as blocking)` when some
+have; an advisory's count is the same without "treated as blocking". This needs dep-audit v1.2.0 or
+later; an earlier one leaves them out.
 
 **Left out:** what git does not track under `.external_modules/` and `.terraform/`, where Checkov and
 Terraform download modules. Where git cannot say, the directories are left out by name, and an advisory

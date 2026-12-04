@@ -1542,9 +1542,10 @@ osv-scanner reports for `golang.org/x/net v0.20.0`, 17 have no score, and dep-au
 them. It returns them now, marked, and the gate judges each where it would judge a high finding: it
 blocks behind a lockfile, a `go.sum`, a `==` pin or a `go.mod` of `go 1.17` or later, is an advisory
 where a high one would be, and a [snapshot](configuration.md#known-findings) can hold it. It is not
-called high: each is listed with `(no severity score)`, and a count that holds some says how many, as
-in `(1 with no severity score; treated as blocking)`. **Can turn a passing run red, Go projects most
-of all.**
+called high: each is listed with `(no severity score)`, and a count counts the two kinds apart, as in
+`17 finding(s) with no severity score (treated as blocking)` and `2 finding(s) (1 at or above high
+severity, 1 with no severity score; treated as blocking)`. **Can turn a passing run red, Go projects
+most of all.**
 
 On the calibration projects no verdict moved: each of the twelve that gained findings already blocked on
 scored ones, and the four controls and wolfproof gained none. ktor-samples and spring-petclinic are not counted: osv-scanner stops on both (exit 127)
