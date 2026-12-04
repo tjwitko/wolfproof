@@ -189,11 +189,15 @@ process.exit(r.status ?? 1);
 // Under a go.work, as the real one: -mod=mod is refused, ./... names no module when the root has no
 // go.mod, \`go list -m\` prints each module the go.work uses, and a module's directory/... builds it.
 const FAKE_GO = `#!/bin/sh
-uses() { sed -n 's/^[[:space:]]*\\(use[[:space:]]\\{1,\\}\\)\\{0,1\\}\\(\\.\\/[^[:space:]]*\\).*/\\2/p' go.work; }
+uses() { sed -n 's/^[[:space:]]*\\(use[[:space:]]\\{1,\\}\\)\\{0,1\\}"\\{0,1\\}\\(\\.\\/[^"]*[^"[:space:]]\\)"\\{0,1\\}[[:space:]]*$/\\2/p' go.work; }
 case "$1" in
   mod) exit 0 ;;
   list)
-    [ -f go.work ] && [ "$2" = -m ] && { for d in $(uses); do echo "$PWD/\${d#./}/..."; done; exit 0; }
+    if [ -f go.work ] && [ "$2" = -m ]; then
+      uses | while IFS= read -r d; do [ -f "$d/go.mod" ] || { echo "go: cannot load module $d listed in go.work file: open $d/go.mod: no such file or directory" >&2; exit 1; }; done || exit 1
+      uses | while IFS= read -r d; do echo "$PWD/\${d#./}/..."; done
+      exit 0
+    fi
     exit 1 ;;
   build)
     [ -n "$FAKE_GO_EXIT" ] && { echo "a build step exited $FAKE_GO_EXIT" >&2; exit "$FAKE_GO_EXIT"; }
@@ -326,4 +330,29 @@ test("a go.work go does not accept is build errors, not a build of nothing", () 
     assert.doesNotMatch(out, /go build: OK/);
     assert.match(out, /go BUILD ERRORS/);
   }));
+});
+
+test("a go.work go list rejects, or one that lists no module, is never a build that passed", () => {
+  // go list fails on a `use` directory with no go.mod: its status is kept, so nothing is called built.
+  project({ ...WORKSPACE, "go.work": "go 1.27\n\nuse (\n\t./a\n\t./missing\n)\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.doesNotMatch(out, /go build: OK/);
+    assert.match(out, /go BUILD ERRORS:\n.*cannot load module \.\/missing/);
+  }));
+  project({ ...WORKSPACE, "go.work": "go 1.27\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.doesNotMatch(out, /go build: OK/);
+    assert.match(out, /go BUILD ERRORS:\n.*wolfproof: the go\.work lists no modules/);
+  }));
+});
+
+test("a module directory with a space in its name is one directory to the build", () => {
+  const files = {
+    "go.work": 'go 1.27\n\nuse (\n\t"./my app"\n\t./b\n)\n',
+    "my app/go.mod": "module example.com/a\n\ngo 1.27\n",
+    "my app/main.go": WORKSPACE["a/main.go"],
+    "b/go.mod": WORKSPACE["b/go.mod"],
+    "b/b.go": WORKSPACE["b/b.go"],
+  };
+  project(files, (dir) => withRunningDocker({}, () => assert.match(buildCheck(dir), /^go build: OK$/m)));
 });
