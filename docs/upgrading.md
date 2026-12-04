@@ -1535,6 +1535,27 @@ blocks now, as a `go.sum`'s does. Can turn a passing run red.
 Each `go.mod`, a nested module's included, is judged on its own `go` line and for its own requires.
 A missing `go.sum` is not itself a finding.
 
+**After v1.20.0: Go is built on the Go its go.mod asks for, and the build writes nothing into the
+project.** `build_check` built every Go project in `golang:1.22`, whose toolchain does not upgrade
+itself, so a `go.mod` asking for a newer Go blocked as build errors: `go.mod requires go >= 1.27.1
+(running go 1.22.12)`. Go 1.22 reached end of life in February 2025. The image is now the newest Go
+release line for a `go` line that asks for it or an older one, and exactly the version a newer `go`
+line names. Can turn a blocking run green.
+
+| The root `go.mod` says | v1.20.0 | now |
+|---|---|---|
+| `go 1.22` or older | `golang:1.22` | `golang:1.27`, the newest line |
+| `go 1.27.1` | **blocks**: requires go >= 1.27.1 | `golang:1.27.1` |
+| `go 1.28rc1`, or anything not a release number | `golang:1.22`, then blocks | **could not run**, exit 3 |
+| a Go with no image yet | `golang:1.22`, then blocks | **could not run**, exit 3 |
+
+The project was also mounted read-write, and the build ran `go mod tidy` and `go build ./...` in it:
+on a `go` line the image could build, a module the code imported and `go.mod` did not require was
+written into `go.mod`, a `go.sum` was written, and a lone main package's binary was left in the
+project. The gate was editing the project it judged, and then blocked on its own edit: in a project
+with a module in a subdirectory, `go mod tidy` rewrote the root `go.mod`, and the run failed as
+uncommitted work it had written itself. It is mounted read-only and built in a copy now.
+
 **After v1.20.0: an advisory with no severity score blocks where a high one would.** The controls move
 to dep-audit v1.2.0. Up to v1.1.0, dep-audit left an advisory with no CVSS score out of its findings
 at every threshold, and the Go vulnerability database scores none of its own: of the 25 advisories

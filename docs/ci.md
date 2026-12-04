@@ -112,8 +112,8 @@ found all of them.
 The manifest now records the toolchain that measured it and a checking run reports any difference,
 so the next one of these announces itself rather than reading as a control regression.
 
-**Fixed: `go build` inside a container over a bind-mounted git repository.** `build_check` runs the
-Go toolchain in `golang:1.22` with the project bind-mounted. On a Linux runner the mounted tree is
+**Fixed: `go build` inside a container over a bind-mounted git repository.** `build_check` ran the
+Go toolchain in `golang:1.22` (now the image the project's `go.mod` asks for) with the project bind-mounted. On a Linux runner the mounted tree is
 owned by the runner UID while the container runs as root, so git refuses it as dubious ownership
 and `go build` fails VCS stamping with `error obtaining VCS status: exit status 128` before it
 compiles anything -- reported as the project's build errors. The build now passes `-buildvcs=false`,

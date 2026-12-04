@@ -1,0 +1,272 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, chmodSync, existsSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+import { goBuildImage, newestGoLine, goLines, compareGo } from "./go-image.mjs";
+import { localTools, unavailableCheckers, UNAVAILABLE } from "./agent-loop.mjs";
+import { EOL } from "./eol-data.mjs";
+
+function project(files, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), "goimage-"));
+  for (const [rel, contents] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, contents);
+  }
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const MAIN = "package main\n\nfunc main() {}\n";
+const LINES = { golang: [{ cycle: "1.26" }, { cycle: "1.27" }, { cycle: "1.25" }] };
+const image = (files) => project(files, (dir) => goBuildImage(dir, { eol: LINES }));
+
+test("a go line older than the newest release line builds on the newest", () => {
+  // golang:1.22 is the image every project got; Go 1.22 reached end of life in 2025-02.
+  assert.deepEqual(image({ "go.mod": "module x\n\ngo 1.22\n" }), { image: "golang:1.27", required: "1.22" });
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.21.0\n" }).image, "golang:1.27");
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.27\n" }).image, "golang:1.27");
+});
+
+test("a go line on or past the newest release line names its own image", () => {
+  // "go.mod requires go >= 1.27.1 (running go 1.22.12)" was the study's stop.
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.27.1\n" }).image, "golang:1.27.1");
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.28\n" }).image, "golang:1.28");
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.28.2 // a comment\n" }).image, "golang:1.28.2");
+});
+
+test("no go.mod, or one with no go line, builds on the newest", () => {
+  assert.equal(image({}).image, "golang:1.27");
+  assert.equal(image({ "go.mod": "module x\n" }).image, "golang:1.27");
+});
+
+test("go.work's go line counts with go.mod's, and the higher wins", () => {
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.26\n", "go.work": "go 1.28.1\n\nuse .\n" }).image, "golang:1.28.1");
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.28.1\n", "go.work": "go 1.26\n\nuse .\n" }).image, "golang:1.28.1");
+});
+
+test("a toolchain line does not choose the image", () => {
+  // It is a preference: with GOTOOLCHAIN=local the go command builds on any Go the go line allows.
+  assert.equal(image({ "go.mod": "module x\n\ngo 1.25\n\ntoolchain go1.29.0\n" }).image, "golang:1.27");
+});
+
+test("a go line that is not a release number chooses no image", () => {
+  // go.mod is the project's text, and the tag is built from it.
+  for (const v of ["1.28rc1", "latest", "1.27:evil", "1.27@sha256:00", "../../x", "1", "1.27.1.1", "v1.27"]) {
+    const r = image({ "go.mod": `module x\n\ngo ${v}\n` });
+    assert.equal(r.image, undefined, v);
+    assert.match(r.error, /not a Go release number/, v);
+  }
+});
+
+test("only the tag comes from the project, never the repository", () => {
+  for (const v of ["1.22", "1.27.1", "1.30"]) assert.match(image({ "go.mod": `module x\n\ngo ${v}\n` }).image, /^golang:\d+\.\d+(\.\d+)?$/);
+});
+
+test("the newest release line is read from the end-of-life data, by number not by order", () => {
+  assert.equal(newestGoLine(LINES), "1.27");
+  assert.equal(newestGoLine({ golang: [{ cycle: "1.9" }, { cycle: "1.10" }] }), "1.10");
+  assert.equal(newestGoLine({}), null);
+  assert.match(project({}, (dir) => goBuildImage(dir, { eol: {} })).error, /names no Go release/);
+  // The generated data has Go in it; without it every Go build would be could-not-run.
+  assert.match(newestGoLine(EOL), /^\d+\.\d+$/);
+  assert.ok(compareGo(newestGoLine(EOL), "1.22") > 0);
+});
+
+test("go lines are read the way go.mod writes them", () => {
+  assert.deepEqual(goLines("module x\n\ngo 1.22\n"), ["1.22"]);
+  assert.deepEqual(goLines("module x\n\tgo 1.22 // c\n"), ["1.22"]);
+  assert.deepEqual(goLines("module x\n// go 1.30\ntoolchain go1.29\n"), []);
+});
+
+// The image goes to the real check. A fake `docker` on PATH records every call it gets.
+function withRecordingDocker(fn) {
+  const bin = mkdtempSync(path.join(tmpdir(), "recdocker-"));
+  const log = path.join(bin, "calls");
+  writeFileSync(path.join(bin, "docker"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 0\n`);
+  chmodSync(path.join(bin, "docker"), 0o755);
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${saved}`;
+  try {
+    return fn(() => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []));
+  } finally {
+    process.env.PATH = saved;
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+const buildCheck = (dir) => String(localTools(dir, null).build_check.run({}));
+const newest = newestGoLine(EOL);
+
+test("build_check pulls and builds in the image the go.mod asks for", () => {
+  project({ "go.mod": "module x\n\ngo 1.22\n", "main.go": MAIN }, (dir) =>
+    withRecordingDocker((calls) => {
+      assert.match(buildCheck(dir), /go build: OK/);
+      const [pull, run] = calls();
+      assert.equal(pull, `pull -q golang:${newest}`);
+      assert.ok(run.includes(` golang:${newest} `), run);
+      assert.doesNotMatch(calls().join("\n"), /golang:1\.22\b/);
+    })
+  );
+  project({ "go.mod": "module x\n\ngo 9.1.2\n", "main.go": MAIN }, (dir) =>
+    withRecordingDocker((calls) => {
+      buildCheck(dir);
+      assert.equal(calls()[0], "pull -q golang:9.1.2");
+    })
+  );
+});
+
+test("build_check mounts the project read-only and builds a copy", () => {
+  // Mounted read-write, `go mod tidy` wrote a require and a go.sum into the project, and
+  // `go build ./...` left the binary of a lone main package there.
+  project({ "go.mod": "module x\n\ngo 1.27\n", "main.go": MAIN }, (dir) =>
+    withRecordingDocker((calls) => {
+      buildCheck(dir);
+      const run = calls()[1];
+      assert.ok(run.includes(`-v ${dir}:/src:ro `), run);
+      assert.doesNotMatch(run, /-w \/src\b/);
+      // Every step of the copy succeeds or the build does not start: no pipe, and no `;` before the build.
+      assert.match(run, /\{ mkdir \/work && tar -C \/src .* -cf \/tmp\/project\.tar \. && tar -C \/work -xf \/tmp\/project\.tar && .*cd \/work; \} \|\| \{ .*exit 97; \}; /);
+      assert.doesNotMatch(run, /\| tar/);
+    })
+  );
+});
+
+test("a go line no image can be chosen for is could-not-run, and docker is not called", () => {
+  project({ "go.mod": "module x\n\ngo 1.27:evil\n", "main.go": MAIN }, (dir) =>
+    withRecordingDocker((calls) => {
+      const out = buildCheck(dir);
+      assert.ok(out.includes(UNAVAILABLE), out);
+      assert.match(unavailableCheckers(out)[0], /go line in go\.mod names "1\.27:evil".*so the Go build did not run/);
+      assert.doesNotMatch(out, /BUILD ERRORS/);
+      assert.deepEqual(calls(), []);
+    })
+  );
+});
+
+test("a version with no image is could-not-run, not build errors", () => {
+  // A go line for a Go not yet released names a tag that does not exist.
+  project({ "go.mod": "module x\n\ngo 9.1\n", "main.go": MAIN }, (dir) => {
+    const bin = mkdtempSync(path.join(tmpdir(), "nopull-"));
+    writeFileSync(path.join(bin, "docker"), '#!/bin/sh\n[ "$1" = pull ] && { echo "manifest for golang:9.1 not found" >&2; exit 1; }\nexit 0\n');
+    chmodSync(path.join(bin, "docker"), 0o755);
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      const out = buildCheck(dir);
+      assert.match(unavailableCheckers(out)[0], /could not obtain golang:9\.1.*not found/);
+      assert.doesNotMatch(out, /BUILD ERRORS/);
+    } finally {
+      process.env.PATH = saved;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+});
+
+// The container's script, run for real: a fake `docker` runs the `sh -c` script it is given here,
+// with /src the mounted project, /work and /tmp in a directory of its own, and its working directory
+// standing in for the image's /go, which holds no module. A fake `go` builds a directory holding a
+// go.mod, fails on one holding broken.go, and in a directory with no go.mod fails as the real one does.
+const RUNNING_DOCKER = `#!/usr/bin/env node
+const fs = require("fs"), path = require("path"), os = require("os"), cp = require("child_process");
+const a = process.argv.slice(2);
+if (a[0] !== "run") process.exit(0);
+const src = a[a.indexOf("-v") + 1].replace(/:\\/src:ro$/, "");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "ctr-"));
+const work = process.env.FAKE_NO_WORK ? path.join(root, "missing", "work") : path.join(root, "work");
+fs.mkdirSync(path.join(root, "tmp"));
+const script = a[a.length - 1].split("/tmp/").join(path.join(root, "tmp") + "/").split("/work").join(work).split("/src").join(src);
+const r = cp.spawnSync("sh", ["-c", script], { cwd: root, stdio: "inherit" });
+cp.spawnSync("chmod", ["-R", "u+rwx", root]);
+try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+process.exit(r.status ?? 1);
+`;
+const FAKE_GO = `#!/bin/sh
+case "$1" in
+  mod) exit 0 ;;
+  build)
+    [ -n "$FAKE_GO_EXIT" ] && { echo "a build step exited $FAKE_GO_EXIT" >&2; exit "$FAKE_GO_EXIT"; }
+    [ -f go.mod ] || { echo "go: directory prefix . does not contain main module or its selected dependencies" >&2; exit 1; }
+    [ -f broken.go ] && { echo "./broken.go:3:1: syntax error: unexpected }" >&2; exit 1; }
+    exit 0 ;;
+esac
+exit 0
+`;
+function withRunningDocker(env, fn) {
+  const bin = mkdtempSync(path.join(tmpdir(), "rundocker-"));
+  writeFileSync(path.join(bin, "docker"), RUNNING_DOCKER, { mode: 0o755 });
+  writeFileSync(path.join(bin, "go"), FAKE_GO, { mode: 0o755 });
+  const names = ["FAKE_NO_WORK", "FAKE_GO_EXIT"];
+  const saved = { PATH: process.env.PATH, ...Object.fromEntries(names.map((n) => [n, process.env[n]])) };
+  process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
+  for (const n of names) if (env[n] !== undefined) process.env[n] = String(env[n]);
+  try {
+    return fn();
+  } finally {
+    process.env.PATH = saved.PATH;
+    for (const n of names) {
+      if (saved[n] === undefined) delete process.env[n];
+      else process.env[n] = saved[n];
+    }
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+const GOMOD = "module example.com/x\n\ngo 1.27\n";
+
+test("the container's script builds a copy, and a build error in it is still build errors", () => {
+  project({ "go.mod": GOMOD, "main.go": MAIN }, (dir) => withRunningDocker({}, () => assert.match(buildCheck(dir), /^go build: OK$/m)));
+  project({ "go.mod": GOMOD, "main.go": MAIN, "broken.go": "package main\n\n}\n" }, (dir) =>
+    withRunningDocker({}, () => {
+      const out = buildCheck(dir);
+      assert.match(out, /go BUILD ERRORS:\n.*broken\.go:3:1: syntax error/);
+      assert.ok(!out.includes(UNAVAILABLE), out);
+    })
+  );
+});
+
+test("a project the container could not copy whole is could-not-run, not a pass of what was copied", (t) => {
+  if (process.getuid?.() === 0) return t.skip("root reads a directory with no permissions");
+  // tar cannot read the directory, and the copy is partial: a build of it said nothing of what is in there.
+  project({ "go.mod": GOMOD, "main.go": MAIN, "locked/l.go": "package locked\n" }, (dir) => {
+    chmodSync(path.join(dir, "locked"), 0o000);
+    try {
+      withRunningDocker({}, () => {
+        const out = buildCheck(dir);
+        assert.doesNotMatch(out, /go build: OK/);
+        assert.doesNotMatch(out, /BUILD ERRORS/);
+        assert.ok(unavailableCheckers(out).some((l) => /the project could not be copied into the Go container, so the Go build did not run/.test(l)), out);
+      });
+    } finally {
+      chmodSync(path.join(dir, "locked"), 0o755);
+    }
+  });
+});
+
+test("a copy step that fails before the build is could-not-run, not build errors from another directory", () => {
+  // mkdir /work fails: the build must not go on in the image's own directory, where it fails as the
+  // project's build errors.
+  project({ "go.mod": GOMOD, "main.go": MAIN }, (dir) =>
+    withRunningDocker({ FAKE_NO_WORK: 1 }, () => {
+      const out = buildCheck(dir);
+      assert.doesNotMatch(out, /BUILD ERRORS|does not contain main module/);
+      assert.ok(unavailableCheckers(out).some((l) => /the project could not be copied into the Go container, so the Go build did not run/.test(l)), out);
+    })
+  );
+});
+
+test("a build that exits 97 without the copy's line is build errors, not a copy that failed", () => {
+  // The code alone does not make a copy failure: a build step that exits 97 stays the project's.
+  project({ "go.mod": GOMOD, "main.go": MAIN }, (dir) =>
+    withRunningDocker({ FAKE_GO_EXIT: 97 }, () => {
+      const out = buildCheck(dir);
+      assert.match(out, /go BUILD ERRORS:\n.*a build step exited 97/);
+      assert.doesNotMatch(out, /could not be copied/);
+      assert.ok(!out.includes(UNAVAILABLE), out);
+    })
+  );
+});
