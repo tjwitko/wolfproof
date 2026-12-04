@@ -1556,6 +1556,34 @@ project. The gate was editing the project it judged, and then blocked on its own
 with a module in a subdirectory, `go mod tidy` rewrote the root `go.mod`, and the run failed as
 uncommitted work it had written itself. It is mounted read-only and built in a copy now.
 
+**After v1.20.0: an advisory with no severity score blocks where a high one would.** The controls move
+to dep-audit v1.2.0. Up to v1.1.0, dep-audit left an advisory with no CVSS score out of its findings
+at every threshold, and the Go vulnerability database scores none of its own: of the 25 advisories
+osv-scanner reports for `golang.org/x/net v0.20.0`, 17 have no score, and dep-audit returned none of
+them. It returns them now, marked, and the gate judges each where it would judge a high finding: it
+blocks behind a lockfile, a `go.sum`, a `==` pin or a `go.mod` of `go 1.17` or later, is an advisory
+where a high one would be, and a [snapshot](configuration.md#known-findings) can hold it. It is not
+called high: each is listed with `(no severity score)`, and a count counts the two kinds apart, as in
+`17 finding(s) with no severity score (treated as blocking)` and `2 finding(s) (1 at or above high
+severity, 1 with no severity score; treated as blocking)`. **Can turn a passing run red, Go projects
+most of all.**
+
+On the calibration projects no verdict moved: each of the twelve that gained findings already blocked on
+scored ones, and the four controls and wolfproof gained none. ktor-samples and spring-petclinic are not counted: osv-scanner stops on both (exit 127)
+under either dep-audit version.
+
+| Project | Findings with no score, now blocking |
+|---|---|
+| bitwarden | 10 |
+| pygoat | 8 |
+| gitea | 6 (Go) |
+| netbox, redash | 4 each |
+| juice-shop | 3 (`package.json` with no lockfile) |
+| dvcsharp-api | 2 (NuGet) |
+| node-express-realworld-example-app, vue-realworld-example-app | 2 each |
+| outline, railsgoat | 1 each |
+| kotlin-spring-realworld | none; 1 more advisory, as it has no lockfile |
+
 **After v1.20.0: a project with a `go.work` builds.** `build_check` ran `go build ./...` with
 `GOFLAGS=-mod=mod`, and the go command refuses `-mod=mod` in workspace mode, so every project with a
 `go.work` at its root blocked as build errors: `-mod may only be set to readonly or vendor when in

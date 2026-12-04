@@ -392,5 +392,7 @@ export function scanLockfiles(locks, { summarize, threshold = "high", run = spaw
   } catch (err) {
     return { error: err.message };
   }
-  return { findings: summaries.map((summary) => included.flatMap((b) => summary[b] || [])) };
+  // One with no severity score is not shown to be below the threshold: it is returned at any, marked, as
+  // dep-audit's check_dependencies returns it.
+  return { findings: summaries.map((summary) => [...included.flatMap((b) => summary[b] || []), ...(summary.unknown || []).map((f) => ({ ...f, unscored: true }))]) };
 }
