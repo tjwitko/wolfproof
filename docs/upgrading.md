@@ -1535,6 +1535,33 @@ blocks now, as a `go.sum`'s does. Can turn a passing run red.
 Each `go.mod`, a nested module's included, is judged on its own `go` line and for its own requires.
 A missing `go.sum` is not itself a finding.
 
+**After v1.20.0: an advisory with no severity score blocks where a high one would.** The controls move
+to dep-audit v1.2.0. Up to v1.1.0, dep-audit left an advisory with no CVSS score out of its findings
+at every threshold, and the Go vulnerability database scores none of its own: of the 25 advisories
+osv-scanner reports for `golang.org/x/net v0.20.0`, 17 have no score, and dep-audit returned none of
+them. It returns them now, marked, and the gate judges each where it would judge a high finding: it
+blocks behind a lockfile, a `go.sum`, a `==` pin or a `go.mod` of `go 1.17` or later, is an advisory
+where a high one would be, and a [snapshot](configuration.md#known-findings) can hold it. It is not
+called high: each is listed with `(no severity score)`, and a count that holds some says how many, as
+in `(1 with no severity score; treated as blocking)`. **Can turn a passing run red, Go projects most
+of all.**
+
+On the calibration projects no verdict moved: each of the twelve that gained findings already blocked on
+scored ones, and the four controls and wolfproof gained none. ktor-samples and spring-petclinic are not counted: osv-scanner stops on both (exit 127)
+under either dep-audit version.
+
+| Project | Findings with no score, now blocking |
+|---|---|
+| bitwarden | 10 |
+| pygoat | 8 |
+| gitea | 6 (Go) |
+| netbox, redash | 4 each |
+| juice-shop | 3 (`package.json` with no lockfile) |
+| dvcsharp-api | 2 (NuGet) |
+| node-express-realworld-example-app, vue-realworld-example-app | 2 each |
+| outline, railsgoat | 1 each |
+| kotlin-spring-realworld | none; 1 more advisory, as it has no lockfile |
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

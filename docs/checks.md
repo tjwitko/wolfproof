@@ -550,6 +550,13 @@ counts for its own requires, on its own `go` line; below 1.17, or for the standa
 A go.mod under `testdata/`, which the go command ignores, is not read, and a module a `replace` takes
 out of the build is not counted at the version it replaced.
 
+**No severity score:** an advisory with none is judged where a high one is: it blocks where a high CVE
+would, is an advisory where one would be, and a [snapshot](configuration.md#known-findings) can hold it.
+The Go vulnerability database scores none of its own, so in Go most advisories have no score. It is
+never called high: each is marked `(no severity score)` where it is listed, and a count that holds some
+says how many, as in `2 finding(s) at or above high severity (1 with no severity score; treated as
+blocking)`. This needs dep-audit v1.2.0 or later; an earlier one leaves them out.
+
 **Left out:** what git does not track under `.external_modules/` and `.terraform/`, where Checkov and
 Terraform download modules. Where git cannot say, the directories are left out by name, and an advisory
 names them (`deps-skipped-by-name`, not-checked, so it blocks in factory mode).

@@ -365,3 +365,22 @@ test("declaredNames counts peerDependencies only when asked", () => {
   assert.deepEqual(declaredNames(text, { peers: true }), ["lodash", "react"]);
   assert.equal(declaredNames("{", { peers: true }), null);
 });
+
+// An advisory with no severity score is not shown to be below the threshold. dep-audit bands it
+// "unknown", and the scan returned only the bands at or above the threshold, so a Go or npm advisory
+// with no CVSS was in no list. It is returned at any threshold now, marked, as dep-audit returns it.
+test("an advisory with no severity score is returned at any threshold, marked unscored", () => {
+  const result = {
+    source: { path: "/a/package-lock.json" },
+    packages: [{
+      package: { name: "lodash", version: "4.17.4", ecosystem: "npm" },
+      vulnerabilities: [{ id: "GHSA-scored", affected: [] }, { id: "GHSA-noscore", affected: [] }, { id: "GHSA-low", affected: [] }],
+      groups: [{ ids: ["GHSA-scored"], max_severity: "9.1" }, { ids: ["GHSA-noscore"], max_severity: "" }, { ids: ["GHSA-low"], max_severity: "2.0" }],
+    }],
+  };
+  const run = (bin, args, opts) => (bin === "osv-scanner" ? { status: 1, stdout: JSON.stringify({ results: [result] }), stderr: "" } : spawnSync(bin, args, opts));
+  for (const threshold of ["high", "critical"]) {
+    const r = scanLockfiles(["/a/package-lock.json"], { summarize: childSummarizer(DEP_AUDIT, { run }), threshold, run });
+    assert.deepEqual(r.findings[0].map((f) => [f.id, f.unscored === true]), [["GHSA-scored", false], ["GHSA-noscore", true]], threshold);
+  }
+});
