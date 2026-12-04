@@ -78,6 +78,9 @@ export function goModPins(projectDir, { skip = new Set() } = {}) {
     }
     for (const e of entries) {
       if (SKIP_DIRS.has(e.name)) continue;
+      // The go command ignores a testdata directory: a go.mod there is a test's fixture, not a module
+      // the project builds.
+      if (e.name === "testdata" && e.isDirectory()) continue;
       const full = path.join(dir, e.name);
       if (skip.has(full)) continue;
       if (e.isDirectory()) walk(full);

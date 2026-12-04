@@ -135,7 +135,7 @@ test("go.mod is read the way the go command writes it", () => {
   assert.equal(goModPinned(pins, { ecosystem: "PyPI", package: "example.com/a", version: "1.0.0" }), false);
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "gomod-walk-")));
   try {
-    for (const [rel, t] of Object.entries({ "go.mod": "module a\n\ngo 1.16\n", "x/go.mod": "module b\n\ngo 1.21\n\nrequire example.com/z v1.0.0\n", "node_modules/m/go.mod": "module c\n\ngo 1.22\n\nrequire example.com/q v1.0.0\n" })) {
+    for (const [rel, t] of Object.entries({ "go.mod": "module a\n\ngo 1.16\n", "x/go.mod": "module b\n\ngo 1.21\n\nrequire example.com/z v1.0.0\n", "node_modules/m/go.mod": "module c\n\ngo 1.22\n\nrequire example.com/q v1.0.0\n", "x/testdata/mod/go.mod": "module d\n\ngo 1.22\n\nrequire example.com/vuln v1.0.0\n" })) {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       writeFileSync(path.join(dir, rel), t);
     }
