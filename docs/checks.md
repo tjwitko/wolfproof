@@ -763,6 +763,14 @@ Validator: `build_check`.
 
 **Covers:** Python, JavaScript, Go.
 
+Go is built in the official `golang` image for the `go` line of the root `go.mod` (and `go.work`):
+the newest Go release line when the line asks for that or an older one, and exactly the version it
+names when it asks for a newer one. A `go` line that is not a release number, or names a Go with no
+image, is a check that could not run. The project is mounted read-only and built in a copy, so
+`go mod tidy` and `go build` write nothing into it. A copy that cannot be made whole, such as one with a
+file or directory the container cannot read, or a file that changes while it is copied, is a check that
+could not run: nothing is built ([troubleshooting](troubleshooting.md)).
+
 **Left out:** modules a tool downloaded into the project: a file under `.external_modules/` that git
 does not track, and, for the undefined-names pass, under `.terraform/`. A file git tracks there is
 the project's own and is read, in a submodule too. Outside a git repository both directories are left out. In a
