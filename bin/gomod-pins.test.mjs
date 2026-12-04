@@ -14,8 +14,8 @@ import { parseGoMod, prunedGoLine, goModPins, goModPinned } from "../agent/gomod
 const CLI = fileURLToPath(new URL("./validate.mjs", import.meta.url));
 
 // osv-scanner's part, with no network: every go.mod's requires and replacements, as osv-scanner reads
-// them (a module replaced by a version is reported at the replacement), and the standard library at the
-// go line's version. A high finding in any module whose path holds "vuln", and in the standard library.
+// them (a module replaced by a version is reported at the replacement, one replaced by a directory not at
+// all, as osv-scanner 2.4 does), and the standard library at the go line's version. A high finding in any module whose path holds "vuln", and in the standard library.
 const STUB = `#!/usr/bin/env node
 const fs = require("fs"), path = require("path");
 const args = process.argv.slice(2);
@@ -30,6 +30,7 @@ const results = files.map((f) => {
   const req = new Map();
   for (const m of t.matchAll(/^\\s*(?:require\\s+)?([a-z0-9.]+\\/[\\w./-]+)\\s+(v[\\w.+-]+)\\s*$/gm)) req.set(m[1], m[2]);
   for (const m of t.matchAll(/^\\s*(?:replace\\s+)?([a-z0-9.]+\\/[\\w./-]+)(?:\\s+v\\S+)?\\s+=>\\s+([a-z0-9.]+\\/[\\w./-]+)\\s+(v[\\w.+-]+)\\s*$/gm)) { req.delete(m[1]); req.set(m[2], m[3]); }
+  for (const m of t.matchAll(/^\\s*(?:replace\\s+)?([a-z0-9.]+\\/[\\w./-]+)(?:\\s+v\\S+)?\\s+=>\\s+\\.{1,2}\\/\\S*\\s*$/gm)) req.delete(m[1]);
   const go = /^go\\s+(\\S+)/m.exec(t);
   const pkgs = [...req].map(([n, v]) => of(n, v.replace(/^v/, "")));
   if (go) pkgs.push(of("stdlib", go[1]));
@@ -91,6 +92,34 @@ test("an indirect require, one in a block, and a replacement's version block, th
   assert.match(replaced.findings, /STUB-example-com-vulnfork/);
 });
 
+test("a module a replace takes out of the build does not make another go.mod's finding block, through the CLI", () => {
+  // osv-scanner reports a replaced module at its replacement or not at all, so a finding at the replaced
+  // version comes from another go.mod: here one below 1.17, which is an advisory.
+  for (const replace of ["replace example.com/vuln => ./local", "replace example.com/vuln v1.0.0 => ./local", "replace example.com/vuln => example.com/ok v1.0.1"]) {
+    const r = gate({
+      "go.mod": gomod("1.16", "require example.com/vuln v1.0.0\n"),
+      "svc/go.mod": `module example.com/svc\n\ngo 1.22\n\nrequire example.com/vuln v1.0.0\n\n${replace}\n`,
+      "svc/local/go.mod": "module example.com/vuln\n\ngo 1.22\n",
+    });
+    assert.equal(r.code, 0, `${replace}: ${r.out.slice(0, 900)}`);
+    assert.equal(r.findings, "", replace);
+    assert.match(r.advisories, /^check_dependencies: \d+ finding\(s\) at or above high severity — NOT BLOCKING: no lockfile/m, replace);
+  }
+  // What a replace builds instead still counts: the same module at the same vulnerable version, with or
+  // without the version it replaces, and another module at a vulnerable one.
+  for (const replace of ["replace example.com/vuln => example.com/vuln v1.0.0", "replace example.com/vuln v1.0.0 => example.com/vuln v1.0.0", "replace example.com/vuln => example.com/vulnfork v1.0.0"]) {
+    const r = gate({ "go.mod": gomod("1.22", `require example.com/vuln v1.0.0\n\n${replace}\n`) });
+    assert.equal(r.code, 1, `${replace}: ${r.out.slice(0, 900)}`);
+    assert.match(r.findings, /STUB-example-com-vuln/, replace);
+  }
+  // A replace of another version leaves the required one in the build.
+  const other = gate({
+    "go.mod": gomod("1.16", "require example.com/vuln v1.0.0\n"),
+    "svc/go.mod": "module example.com/svc\n\ngo 1.22\n\nrequire example.com/vuln v1.0.0\n\nreplace example.com/vuln v0.9.0 => ./local\n",
+  });
+  assert.equal(other.code, 1, other.out.slice(0, 900));
+});
+
 test("a go.mod below go 1.17, or with no go line, stays an advisory, through the CLI", () => {
   for (const goLine of ["1.16", "1.12", null]) {
     const r = gate({ "go.mod": gomod(goLine, "require example.com/vuln v1.2.3\n") });
@@ -127,6 +156,7 @@ test("go.mod is read the way the go command writes it", () => {
   assert.equal(m.go, "1.22.0");
   assert.deepEqual(m.requires.map((r) => `${r.module}@${r.version}`), ["example.com/a@v1.0.0", "example.com/b@v0.1.0", "example.com/c@v2.0.0+incompatible"]);
   assert.deepEqual(m.replaces.map((r) => `${r.module}@${r.version}`), ["example.com/a2@v1.0.1"]);
+  assert.deepEqual(m.replaced.map((r) => `${r.module}@${r.version}`), ["example.com/a@v1.0.0", "example.com/d@null"]);
   assert.deepEqual(["1.17", "1.17.3", "1.22", "2.0"].map(prunedGoLine), [true, true, true, true]);
   assert.deepEqual(["1.16", "1.9", null, "", "x"].map(prunedGoLine), [false, false, false, false, false]);
   const pins = [{ manifest: "go.mod", versions: m.requires }];

@@ -8,9 +8,10 @@
 // finding at one of them is authoritative. Below 1.17 go.mod does not list the whole build list, and
 // stays as it was: an advisory, unless a go.sum is there.
 //
-// A `replace` directive that names a module version changes what builds to that version, so the
-// replacement is counted too: a finding reported at either is at a version this go.mod fixes. A
-// replacement by a directory is the project's own code and fixes nothing. Each go.mod, nested ones
+// A `replace` directive changes what builds: the module it replaces is not built at its required
+// version, so that version is not counted, and the replacement is, when it names a module version. A
+// replacement by a directory is the project's own code and fixes nothing. osv-scanner applies the
+// replacement the same way, so a finding at the replaced version can only come from another go.mod. Each go.mod, nested ones
 // included, is read on its own `go` line and counts for its own requires.
 import { readdirSync, readFileSync } from "fs";
 import path from "path";
@@ -28,9 +29,13 @@ export function prunedGoLine(v) {
   return Boolean(m) && (Number(m[1]) > 1 || (Number(m[1]) === 1 && Number(m[2]) >= 17));
 }
 
-/** A go.mod's text read into { go, requires: [{ module, version }], replaces: [{ module, version }] }. */
+/**
+ * A go.mod's text read into { go, requires: [{ module, version }], replaces: [{ module, version }],
+ * replaced: [{ module, version }] }: `replaces` what a replace builds instead, `replaced` what it
+ * replaces, `version` null where it replaces every version.
+ */
 export function parseGoMod(text) {
-  const out = { go: null, requires: [], replaces: [] };
+  const out = { go: null, requires: [], replaces: [], replaced: [] };
   const lines = String(text).replace(/\/\*[\s\S]*?\*\//g, "").split(/\r?\n/);
   let block = null;
   const strip = (l) => l.replace(/\/\/.*$/, "").trim();
@@ -40,7 +45,9 @@ export function parseGoMod(text) {
     if (verb === "require" && t.length >= 2) out.requires.push({ module: t[0], version: t[1] });
     if (verb === "replace") {
       const at = t.indexOf("=>");
-      const to = at >= 0 ? t.slice(at + 1) : [];
+      if (at < 1) return;
+      out.replaced.push({ module: t[0], version: at >= 2 ? t[1] : null });
+      const to = t.slice(at + 1);
       // `old [v] => new v`: a module version. `old [v] => ./dir`: a directory, which fixes no version.
       if (to.length >= 2) out.replaces.push({ module: to[0], version: to[1] });
     }
@@ -95,7 +102,8 @@ export function goModPins(projectDir, { skip = new Set() } = {}) {
         }
         const mod = parseGoMod(text);
         if (!prunedGoLine(mod.go)) continue;
-        out.push({ manifest: path.relative(projectDir, full).split(path.sep).join("/"), versions: [...mod.requires, ...mod.replaces] });
+        const built = mod.requires.filter((r) => !mod.replaced.some((x) => x.module === r.module && (x.version === null || plain(x.version) === plain(r.version))));
+        out.push({ manifest: path.relative(projectDir, full).split(path.sep).join("/"), versions: [...built, ...mod.replaces] });
       }
     }
   };
