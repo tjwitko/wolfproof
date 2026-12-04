@@ -1500,6 +1500,41 @@ read (a `.deps.json`, an SBOM) is judged as before.
 
 ### After v1.20.0
 
+**After v1.20.0: a CVE in a requirement pinned with `==` blocks without a lockfile.** With no lockfile
+in the project, every high or critical finding in a `requirements.txt` was an advisory, on the grounds
+that osv-scanner resolves what the requirements require to versions no install produces. That is true
+of what the pins require, not of the pins: pip installs exactly the version `==` names, so a
+requirements file holding `pg8000==1.31.2`, with two high advisories fixed in 1.31.5, passed. A
+finding in a package some requirements file pins at the version it is in now blocks, and a
+[snapshot](configuration.md#known-findings) can hold it; the rest stay in the advisory, which names
+them. Can turn a passing run red.
+
+| `requirements.txt`, no lockfile | v1.20.0 | now |
+|---|---|---|
+| `pg8000==1.31.2` (high advisories) | 0, both advisory | **1** |
+| `pkg[extra]==1.2.3; python_version >= "3.10"`, or `===1.2.3` | 0 | **1** on its findings |
+| `sphinx==4.0.0`, a finding in sphinx and one in what it requires | 0 | **1** on sphinx's; the other an advisory |
+| `pkg==1.2.*`, or `pkg>=1.2` | blocks as a file that does not pin | the same |
+
+A pin in a file osv-scanner does not read (`requirements/dev.txt`, a link, `jinja2 (==2.4.1)`) was an
+advisory too, and blocks the same way now.
+
+**After v1.20.0: a CVE in a module a `go.mod` requires blocks without a `go.sum`.** A `go.mod` was read
+like a manifest of ranges, so with no `go.sum` in the project its findings were an advisory: a `go.mod`
+requiring `golang.org/x/text v0.3.0`, which has high advisories, passed when the project had no Go files
+for the build check to build. From `go 1.17` on, a `go.mod` lists every module the build needs, indirect
+ones marked, at the version that builds, so a finding at a version one requires (or a `replace` names)
+blocks now, as a `go.sum`'s does. Can turn a passing run red.
+
+| `go.mod`, no `go.sum` | v1.20.0 | now |
+|---|---|---|
+| `go 1.17` or later, a finding in a required module, direct or `// indirect` | advisory | **blocks** |
+| `go 1.16` or earlier, or no `go` line | advisory | advisory |
+| a finding in the standard library, at the `go` line's version | advisory | advisory |
+
+Each `go.mod`, a nested module's included, is judged on its own `go` line and for its own requires.
+A missing `go.sum` is not itself a finding.
+
 **After v1.20.0: Go is built on the Go its go.mod asks for, and the build writes nothing into the
 project.** `build_check` built every Go project in `golang:1.22`, whose toolchain does not upgrade
 itself, so a `go.mod` asking for a newer Go blocked as build errors: `go.mod requires go >= 1.27.1

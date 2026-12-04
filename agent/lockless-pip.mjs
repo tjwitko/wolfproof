@@ -140,8 +140,9 @@ function shownLocation(d) {
 /**
  * Every requirements file to read: each requirements*.txt in the tree, a link to one, and each file one of
  * them names with `-r`. Returns [{ manifest, checked: [{ name, version, constrained }], pins: [{ name,
- * version }], unresolved: [text], pinned, unpinned: [{ name, shown }], unread? }], `pinned` the number of pins, `pins`
- * those osv-scanner does not read, `unpinned` every requirement that is not pinned (by `==`, `===` or a `-c`
+ * version }], exact: [{ name, version }], unresolved: [text], pinned, unpinned: [{ name, shown }], unread? }], `pinned` the number of pins, `pins`
+ * those osv-scanner does not read, `exact` every requirement pinned by `==` or `===` (extras and a marker
+ * included), `unpinned` every requirement that is not pinned (by `==`, `===` or a `-c`
  * pin) and installs from an index or a VCS ref that moves, and `unread` why the file, or which of its
  * lines, was not read.
  */
@@ -298,7 +299,7 @@ export function requirementsToCheck(projectDir) {
       out.push({ manifest, checked: [], pins: [], unresolved: [], pinned: 0, unpinned: [], unread: r.error });
       continue;
     }
-    const entry = { manifest, checked: [], pins: [], unresolved: [], pinned: 0, unpinned: [], ...(r.unread.length ? { unread: linesOf(r.unread, manifest) } : {}) };
+    const entry = { manifest, checked: [], pins: [], exact: [], unresolved: [], pinned: 0, unpinned: [], ...(r.unread.length ? { unread: linesOf(r.unread, manifest) } : {}) };
     const listed = new Set();
     const once = (list, key, value) => {
       if (listed.has(key)) return;
@@ -321,6 +322,7 @@ export function requirementsToCheck(projectDir) {
       const low = lowestPep440(spec);
       if (low.pinned) {
         entry.pinned++;
+        once(entry.exact, `e\0${key}\0${low.pinned}`, { name: d.name, version: low.pinned });
         if (!osvReads || spec.startsWith("(")) once(entry.pins, `p\0${key}\0${low.pinned}`, { name: d.name, version: low.pinned });
         continue;
       }
@@ -339,6 +341,16 @@ export function requirementsToCheck(projectDir) {
     out.push(entry);
   }
   return [...out, ...notRead.values()];
+}
+
+/**
+ * Whether a finding is in a package a requirements file pins to exactly the version the finding is at:
+ * that is the version pip installs for it, lockfile or not. `entries` are requirementsToCheck's.
+ */
+export function exactlyPinned(entries, f) {
+  if (f?.ecosystem !== "PyPI" || f.package == null || f.version == null) return false;
+  const key = normalName("PyPI", String(f.package));
+  return (entries || []).some((e) => (e.exact ?? []).some((p) => normalName("PyPI", p.name) === key && sameVersion(p.version, f.version)));
 }
 
 /**

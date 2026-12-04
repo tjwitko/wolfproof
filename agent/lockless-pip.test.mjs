@@ -70,7 +70,7 @@ test("every requirements file, its -r includes and -c pins, markers and extras",
   };
   const got = inDir(files, requirementsToCheck);
   assert.deepEqual(got.map((e) => e.manifest), ["requirements.txt", "svc/requirements-dev.txt", "svc/base.txt"]);
-  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0, pins: [], unpinned: [{ name: "flask", shown: "flask>=0.1" }, { name: "jinja2", shown: "jinja2" }] });
+  assert.deepEqual(got[0], { manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], unresolved: ["jinja2"], pinned: 0, pins: [], exact: [], unpinned: [{ name: "flask", shown: "flask>=0.1" }, { name: "jinja2", shown: "jinja2" }] });
   // The -c pin is the version checked; the marker and the extras are read as the requirement's.
   assert.deepEqual(got[1].checked, [{ name: "requests", version: "2.0.0", constrained: true }, { name: "werkzeug", version: "0.5", constrained: false }]);
   assert.deepEqual(got[1].unresolved, ["idna<2", "lib @ git+https://github.com/corp/lib.git@v1"]);
@@ -96,7 +96,7 @@ test("a constraint applies to every file the same install reads, and a file read
   const constraints = { "constraints.txt": "urllib3==1.26.18\n" };
   // Named by the root, for a file the root includes; through two includes; and the other way up.
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\n-c constraints.txt\n", "base.txt": "urllib3>=1.0\n" }, "base.txt").checked, [U("1.26.18", true)]);
-  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0, pins: [], unpinned: [] });
+  assert.deepEqual(at({ ...constraints, "requirements.txt": "-r a.txt\n-c constraints.txt\n", "a.txt": "-r b.txt\n", "b.txt": "urllib3\n" }, "b.txt"), { manifest: "b.txt", checked: [U("1.26.18", true)], unresolved: [], pinned: 0, pins: [], exact: [], unpinned: [] });
   assert.deepEqual(at({ ...constraints, "requirements.txt": "-r base.txt\nurllib3>=1.0\n", "base.txt": "-c constraints.txt\n" }, "requirements.txt").checked, [U("1.26.18", true)]);
   // Installed under a constraint by one file, and without it by another or on its own: both.
   assert.deepEqual(at({ ...constraints, "requirements-dev.txt": "-r requirements.txt\n-c constraints.txt\n", "requirements.txt": "urllib3>=1.0\n" }, "requirements.txt").checked.map((c) => c.version).sort(), ["1.0", "1.26.18"]);
@@ -270,7 +270,7 @@ test("a directory of the project is its own code, and another path, a URL and a 
 
 test("a requirements.txt that is a link is read where it leads into the project, and named where not", () => {
   const got = linked({ "real/deps.txt": "jinja2==2.4.1\nflask>=0.1\nidna\n" }, { "requirements.txt": "real/deps.txt" });
-  assert.deepEqual(got, [{ manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], pins: [{ name: "jinja2", version: "2.4.1" }], unresolved: ["idna"], pinned: 1, unpinned: [{ name: "flask", shown: "flask>=0.1" }, { name: "idna", shown: "idna" }] }]);
+  assert.deepEqual(got, [{ manifest: "requirements.txt", checked: [{ name: "flask", version: "0.1", constrained: false }], pins: [{ name: "jinja2", version: "2.4.1" }], exact: [{ name: "jinja2", version: "2.4.1" }], unresolved: ["idna"], pinned: 1, unpinned: [{ name: "flask", shown: "flask>=0.1" }, { name: "idna", shown: "idna" }] }]);
   // What it names is beside the link, as pip reads it.
   const named = linked({ "real/deps.txt": "-r base.txt\n", "base.txt": "flask>=1\n", "real/base.txt": "flask>=9\n" }, { "requirements.txt": "real/deps.txt" });
   assert.deepEqual(named.map((e) => [e.manifest, e.checked.map((c) => c.version)]), [["requirements.txt", []], ["base.txt", ["1"]]]);
