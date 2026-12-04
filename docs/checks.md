@@ -767,7 +767,8 @@ Go is built in the official `golang` image for the `go` line of the root `go.mod
 the newest Go release line when the line asks for that or an older one, and exactly the version it
 names when it asks for a newer one. A `go` line that is not a release number, or names a Go with no
 image, is a check that could not run. The project is mounted read-only and built in a copy, so
-`go mod tidy` and `go build` write nothing into it.
+`go mod tidy` and `go build` write nothing into it. A copy that cannot be made whole, such as one with a
+file or directory the container cannot read, is a check that could not run: nothing is built.
 
 **Left out:** modules a tool downloaded into the project: a file under `.external_modules/` that git
 does not track, and, for the undefined-names pass, under `.terraform/`. A file git tracks there is

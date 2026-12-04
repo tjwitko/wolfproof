@@ -130,7 +130,9 @@ test("build_check mounts the project read-only and builds a copy", () => {
       const run = calls()[1];
       assert.ok(run.includes(`-v ${dir}:/src:ro `), run);
       assert.doesNotMatch(run, /-w \/src\b/);
-      assert.match(run, /tar -C \/src .*\| tar -C \/work -xf - && cd \/work && /);
+      // Every step of the copy succeeds or the build does not start: no pipe, and no `;` before the build.
+      assert.match(run, /\{ mkdir \/work && tar -C \/src .* -cf \/tmp\/project\.tar \. && tar -C \/work -xf \/tmp\/project\.tar && .*cd \/work; \} \|\| \{ .*exit 97; \}; /);
+      assert.doesNotMatch(run, /\| tar/);
     })
   );
 });
@@ -164,4 +166,91 @@ test("a version with no image is could-not-run, not build errors", () => {
       rmSync(bin, { recursive: true, force: true });
     }
   });
+});
+
+// The container's script, run for real: a fake `docker` runs the `sh -c` script it is given here,
+// with /src the mounted project, /work and /tmp in a directory of its own, and its working directory
+// standing in for the image's /go, which holds no module. A fake `go` builds a directory holding a
+// go.mod, fails on one holding broken.go, and in a directory with no go.mod fails as the real one does.
+const RUNNING_DOCKER = `#!/usr/bin/env node
+const fs = require("fs"), path = require("path"), os = require("os"), cp = require("child_process");
+const a = process.argv.slice(2);
+if (a[0] !== "run") process.exit(0);
+const src = a[a.indexOf("-v") + 1].replace(/:\\/src:ro$/, "");
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "ctr-"));
+const work = process.env.FAKE_NO_WORK ? path.join(root, "missing", "work") : path.join(root, "work");
+fs.mkdirSync(path.join(root, "tmp"));
+const script = a[a.length - 1].split("/tmp/").join(path.join(root, "tmp") + "/").split("/work").join(work).split("/src").join(src);
+const r = cp.spawnSync("sh", ["-c", script], { cwd: root, stdio: "inherit" });
+cp.spawnSync("chmod", ["-R", "u+rwx", root]);
+try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+process.exit(r.status ?? 1);
+`;
+const FAKE_GO = `#!/bin/sh
+case "$1" in
+  mod) exit 0 ;;
+  build)
+    [ -f go.mod ] || { echo "go: directory prefix . does not contain main module or its selected dependencies" >&2; exit 1; }
+    [ -f broken.go ] && { echo "./broken.go:3:1: syntax error: unexpected }" >&2; exit 1; }
+    exit 0 ;;
+esac
+exit 0
+`;
+function withRunningDocker(env, fn) {
+  const bin = mkdtempSync(path.join(tmpdir(), "rundocker-"));
+  writeFileSync(path.join(bin, "docker"), RUNNING_DOCKER, { mode: 0o755 });
+  writeFileSync(path.join(bin, "go"), FAKE_GO, { mode: 0o755 });
+  const saved = { PATH: process.env.PATH, FAKE_NO_WORK: process.env.FAKE_NO_WORK };
+  process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
+  if (env.FAKE_NO_WORK) process.env.FAKE_NO_WORK = "1";
+  try {
+    return fn();
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.FAKE_NO_WORK === undefined) delete process.env.FAKE_NO_WORK;
+    else process.env.FAKE_NO_WORK = saved.FAKE_NO_WORK;
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+const GOMOD = "module example.com/x\n\ngo 1.27\n";
+
+test("the container's script builds a copy, and a build error in it is still build errors", () => {
+  project({ "go.mod": GOMOD, "main.go": MAIN }, (dir) => withRunningDocker({}, () => assert.match(buildCheck(dir), /^go build: OK$/m)));
+  project({ "go.mod": GOMOD, "main.go": MAIN, "broken.go": "package main\n\n}\n" }, (dir) =>
+    withRunningDocker({}, () => {
+      const out = buildCheck(dir);
+      assert.match(out, /go BUILD ERRORS:\n.*broken\.go:3:1: syntax error/);
+      assert.ok(!out.includes(UNAVAILABLE), out);
+    })
+  );
+});
+
+test("a project the container could not copy whole is could-not-run, not a pass of what was copied", (t) => {
+  if (process.getuid?.() === 0) return t.skip("root reads a directory with no permissions");
+  // tar cannot read the directory, and the copy is partial: a build of it said nothing of what is in there.
+  project({ "go.mod": GOMOD, "main.go": MAIN, "locked/l.go": "package locked\n" }, (dir) => {
+    chmodSync(path.join(dir, "locked"), 0o000);
+    try {
+      withRunningDocker({}, () => {
+        const out = buildCheck(dir);
+        assert.doesNotMatch(out, /go build: OK/);
+        assert.doesNotMatch(out, /BUILD ERRORS/);
+        assert.ok(unavailableCheckers(out).some((l) => /the project could not be copied into the Go container, so the Go build did not run/.test(l)), out);
+      });
+    } finally {
+      chmodSync(path.join(dir, "locked"), 0o755);
+    }
+  });
+});
+
+test("a copy step that fails before the build is could-not-run, not build errors from another directory", () => {
+  // mkdir /work fails: the build must not go on in the image's own directory, where it fails as the
+  // project's build errors.
+  project({ "go.mod": GOMOD, "main.go": MAIN }, (dir) =>
+    withRunningDocker({ FAKE_NO_WORK: true }, () => {
+      const out = buildCheck(dir);
+      assert.doesNotMatch(out, /BUILD ERRORS|does not contain main module/);
+      assert.ok(unavailableCheckers(out).some((l) => /the project could not be copied into the Go container, so the Go build did not run/.test(l)), out);
+    })
+  );
 });
