@@ -213,6 +213,7 @@ case "$1" in
     fi
     exit 1 ;;
   build)
+    [ -n "$FAKE_GO_LOG" ] && printf '%s\\n' "$@" >> "$FAKE_GO_LOG"
     [ -n "$FAKE_GO_EXIT" ] && { echo "a build step exited $FAKE_GO_EXIT" >&2; exit "$FAKE_GO_EXIT"; }
     if [ -f go.work ]; then
       case "$GOFLAGS" in *-mod=mod*) echo 'go: -mod may only be set to readonly or vendor when in workspace mode, but it is set to "mod"' >&2; exit 1 ;; esac
@@ -243,7 +244,7 @@ function withRunningDocker(env, fn) {
   const bin = mkdtempSync(path.join(tmpdir(), "rundocker-"));
   writeFileSync(path.join(bin, "docker"), RUNNING_DOCKER, { mode: 0o755 });
   writeFileSync(path.join(bin, "go"), FAKE_GO, { mode: 0o755 });
-  const names = ["FAKE_NO_WORK", "FAKE_GO_EXIT"];
+  const names = ["FAKE_NO_WORK", "FAKE_GO_EXIT", "FAKE_GO_LOG"];
   const saved = { PATH: process.env.PATH, ...Object.fromEntries(names.map((n) => [n, process.env[n]])) };
   process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
   for (const n of names) if (env[n] !== undefined) process.env[n] = String(env[n]);
@@ -323,14 +324,36 @@ const WORKSPACE = {
   "b/b.go": "package b\n\nfunc F() {}\n",
 };
 
+// The build_check output, and the module directories the go builds were given, relative to the copy:
+// "go build: OK" alone cannot tell a build of every module from a build of one.
+function buildWithArgs(dir) {
+  const logDir = mkdtempSync(path.join(tmpdir(), "goargs-"));
+  const log = path.join(logDir, "args");
+  try {
+    return withRunningDocker({ FAKE_GO_LOG: log }, () => {
+      const out = buildCheck(dir);
+      const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n") : [];
+      const built = lines.map((l) => l.match(/\/work\/(.+)\/\.\.\.$/)?.[1]).filter(Boolean).sort();
+      return { out, built };
+    });
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
+}
+
 test("a go.work project builds each module it uses, with no -mod flag and no go.sum", () => {
-  project(WORKSPACE, (dir) => withRunningDocker({}, () => {
-    const out = buildCheck(dir);
+  project(WORKSPACE, (dir) => {
+    const { out, built } = buildWithArgs(dir);
     assert.match(out, /^go build: OK$/m, out);
     assert.doesNotMatch(out, /BUILD ERRORS|-mod may only be set/);
-  }));
+    assert.deepEqual(built, ["a", "b"]);
+  });
   // One `use` line, the form without brackets.
-  project({ ...WORKSPACE, "go.work": "go 1.27\n\nuse ./a\nuse ./b\n" }, (dir) => withRunningDocker({}, () => assert.match(buildCheck(dir), /^go build: OK$/m)));
+  project({ ...WORKSPACE, "go.work": "go 1.27\n\nuse ./a\nuse ./b\n" }, (dir) => {
+    const { out, built } = buildWithArgs(dir);
+    assert.match(out, /^go build: OK$/m);
+    assert.deepEqual(built, ["a", "b"]);
+  });
 });
 
 test("a build error in a module a go.work uses is still build errors", () => {
@@ -372,7 +395,11 @@ test("a module directory with a space in its name is one directory to the build"
     "b/go.mod": WORKSPACE["b/go.mod"],
     "b/b.go": WORKSPACE["b/b.go"],
   };
-  project(files, (dir) => withRunningDocker({}, () => assert.match(buildCheck(dir), /^go build: OK$/m)));
+  project(files, (dir) => {
+    const { out, built } = buildWithArgs(dir);
+    assert.match(out, /^go build: OK$/m);
+    assert.deepEqual(built, ["b", "my app"]);
+  });
 });
 
 test("a go.work module that is one main package builds, and a compile error in it is still named", () => {
