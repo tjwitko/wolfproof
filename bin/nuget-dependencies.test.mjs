@@ -98,7 +98,8 @@ test("Paket's files, and a project file that does not parse, are named and block
 test("what a project's other packages report does not count NuGet's, through the CLI", () => {
   const lock = JSON.stringify({ name: "a", version: "1.0.0", lockfileVersion: 3, packages: { "": { name: "a", version: "1.0.0", dependencies: { lodash: "4.17.4" } }, "node_modules/lodash": { version: "4.17.4", resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.4.tgz", integrity: "sha512-x" } } });
   const r = gate({ "package.json": '{"name":"a","version":"1.0.0","dependencies":{"lodash":"4.17.4"}}\n', "package-lock.json": lock, "Api/Api.csproj": API });
-  const other = r.findings.find((f) => /^check_dependencies: \d+ finding\(s\) at or above high severity(?: |:)\n?/.test(f) && /lodash/.test(f));
+  // Any form of the count: lodash@4.17.4 has advisories with no severity score as well as high ones.
+  const other = r.findings.find((f) => /^check_dependencies: \d+ finding\(s\)[ :(]/.test(f) && /lodash/.test(f));
   assert.ok(other, r.findings.join("\n"));
   assert.doesNotMatch(other, /NuGet|Newtonsoft|"counts"|unclassifiedFindings|packagesWithFindings/);
   assert.match(r.findings.join("\n"), CVE);
