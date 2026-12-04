@@ -7,11 +7,11 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.20.0
-  terraform-guard  v1.1.3  node_modules @tjwitko/terraform-guard-mcp
-  dep-audit        v1.0.4  node_modules @tjwitko/dep-audit-mcp
+wolfproof 1.21.0
+  terraform-guard  v1.2.0  node_modules @tjwitko/terraform-guard-mcp
+  dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
-  identity-guard   v1.0.4  node_modules @tjwitko/identity-guard-mcp
+  identity-guard   v1.0.5  node_modules @tjwitko/identity-guard-mcp
 tools on PATH
   node             26.5.1
   go               1.27.1
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.20.0
-- uses: tjwitko/wolfproof@v1.20.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.21.0
+- uses: tjwitko/wolfproof@v1.21.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.20.0
+npm install --save-dev github:tjwitko/wolfproof#v1.21.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -1498,9 +1498,9 @@ and lockfiles but not central package management, and its NuGet findings blocked
 project had some lockfile. A package this scan judges at a version is now this scan's. What it does not
 read (a `.deps.json`, an SBOM) is judged as before.
 
-### After v1.20.0
+### In v1.21.0
 
-**After v1.20.0: a CVE in a requirement pinned with `==` blocks without a lockfile.** With no lockfile
+**In v1.21.0: a CVE in a requirement pinned with `==` blocks without a lockfile.** With no lockfile
 in the project, every high or critical finding in a `requirements.txt` was an advisory, on the grounds
 that osv-scanner resolves what the requirements require to versions no install produces. That is true
 of what the pins require, not of the pins: pip installs exactly the version `==` names, so a
@@ -1519,7 +1519,7 @@ them. Can turn a passing run red.
 A pin in a file osv-scanner does not read (`requirements/dev.txt`, a link, `jinja2 (==2.4.1)`) was an
 advisory too, and blocks the same way now.
 
-**After v1.20.0: a CVE in a module a `go.mod` requires blocks without a `go.sum`.** A `go.mod` was read
+**In v1.21.0: a CVE in a module a `go.mod` requires blocks without a `go.sum`.** A `go.mod` was read
 like a manifest of ranges, so with no `go.sum` in the project its findings were an advisory: a `go.mod`
 requiring `golang.org/x/text v0.3.0`, which has high advisories, passed when the project had no Go files
 for the build check to build. From `go 1.17` on, a `go.mod` lists every module the build needs, indirect
@@ -1535,7 +1535,7 @@ blocks now, as a `go.sum`'s does. Can turn a passing run red.
 Each `go.mod`, a nested module's included, is judged on its own `go` line and for its own requires.
 A missing `go.sum` is not itself a finding.
 
-**After v1.20.0: Go is built on the Go its go.mod asks for, and the build writes nothing into the
+**In v1.21.0: Go is built on the Go its go.mod asks for, and the build writes nothing into the
 project.** `build_check` built every Go project in `golang:1.22`, whose toolchain does not upgrade
 itself, so a `go.mod` asking for a newer Go blocked as build errors: `go.mod requires go >= 1.27.1
 (running go 1.22.12)`. Go 1.22 reached end of life in February 2025. The image is now the newest Go
@@ -1556,7 +1556,7 @@ project. The gate was editing the project it judged, and then blocked on its own
 with a module in a subdirectory, `go mod tidy` rewrote the root `go.mod`, and the run failed as
 uncommitted work it had written itself. It is mounted read-only and built in a copy now.
 
-**After v1.20.0: an advisory with no severity score blocks where a high one would.** The controls move
+**In v1.21.0: an advisory with no severity score blocks where a high one would.** The controls move
 to dep-audit v1.2.0. Up to v1.1.0, dep-audit left an advisory with no CVSS score out of its findings
 at every threshold, and the Go vulnerability database scores none of its own: of the 25 advisories
 osv-scanner reports for `golang.org/x/net v0.20.0`, 17 have no score, and dep-audit returned none of
@@ -1584,7 +1584,7 @@ under either dep-audit version.
 | outline, railsgoat | 1 each |
 | kotlin-spring-realworld | none; 1 more advisory, as it has no lockfile |
 
-**After v1.20.0: a project with a `go.work` builds.** `build_check` ran `go build ./...` with
+**In v1.21.0: a project with a `go.work` builds.** `build_check` ran `go build ./...` with
 `GOFLAGS=-mod=mod`, and the go command refuses `-mod=mod` in workspace mode, so every project with a
 `go.work` at its root blocked as build errors: `-mod may only be set to readonly or vendor when in
 workspace mode`. With a `go.work`, each module it uses is now built, with no `-mod` flag; without one,
@@ -1597,7 +1597,7 @@ the build is as it was. Can turn a blocking run green.
 | a `go.work` the go command rejects | **blocks** | **blocks**, with go's own error |
 | no `go.work` | as before | as before |
 
-**After v1.20.0: a Go module that is one main package builds beside a directory of its own name.**
+**In v1.21.0: a Go module that is one main package builds beside a directory of its own name.**
 With no `-o`, `go build` writes a binary when what it builds is one main package, named after the last
 element of its import path, and fails when a directory of that name is where it would go: `go: build
 output "app" already exists and is a directory`. It fails before it compiles anything, so a project

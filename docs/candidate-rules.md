@@ -3076,7 +3076,7 @@ control that misbehaves, so no project was found that causes it.
 **Fixed:** an answer that is not the report of a scan (`planScanned: true` with its violations, or
 `ok`) is a check that could not run, exit 3, naming what came back.
 
-### 44. A requirement pinned with `==` read as a range when there is no lockfile — fixed after v1.20.0
+### 44. A requirement pinned with `==` read as a range when there is no lockfile — fixed in v1.21.0
 
 With no lockfile in the project, every high or critical finding in a requirements file was an
 advisory, because osv-scanner resolves what the requirements require to versions no install
@@ -3094,7 +3094,7 @@ version or a `${...}` does. A [snapshot](configuration.md#known-findings) can ho
 pinned packages require stays in the advisory, which names them. The reproduction above is exit 1 on
 both findings. The upgrade note has the cases.
 
-### 45. A `go.mod` read as a manifest of ranges when there is no `go.sum` — fixed after v1.20.0
+### 45. A `go.mod` read as a manifest of ranges when there is no `go.sum` — fixed in v1.21.0
 
 The same mechanism, in Go. With no `go.sum`, a high finding in a module a `go.mod` requires was an
 advisory ("may not be what installs"). From `go 1.17` on, a `go.mod` lists the whole build list,
@@ -3114,7 +3114,7 @@ which the go command ignores, is not read. Below `go 1.17`, and for the standard
 finding stays an advisory. The reproduction above is exit 1: 8 findings, the 6 high and 2 with no
 severity score (entry 46).
 
-### 46. An advisory with no severity score neither blocked nor was mentioned — fixed after v1.20.0
+### 46. An advisory with no severity score neither blocked nor was mentioned — fixed in v1.21.0
 
 dep-audit placed an advisory with no CVSS score in an "unknown" band and returned only high and
 above, and the gate said nothing about the rest, in its text or its `--json` report. The Go
