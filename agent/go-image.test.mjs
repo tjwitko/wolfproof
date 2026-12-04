@@ -195,6 +195,8 @@ case "$1" in
   list)
     if [ -f go.work ] && [ "$2" = -m ]; then
       uses | while IFS= read -r d; do [ -f "$d/go.mod" ] || { echo "go: cannot load module $d listed in go.work file: open $d/go.mod: no such file or directory" >&2; exit 1; }; done || exit 1
+      # A go.work with no use lists one module with no directory, as the real one does.
+      [ -n "$(uses)" ] || { case "$4" in *"{{if .Dir}}"*) ;; *) echo "/..." ;; esac; exit 0; }
       uses | while IFS= read -r d; do echo "$PWD/\${d#./}/..."; done
       exit 0
     fi
@@ -207,6 +209,7 @@ case "$1" in
       for a in "$@"; do
         case "$a" in
           ./...) [ -f go.mod ] || { echo "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies" >&2; exit 1; } ;;
+          /...) echo "pattern /...: directory prefix / does not contain modules listed in go.work or their selected dependencies" >&2; exit 1 ;;
           */...) d="\${a%/...}"; [ -f "$d/go.mod" ] || { echo "no module in $d" >&2; exit 1; }
                  [ -f "$d/broken.go" ] && { echo "$d/broken.go:3:1: syntax error: unexpected }" >&2; exit 1; }
                  built=1 ;;
