@@ -39,6 +39,14 @@ at its limit. If the suite is simply slow, set `WOLFPROOF_TEST_TIMEOUT` to a num
 finishes in; if it hangs, a longer limit only makes the wait longer. A run that passes says how long
 the suite took (`passed in 41s (limit 120s)`), which is the number to set the limit from.
 
+**`exit 3` and "the project could not be copied into the Go container, so the Go build did not run"**
+— the Go build copies the project inside its container and builds the copy, and the copy failed, so
+nothing was built. tar's own message follows. Two causes are common. A file or directory the container
+cannot read (`Permission denied`, `Cannot stat`): fix its permissions, or keep it out of the project.
+A file that changed while it was copied (`file changed as we read it`), as when an editor saves or a
+watcher writes during the run: run the gate again once nothing is writing to the tree. A partial copy
+is never built, so neither passes.
+
 **Every test file fails in CI, but passes locally** — the workflow did not install the project's own
 dependencies, so the suite could not load its imports. Add `npm ci` (or your language's equivalent)
 before the gate step.

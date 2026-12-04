@@ -190,6 +190,7 @@ const FAKE_GO = `#!/bin/sh
 case "$1" in
   mod) exit 0 ;;
   build)
+    [ -n "$FAKE_GO_EXIT" ] && { echo "a build step exited $FAKE_GO_EXIT" >&2; exit "$FAKE_GO_EXIT"; }
     [ -f go.mod ] || { echo "go: directory prefix . does not contain main module or its selected dependencies" >&2; exit 1; }
     [ -f broken.go ] && { echo "./broken.go:3:1: syntax error: unexpected }" >&2; exit 1; }
     exit 0 ;;
@@ -200,15 +201,18 @@ function withRunningDocker(env, fn) {
   const bin = mkdtempSync(path.join(tmpdir(), "rundocker-"));
   writeFileSync(path.join(bin, "docker"), RUNNING_DOCKER, { mode: 0o755 });
   writeFileSync(path.join(bin, "go"), FAKE_GO, { mode: 0o755 });
-  const saved = { PATH: process.env.PATH, FAKE_NO_WORK: process.env.FAKE_NO_WORK };
+  const names = ["FAKE_NO_WORK", "FAKE_GO_EXIT"];
+  const saved = { PATH: process.env.PATH, ...Object.fromEntries(names.map((n) => [n, process.env[n]])) };
   process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
-  if (env.FAKE_NO_WORK) process.env.FAKE_NO_WORK = "1";
+  for (const n of names) if (env[n] !== undefined) process.env[n] = String(env[n]);
   try {
     return fn();
   } finally {
     process.env.PATH = saved.PATH;
-    if (saved.FAKE_NO_WORK === undefined) delete process.env.FAKE_NO_WORK;
-    else process.env.FAKE_NO_WORK = saved.FAKE_NO_WORK;
+    for (const n of names) {
+      if (saved[n] === undefined) delete process.env[n];
+      else process.env[n] = saved[n];
+    }
     rmSync(bin, { recursive: true, force: true });
   }
 }
@@ -247,10 +251,22 @@ test("a copy step that fails before the build is could-not-run, not build errors
   // mkdir /work fails: the build must not go on in the image's own directory, where it fails as the
   // project's build errors.
   project({ "go.mod": GOMOD, "main.go": MAIN }, (dir) =>
-    withRunningDocker({ FAKE_NO_WORK: true }, () => {
+    withRunningDocker({ FAKE_NO_WORK: 1 }, () => {
       const out = buildCheck(dir);
       assert.doesNotMatch(out, /BUILD ERRORS|does not contain main module/);
       assert.ok(unavailableCheckers(out).some((l) => /the project could not be copied into the Go container, so the Go build did not run/.test(l)), out);
+    })
+  );
+});
+
+test("a build that exits 97 without the copy's line is build errors, not a copy that failed", () => {
+  // The code alone does not make a copy failure: a build step that exits 97 stays the project's.
+  project({ "go.mod": GOMOD, "main.go": MAIN }, (dir) =>
+    withRunningDocker({ FAKE_GO_EXIT: 97 }, () => {
+      const out = buildCheck(dir);
+      assert.match(out, /go BUILD ERRORS:\n.*a build step exited 97/);
+      assert.doesNotMatch(out, /could not be copied/);
+      assert.ok(!out.includes(UNAVAILABLE), out);
     })
   );
 });
