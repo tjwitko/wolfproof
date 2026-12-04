@@ -47,6 +47,14 @@ A file that changed while it was copied (`file changed as we read it`), as when 
 watcher writes during the run: run the gate again once nothing is writing to the tree. A partial copy
 is never built, so neither passes.
 
+**`go BUILD ERRORS`: "cannot load module … listed in go.work file", or "the go.work lists no
+modules"** — with a `go.work` at the root, the Go build builds each module it uses, as `go list -m`
+lists them, inside a copy of the project. The gate builds only what is inside the project: a `use`
+that points outside it (`use ../shared`) names a directory the copy does not have (`cannot load module
+/shared listed in go.work file`), and fails though the project builds on a machine that has the sibling. Bring the module into the project, or run the gate
+from the directory that holds both. A `go.work` with no `use` builds nothing, and is not a build that
+passed.
+
 **Every test file fails in CI, but passes locally** — the workflow did not install the project's own
 dependencies, so the suite could not load its imports. Add `npm ci` (or your language's equivalent)
 before the gate step.

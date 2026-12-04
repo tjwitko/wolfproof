@@ -186,12 +186,55 @@ cp.spawnSync("chmod", ["-R", "u+rwx", root]);
 try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
 process.exit(r.status ?? 1);
 `;
+// Under a go.work, as the real one: -mod=mod is refused, ./... names no module when the root has no
+// go.mod, \`go list -m\` prints each module the go.work uses, and a module's directory/... builds it.
+// As the real one, a build with no -o of one module that is one main package writes a binary named for
+// the module path's last element, and fails before compiling when a directory of that name is there.
 const FAKE_GO = `#!/bin/sh
+has_o=0; for a in "$@"; do [ "$a" = -o ] && has_o=1; done
+collides() {
+  [ "$has_o" = 1 ] && return 1
+  [ "$(find "$1" -name '*.go' | sed 's|/[^/]*$||' | sort -u | wc -l | tr -d ' ')" = 1 ] || return 1
+  grep -qs '^package main' "$1"/*.go || return 1
+  m=$(sed -n 's/^module[[:space:]]*//p' "$1/go.mod"); n="\${m##*/}"
+  [ -d "$n" ] || return 1
+  echo "go: build output \\"$n\\" already exists and is a directory" >&2
+}
+uses() { sed -n 's/^[[:space:]]*\\(use[[:space:]]\\{1,\\}\\)\\{0,1\\}"\\{0,1\\}\\(\\.\\/[^"]*[^"[:space:]]\\)"\\{0,1\\}[[:space:]]*$/\\2/p' go.work; }
 case "$1" in
   mod) exit 0 ;;
+  list)
+    if [ -f go.work ] && [ "$2" = -m ]; then
+      uses | while IFS= read -r d; do [ -f "$d/go.mod" ] || { echo "go: cannot load module $d listed in go.work file: open $d/go.mod: no such file or directory" >&2; exit 1; }; done || exit 1
+      # A go.work with no use lists one module with no directory, as the real one does.
+      [ -n "$(uses)" ] || { case "$4" in *"{{if .Dir}}"*) ;; *) echo "/..." ;; esac; exit 0; }
+      uses | while IFS= read -r d; do echo "$PWD/\${d#./}/..."; done
+      exit 0
+    fi
+    exit 1 ;;
   build)
+    [ -n "$FAKE_GO_LOG" ] && printf '%s\\n' "$@" >> "$FAKE_GO_LOG"
     [ -n "$FAKE_GO_EXIT" ] && { echo "a build step exited $FAKE_GO_EXIT" >&2; exit "$FAKE_GO_EXIT"; }
+    if [ -f go.work ]; then
+      case "$GOFLAGS" in *-mod=mod*) echo 'go: -mod may only be set to readonly or vendor when in workspace mode, but it is set to "mod"' >&2; exit 1 ;; esac
+      built=0
+      [ "$(printf '%s\\n' "$@" | grep -c '/[.][.][.]$')" = 1 ] && for a in "$@"; do
+        case "$a" in */...) d="\${a%/...}"; [ -n "$d" ] && [ "$d" != . ] && collides "$d" && exit 1 ;; esac
+      done
+      for a in "$@"; do
+        case "$a" in
+          ./...) [ -f go.mod ] || { echo "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies" >&2; exit 1; } ;;
+          /...) echo "pattern /...: directory prefix / does not contain modules listed in go.work or their selected dependencies" >&2; exit 1 ;;
+          */...) d="\${a%/...}"; [ -f "$d/go.mod" ] || { echo "no module in $d" >&2; exit 1; }
+                 [ -f "$d/broken.go" ] && { echo "$d/broken.go:3:1: syntax error: unexpected }" >&2; exit 1; }
+                 built=1 ;;
+        esac
+      done
+      [ "$built" = 1 ] || [ -f go.mod ] || { echo "no packages to build" >&2; exit 1; }
+      exit 0
+    fi
     [ -f go.mod ] || { echo "go: directory prefix . does not contain main module or its selected dependencies" >&2; exit 1; }
+    collides . && exit 1
     [ -f broken.go ] && { echo "./broken.go:3:1: syntax error: unexpected }" >&2; exit 1; }
     exit 0 ;;
 esac
@@ -201,7 +244,7 @@ function withRunningDocker(env, fn) {
   const bin = mkdtempSync(path.join(tmpdir(), "rundocker-"));
   writeFileSync(path.join(bin, "docker"), RUNNING_DOCKER, { mode: 0o755 });
   writeFileSync(path.join(bin, "go"), FAKE_GO, { mode: 0o755 });
-  const names = ["FAKE_NO_WORK", "FAKE_GO_EXIT"];
+  const names = ["FAKE_NO_WORK", "FAKE_GO_EXIT", "FAKE_GO_LOG"];
   const saved = { PATH: process.env.PATH, ...Object.fromEntries(names.map((n) => [n, process.env[n]])) };
   process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
   for (const n of names) if (env[n] !== undefined) process.env[n] = String(env[n]);
@@ -269,4 +312,119 @@ test("a build that exits 97 without the copy's line is build errors, not a copy 
       assert.ok(!out.includes(UNAVAILABLE), out);
     })
   );
+});
+
+// A go.work: two modules, one importing the other, and no go.sum. Under it, go refuses -mod=mod, and with
+// no go.mod at the root ./... names nothing; each module the go.work uses is built.
+const WORKSPACE = {
+  "go.work": "go 1.27\n\nuse (\n\t./a\n\t./b\n)\n",
+  "a/go.mod": "module example.com/a\n\ngo 1.27\n",
+  "a/main.go": 'package main\n\nimport "example.com/b"\n\nfunc main() { b.F() }\n',
+  "b/go.mod": "module example.com/b\n\ngo 1.27\n",
+  "b/b.go": "package b\n\nfunc F() {}\n",
+};
+
+// The build_check output, and the module directories the go builds were given, relative to the copy:
+// "go build: OK" alone cannot tell a build of every module from a build of one.
+function buildWithArgs(dir) {
+  const logDir = mkdtempSync(path.join(tmpdir(), "goargs-"));
+  const log = path.join(logDir, "args");
+  try {
+    return withRunningDocker({ FAKE_GO_LOG: log }, () => {
+      const out = buildCheck(dir);
+      const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n") : [];
+      const built = lines.map((l) => l.match(/\/work\/(.+)\/\.\.\.$/)?.[1]).filter(Boolean).sort();
+      return { out, built };
+    });
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
+}
+
+test("a go.work project builds each module it uses, with no -mod flag and no go.sum", () => {
+  project(WORKSPACE, (dir) => {
+    const { out, built } = buildWithArgs(dir);
+    assert.match(out, /^go build: OK$/m, out);
+    assert.doesNotMatch(out, /BUILD ERRORS|-mod may only be set/);
+    assert.deepEqual(built, ["a", "b"]);
+  });
+  // One `use` line, the form without brackets.
+  project({ ...WORKSPACE, "go.work": "go 1.27\n\nuse ./a\nuse ./b\n" }, (dir) => {
+    const { out, built } = buildWithArgs(dir);
+    assert.match(out, /^go build: OK$/m);
+    assert.deepEqual(built, ["a", "b"]);
+  });
+});
+
+test("a build error in a module a go.work uses is still build errors", () => {
+  project({ ...WORKSPACE, "b/broken.go": "package b\n\n}\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.match(out, /go BUILD ERRORS:\n.*b\/broken\.go:3:1: syntax error/);
+    assert.ok(!out.includes(UNAVAILABLE), out);
+  }));
+});
+
+test("a go.work go does not accept is build errors, not a build of nothing", () => {
+  // go list -m fails: nothing is built, and that is not OK.
+  project({ ...WORKSPACE, "go.work": "go 1.27\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.doesNotMatch(out, /go build: OK/);
+    assert.match(out, /go BUILD ERRORS/);
+  }));
+});
+
+test("a go.work go list rejects, or one that lists no module, is never a build that passed", () => {
+  // go list fails on a `use` directory with no go.mod: its status is kept, so nothing is called built.
+  project({ ...WORKSPACE, "go.work": "go 1.27\n\nuse (\n\t./a\n\t./missing\n)\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.doesNotMatch(out, /go build: OK/);
+    assert.match(out, /go BUILD ERRORS:\n.*cannot load module \.\/missing/);
+  }));
+  project({ ...WORKSPACE, "go.work": "go 1.27\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.doesNotMatch(out, /go build: OK/);
+    assert.match(out, /go BUILD ERRORS:\n.*wolfproof: the go\.work lists no modules/);
+  }));
+});
+
+test("a module directory with a space in its name is one directory to the build", () => {
+  const files = {
+    "go.work": 'go 1.27\n\nuse (\n\t"./my app"\n\t./b\n)\n',
+    "my app/go.mod": "module example.com/a\n\ngo 1.27\n",
+    "my app/main.go": WORKSPACE["a/main.go"],
+    "b/go.mod": WORKSPACE["b/go.mod"],
+    "b/b.go": WORKSPACE["b/b.go"],
+  };
+  project(files, (dir) => {
+    const { out, built } = buildWithArgs(dir);
+    assert.match(out, /^go build: OK$/m);
+    assert.deepEqual(built, ["b", "my app"]);
+  });
+});
+
+test("a go.work module that is one main package builds, and a compile error in it is still named", () => {
+  // `use ./a`, module example.com/a, one main package: with no -o, go writes the binary "a" where the
+  // directory a is, and fails on that before it compiles anything.
+  const files = {
+    "go.work": "go 1.27\n\nuse ./a\n",
+    "a/go.mod": "module example.com/a\n\ngo 1.27\n",
+    "a/main.go": "package main\n\nfunc main() {}\n",
+  };
+  project(files, (dir) => withRunningDocker({}, () => assert.match(buildCheck(dir), /^go build: OK$/m)));
+  project({ ...files, "a/broken.go": "package main\n\n}\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.match(out, /go BUILD ERRORS:\n.*a\/broken\.go:3:1: syntax error/);
+    assert.doesNotMatch(out, /already exists/);
+  }));
+});
+
+test("a module that is one main package builds beside a directory of its own name", () => {
+  // module example.com/app, main.go at the root, and an app/ directory with no Go in it.
+  const files = { "go.mod": "module example.com/app\n\ngo 1.27\n", "main.go": MAIN, "app/README": "notes\n" };
+  project(files, (dir) => withRunningDocker({}, () => assert.match(buildCheck(dir), /^go build: OK$/m)));
+  project({ ...files, "broken.go": "package main\n\n}\n" }, (dir) => withRunningDocker({}, () => {
+    const out = buildCheck(dir);
+    assert.match(out, /go BUILD ERRORS:\n.*broken\.go:3:1: syntax error/);
+    assert.doesNotMatch(out, /already exists/);
+  }));
 });
