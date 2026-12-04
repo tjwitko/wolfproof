@@ -1569,6 +1569,19 @@ the build is as it was. Can turn a blocking run green.
 | a `go.work` the go command rejects | **blocks** | **blocks**, with go's own error |
 | no `go.work` | as before | as before |
 
+**After v1.20.0: a Go module that is one main package builds beside a directory of its own name.**
+With no `-o`, `go build` writes a binary when what it builds is one main package, named after the last
+element of its import path, and fails when a directory of that name is where it would go: `go: build
+output "app" already exists and is a directory`. It fails before it compiles anything, so a project
+that builds blocked as build errors, and a project with a compile error was reported with this line in
+place of it. The build now writes to `-o /dev/null`. Can turn a blocking run green.
+
+| The project | v1.20.0 | now |
+|---|---|---|
+| module `example.com/app`, `main.go` at the root, an `app/` directory | **blocks**: `build output "app" already exists` | builds |
+| a `go.work` with `use ./a`, module `example.com/a`, one main package | **blocks** (`-mod may only be set …`) | builds |
+| the first, with a compile error | **blocks**, naming the directory | **blocks**, naming the compile error |
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
