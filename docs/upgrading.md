@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.21.0
+wolfproof 1.21.1
   terraform-guard  v1.2.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.21.0
-- uses: tjwitko/wolfproof@v1.21.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.21.1
+- uses: tjwitko/wolfproof@v1.21.1
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.21.0
+npm install --save-dev github:tjwitko/wolfproof#v1.21.1
 ```
 
 ## 3. Refresh what setup wrote
@@ -1610,9 +1610,9 @@ place of it. The build now writes to `-o /dev/null`. Can turn a blocking run gre
 | a `go.work` with `use ./a`, module `example.com/a`, one main package | **blocks** (`-mod may only be set …`) | builds |
 | the first, with a compile error | **blocks**, naming the directory | **blocks**, naming the compile error |
 
-### After v1.21.0
+### In v1.21.1
 
-**After v1.21.0: a batch Semgrep does not finish no longer costs the whole injection scan.** The
+**In v1.21.1: a batch Semgrep does not finish no longer costs the whole injection scan.** The
 injection check gives Semgrep the files 400 at a time and stops a call at 5 minutes. One stopped call
 made the whole check could-not-run, `semgrep did not finish within 300s; nothing was checked for
 injection`, and the findings of every batch that had finished were dropped. Now a stopped batch is
@@ -1634,7 +1634,7 @@ could-not-run line, and the first pass's findings and the files it left out are 
 A project that was could-not-run can now block, on findings the rest of the scan was never allowed to
 report. See [troubleshooting](troubleshooting.md) for what to do about a named file.
 
-**After v1.21.0: the first pass is minutes faster on minified JavaScript.** The rules that find the
+**In v1.21.1: the first pass is minutes faster on minified JavaScript.** The rules that find the
 project's helpers which inject (candidate rule #22) took every use of a parameter's name inside a
 function as a source. They now take the parameter where the definition declares it, and the taint
 flows from there. On a minified bundle, whose nested functions all call their parameters `e`, `t` and

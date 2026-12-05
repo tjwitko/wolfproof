@@ -1747,7 +1747,7 @@ Semgrep cannot tell from a real flow.
 summarised helper. Measured: Mastodon 700 to 775 seconds, Bitwarden 1,125 to 1,419, WebGoat 91 to 141,
 Gitea 565 to 875 — 10 to 55 per cent. The calibration workflow's five parts stay inside their hour.
 
-**After v1.21.0: the summary rules' source is the declared parameter.** They were written with
+**In v1.21.1: the summary rules' source is the declared parameter.** They were written with
 `pattern-inside` the definition and `$P` as the pattern, so every use of the parameter's name in the
 function was a source. On minified JavaScript, where every nested function names its parameters `e`,
 `t` and `n`, that cost minutes: flaskbb's 254 files did not finish the first pass in 5 minutes, and
