@@ -1643,9 +1643,9 @@ v1.21.0, by rule and place:
 - flaskbb was could-not-run at the 5-minute limit on v1.21.0. It now finishes in 145 s, and reports 3
   blocking findings and 15 advisories.
 - CTFd, with dozens of minified theme bundles, took 344 s, and now 168 s.
-- On the other 32, no finding appeared or went away. Together they took 6,256 s against 6,516 s; one
-  by one, from 1.4 times faster (WebGoat) to 1.3 times slower (Bitwarden, 1,377 s to 1,751 s). The two
-  runs were side by side on a machine at load 3 to 11, so the times are rough.
+- On the other 32, no finding appeared or went away.
+- Timed one after the other on a quiet machine, none of the 11 projects measured got slower: Bitwarden
+  1,392 s to 1,358 s, Gitea 852 s to 845 s, and Juice Shop and WebGoat about a fifth faster.
 
 One finding can go: a helper that overwrites its parameter before the sink (`cmd = "ls"` and then
 `os.system(cmd)`) was summarised as one that injects it, and a call to it with request data blocked. It
