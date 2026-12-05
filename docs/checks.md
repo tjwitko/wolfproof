@@ -497,7 +497,10 @@ cpp-httplib, Crow, Drogon.
 `sast` runs Semgrep with this project's own rules. Only the rules that trace data from an HTTP
 request to the dangerous call block. A URL whose scheme and host are fixed in the code, with request
 data only in the path, is not SSRF and is not reported. Neither `.semgrepignore` nor an inline
-`# nosemgrep` hides code from it.
+`# nosemgrep` hides code from it. Semgrep is given the files in batches, and a batch it does not
+finish in 5 minutes is split and tried again, with smaller batches after it. Files that still do not finish are named, with what
+the rest of the scan found, and the run exits 3
+([troubleshooting](troubleshooting.md)).
 
 **How it is calibrated.** The [calibration corpus](development.md#the-calibration-corpus) holds the
 rules to known answers at pinned commits:

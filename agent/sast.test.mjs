@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync, chmodSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
@@ -202,6 +202,157 @@ test("without semgrep, the code is reported as not checked, not as clean", () =>
     rmSync(bin, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// A batch semgrep does not finish. A stand-in semgrep on PATH: in the first pass it sleeps on a file
+// that says STALL_FIRST, and in a helper pass on one that says STALL_HOP (or FAKE_SEMGREP_SLOW_MS a
+// file, in either); it reports a command injection on a line that says INJECTED, and summarises
+// `def helper(cmd)` as a helper whose parameter reaches a shell. It logs how many files each call was
+// given.
+const FAKE_SEMGREP = `#!${process.execPath}
+const fs = require("fs");
+const args = process.argv.slice(2);
+const files = [];
+const configs = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--config") configs.push(args[++i]);
+  else if (["--timeout", "--max-target-bytes"].includes(args[i])) i++;
+  else if (!args[i].startsWith("-") && args[i] !== "scan") files.push(args[i]);
+}
+const hop = configs.some((c) => { try { return fs.readFileSync(c, "utf8").includes("hop1-"); } catch { return false; } });
+fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.length + "\\n");
+const texts = files.map((f) => fs.readFileSync(f, "utf8"));
+const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+if (texts.some((t) => t.includes(hop ? "STALL_HOP" : "STALL_FIRST"))) wait(10000);
+wait(files.length * Number(process.env.FAKE_SEMGREP_SLOW_MS || 0));
+const results = hop ? [] : files.flatMap((f, i) => [
+  ...(texts[i].includes("INJECTED") ? [{
+    check_id: "agent.sast-rules.python-command-injection", path: f,
+    start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 },
+    extra: { severity: "ERROR", message: "request data reaches a shell command", metadata: { category: "command injection" } },
+  }] : []),
+  ...(texts[i].includes("def helper(cmd)") ? [{
+    check_id: "x.python-command-injection--summary", path: f,
+    start: { line: 3, col: 5, offset: texts[i].indexOf("os.system") }, end: { line: 3, col: 6, offset: texts[i].indexOf("os.system") + 1 },
+    extra: { severity: "INFO", message: "summary~~helper~~cmd", metadata: { category: "command injection" } },
+  }] : []),
+]);
+process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results, errors: [] }));
+`;
+
+function withFakeSemgrep(env, fn) {
+  const bin = mkdtempSync(path.join(tmpdir(), "fake-semgrep-"));
+  const log = path.join(bin, "calls.log");
+  writeFileSync(path.join(bin, "semgrep"), FAKE_SEMGREP);
+  chmodSync(path.join(bin, "semgrep"), 0o755);
+  writeFileSync(log, "");
+  const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS };
+  Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_SEMGREP_LOG: log }, env);
+  try {
+    return fn(() => readFileSync(log, "utf8").trim().split("\n").map((l) => (l.startsWith("hop ") ? l : Number(l))));
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+test("a batch semgrep does not finish is split and retried: what finished is reported, and the files that did not are named as not checked", () => {
+  // Eight files, one batch. The half with slow.py times out, then the pair with it; the other pair and
+  // the other half are scanned, so the injection in g.py still blocks.
+  const files = { "slow.py": "STALL_FIRST\n", "g.py": "INJECTED\n" };
+  for (const n of ["a", "b", "c", "d", "e", "f"]) files[`${n}.py`] = "x = 1\n";
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(dir, { limits: { batch: 8, minBatch: 2, timeoutMs: 1500, retryBudgetMs: 60_000 } });
+      // a.py b.py c.py d.py | e.py f.py g.py slow.py, sorted: slow.py is in the second half.
+      assert.deepEqual(calls(), [8, 4, 4, 2, 2]);
+      assert.equal(r.couldNotRun.length, 1);
+      assert.equal(
+        r.couldNotRun[0],
+        "semgrep did not finish within 1.5s on 2 file(s), even in a batch of 2 or fewer, so injection in them was not checked, " +
+          "nor injection through the helpers they define: g.py, slow.py."
+      );
+      // g.py shares slow.py's pair, so its injection was not seen; e.py's, below, is.
+      assert.deepEqual(r.failures, []);
+      assert.equal(r.ids, undefined);
+    })
+  );
+  const moved = { ...files, "g.py": "x = 1\n", "e.py": "INJECTED\n" };
+  within(moved, (dir) =>
+    withFakeSemgrep({}, () => {
+      const r = sastFailures(dir, { limits: { batch: 8, minBatch: 2, timeoutMs: 1500, retryBudgetMs: 60_000 } });
+      assert.match(r.couldNotRun[0], /on 2 file\(s\), .*: g\.py, slow\.py\.$/);
+      assert.equal(r.failures.length, 1);
+      assert.match(r.failures[0], /^sast: command injection — request data reaches a shell command: e\.py:1\./);
+      // Not returned on a partial scan: a review of a finding in slow.py would read as stale.
+      assert.equal(r.ids, undefined);
+      assert.equal(r.located, undefined);
+    })
+  );
+});
+
+test("a helper pass semgrep does not finish names the files whose calls to helpers were not checked", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "calls.py": "from lib import helper\nhelper(x)\n# STALL_HOP\n",
+    "other.py": "from lib import helper\nhelper(y)\n",
+    "stalled.py": "from lib import helper\nhelper(z)\n# STALL_FIRST\n",
+  };
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(dir, { limits: { batch: 400, minBatch: 1, timeoutMs: 1500, retryBudgetMs: 60_000 } });
+      // The first pass leaves out stalled.py. The helper pass does not try it again; it covers the
+      // three other files that name helper( -- lib.py too, by its definition -- and calls.py times out.
+      assert.deepEqual(calls(), [4, 2, 2, 1, 1, "hop 3", "hop 2", "hop 1", "hop 1", "hop 1"]);
+      assert.deepEqual(r.couldNotRun, [
+        "semgrep did not finish within 1.5s on 1 file(s), even in a batch of 1 or fewer, so injection in them was not checked, " +
+          "nor injection through the helpers they define: stalled.py.",
+        "semgrep did not finish within 1.5s on 1 file(s), even in a batch of 1 or fewer, so request data they pass to a project helper was not checked: calls.py.",
+      ]);
+    })
+  );
+});
+
+test("after a batch times out, the rest go in batches the size of its halves, and every file is judged", () => {
+  // A busy machine: 300 ms a file against a 1 s timeout, so every batch of four is too slow and every
+  // batch of two is not. One timeout, then pairs, rather than a timeout on each batch of four.
+  const files = {};
+  for (let i = 10; i < 22; i++) files[`m${i}.py`] = i === 21 ? "INJECTED\n" : "x = 1\n";
+  within(files, (dir) =>
+    withFakeSemgrep({ FAKE_SEMGREP_SLOW_MS: "300" }, (calls) => {
+      const r = sastFailures(dir, { limits: { batch: 4, minBatch: 1, timeoutMs: 1000, retryBudgetMs: 60_000 } });
+      assert.deepEqual(calls(), [4, 2, 2, 2, 2, 2, 2]);
+      assert.equal(r.couldNotRun, undefined);
+      assert.equal(r.failures.length, 1);
+      assert.match(r.failures[0], /: m21\.py:1\./);
+      assert.equal(r.ids.length, 1);
+    })
+  );
+});
+
+test("timeouts and retries stop at their time allowance, and the files never scanned are named", () => {
+  // 300 ms a file against a 1 s timeout: a batch of four times out, and a half of it takes 0.6 s. The
+  // first half finishes (1.6 s spent of 2); the second is stopped at the 0.4 s left, though it would
+  // have finished in its own timeout; and the other batches are not run. Without the allowance each
+  // would be split and finish.
+  const files = {};
+  for (let i = 10; i < 22; i++) files[`m${i}.py`] = "x = 1\n";
+  within(files, (dir) =>
+    withFakeSemgrep({ FAKE_SEMGREP_SLOW_MS: "300" }, (calls) => {
+      const started = Date.now();
+      const r = sastFailures(dir, { limits: { batch: 4, minBatch: 1, timeoutMs: 1000, retryBudgetMs: 2000 } });
+      const took = Date.now() - started;
+      assert.ok(took < 2000 + 2000, `took ${took} ms`);
+      assert.deepEqual(r.failures, []);
+      assert.equal(r.couldNotRun.length, 1);
+      assert.equal(
+        r.couldNotRun[0],
+        "semgrep was not run on 10 file(s): batches that timed out used the 2s allowed for timeouts and retries, so injection in them " +
+          "was not checked, nor injection through the helpers they define: m12.py, m13.py, m14.py, m15.py, m16.py, m17.py, m18.py, m19.py, m20.py, m21.py."
+      );
+      assert.deepEqual(calls(), [4, 2, 2]);
+    })
+  );
 });
 
 test("no sample is a source file in the repository", () => {
