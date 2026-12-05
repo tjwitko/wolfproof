@@ -224,6 +224,7 @@ fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.leng
 const texts = files.map((f) => fs.readFileSync(f, "utf8"));
 const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 if (texts.some((t) => t.includes(hop ? "STALL_HOP" : "STALL_FIRST"))) wait(10000);
+if (!hop && texts.some((t) => t.includes("KILLED_FIRST"))) process.kill(process.pid, "SIGKILL");
 if (hop && texts.some((t) => t.includes("BREAK_HOP"))) {
   process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [{ level: "error", message: "the stand-in failed" }] }));
   process.exit(2);
@@ -313,6 +314,24 @@ test("a helper pass semgrep does not finish names the files whose calls to helpe
           "nor injection through the helpers they define: stalled.py.",
         "semgrep did not finish within 1.5s on 1 file(s), even in a batch of 1 or fewer, so request data they pass to a project helper was not checked: calls.py.",
       ]);
+    })
+  );
+});
+
+test("a call stopped by a signal that is not the timeout is retried, and named by its signal, not as slow", () => {
+  // As the kernel's out-of-memory killer would: SIGKILL, at once, from outside. A smaller batch may
+  // fit, so it is split like a timeout; what is still killed alone is not called slow.
+  const files = { "a.py": "x = 1\n", "b.py": "x = 1\n", "c.py": "INJECTED\n", "crash.py": "KILLED_FIRST\n", "d.py": "x = 1\n" };
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(dir, { limits: { batch: 8, minBatch: 1, timeoutMs: 60_000, retryBudgetMs: 60_000 } });
+      assert.deepEqual(calls(), [5, 3, 2, 1, 1]);
+      assert.deepEqual(r.couldNotRun, [
+        "semgrep was stopped by SIGKILL on 1 file(s), even in a batch of 1 or fewer, and not by the gate's time limit, so injection in them " +
+          "was not checked, nor injection through the helpers they define: crash.py.",
+      ]);
+      assert.equal(r.failures.length, 1);
+      assert.match(r.failures[0], /: c\.py:1\./);
     })
   );
 });

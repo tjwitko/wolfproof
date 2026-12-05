@@ -49,6 +49,9 @@ incomplete whatever else it found. If the files are generated or minified, move 
 `build/`, which no check reads, or stop committing them; a bundle built from code in the project is
 checked as that code. If they are your own code and the machine was busy, run the gate again when it
 is not: a batch that times out under load usually finishes once split, and the lines say what did not.
+A line that says "semgrep was stopped by SIGKILL" (or another signal) "and not by the gate's time limit"
+means something else ended Semgrep, usually the system's out-of-memory killer: the batch was split and
+retried like a slow one, and these files were still stopped alone. Give the run more memory.
 
 **`exit 3` and "the project could not be copied into the Go container, so the Go build did not run"**
 — the Go build copies the project inside its container and builds the copy, and the copy failed, so

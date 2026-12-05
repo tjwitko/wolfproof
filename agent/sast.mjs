@@ -100,8 +100,11 @@ function run(files, configs, timeoutMs) {
   // full Python start-up, about 2.3s of CPU, and in the unit suite 51 of them were 117s of roughly 412s.
   // The scan's own JSON carries the version.
   if (r.error?.code === "ENOENT") return { missing: true };
-  // A stopped call is a timeout whatever stopped it: spawnSync's timer, or a signal from outside.
-  if (r.error?.code === "ETIMEDOUT" || r.signal) return { timedOut: true };
+  // A call stopped by spawnSync's timer timed out. One stopped by a signal from anything else -- the
+  // kernel's out-of-memory killer, a crash -- did not, and is not reported as slow; it is split and
+  // retried all the same, since a smaller batch may fit.
+  if (r.error?.code === "ETIMEDOUT") return { stopped: "timeout" };
+  if (r.signal) return { stopped: r.signal };
   if (r.error) return { error: `semgrep could not be run: ${r.error.message}` };
   let doc;
   try {
@@ -120,7 +123,8 @@ function run(files, configs, timeoutMs) {
  * Run `call` over `files` in batches, splitting a batch that times out (see LIMITS). `spent.ms` is
  * the time gone to timeouts and retries, shared by every pass of one scan.
  *
- * @returns {{ docs: object[], timedOut: string[], notReached: string[] } | { missing: true } | { error: string }}
+ * @returns {{ docs: object[], timedOut: string[], killed: { signal: string, files: string[] }[], notReached: string[] }
+ *           | { missing: true } | { error: string }}
  */
 function inBatches(files, call, limits, spent) {
   // Once a batch of some size times out, the rest of the pass goes in batches of the size its halves
@@ -133,6 +137,7 @@ function inBatches(files, call, limits, spent) {
   const retries = [];
   const docs = [];
   const timedOut = [];
+  const killed = new Map();
   const notReached = [];
   while (retries.length || next < files.length) {
     const b = retries.length ? retries.shift() : { files: files.slice(next, (next += size)), retry: false };
@@ -146,27 +151,30 @@ function inBatches(files, call, limits, spent) {
     const timeoutMs = b.retry ? Math.min(limits.timeoutMs, left) : limits.timeoutMs;
     const started = Date.now();
     const r = call(b.files, timeoutMs);
-    if (b.retry || r.timedOut) spent.ms += Date.now() - started;
+    if (b.retry || r.stopped) spent.ms += Date.now() - started;
     if (r.missing || r.error) return r;
-    if (!r.timedOut) {
+    if (!r.stopped) {
       docs.push(r.doc);
       continue;
     }
-    if (timeoutMs < limits.timeoutMs) notReached.push(...b.files);
-    else if (b.files.length <= limits.minBatch) timedOut.push(...b.files);
-    else {
+    // Stopped by its own timeout, cut short to what was left of the budget: the budget ran out.
+    if (r.stopped === "timeout" && timeoutMs < limits.timeoutMs) notReached.push(...b.files);
+    else if (b.files.length <= limits.minBatch) {
+      if (r.stopped === "timeout") timedOut.push(...b.files);
+      else killed.set(r.stopped, [...(killed.get(r.stopped) || []), ...b.files]);
+    } else {
       const half = Math.ceil(b.files.length / 2);
       size = Math.min(size, Math.max(limits.minBatch, half));
       retries.unshift({ files: b.files.slice(0, half), retry: true }, { files: b.files.slice(half), retry: true });
     }
   }
-  return { docs, timedOut, notReached };
+  return { docs, timedOut, killed: [...killed].map(([signal, fs]) => ({ signal, files: fs })), notReached };
 }
 
 const span = (ms) => (ms === 60_000 ? "1 minute" : ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${ms / 1000}s`);
 
 // What a pass left out, as could-not-run lines that name the files.
-function leftOutLines(projectDir, { timedOut, notReached }, limits, what) {
+function leftOutLines(projectDir, { timedOut, killed, notReached }, limits, what) {
   const names = (fs) => {
     const rel = fs.map((f) => path.relative(projectDir, f)).sort();
     return rel.slice(0, 10).join(", ") + (rel.length > 10 ? `, +${rel.length - 10} more` : "");
@@ -176,6 +184,12 @@ function leftOutLines(projectDir, { timedOut, notReached }, limits, what) {
     out.push(
       `semgrep did not finish within ${span(limits.timeoutMs)} on ${timedOut.length} file(s), even in a batch of ${limits.minBatch} or fewer, ` +
         `so ${what}: ${names(timedOut)}.`
+    );
+  }
+  for (const { signal, files } of killed) {
+    out.push(
+      `semgrep was stopped by ${signal} on ${files.length} file(s), even in a batch of ${limits.minBatch} or fewer, and not by the gate's time limit, ` +
+        `so ${what}: ${names(files)}.`
     );
   }
   if (notReached.length) {
@@ -281,7 +295,7 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   // A file the first pass did not scan defined no helper anyone knows of, so calls to its helpers go
   // unchecked as well; it is not scanned again for calls of its own, which would only time out again.
   const couldNotRun = leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define");
-  const unscanned = new Set([...first.timedOut, ...first.notReached]);
+  const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
   // first pass's findings and what it left out are reported as they are.
   const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned });
@@ -352,7 +366,7 @@ function identify(projectDir, findings) {
 
 /**
  * Passes after the first: calls to the helpers the summary rules found, a call further each pass.
- * Returns { findings, timedOut, notReached } -- findings in the same shape as sastScan's, and the
+ * Returns { findings, timedOut, killed, notReached } -- findings in the same shape as sastScan's, and the
  * files a pass could not scan (see inBatches) -- or { error } when a pass could not run at all. Both
  * are reported as could-not-run, never as a pass, like the first.
  */
@@ -434,6 +448,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
 
   const findings = [];
   const timedOut = new Set();
+  const killed = new Map();
   const notReached = new Set();
   for (let hop = 1; hop <= MAX_HOPS && fresh.length; hop++) {
     const current = fresh;
@@ -443,7 +458,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const names = [...new Set(current.map((s) => s.name))];
     const mention = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*\\(`);
     const targets = files.filter((f) => {
-      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f)) return false;
+      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
       const text = readText(f);
       return text != null && mention.test(text);
     });
@@ -478,6 +493,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
     for (const f of pass.timedOut) timedOut.add(f);
     for (const f of pass.notReached) notReached.add(f);
+    for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
     for (const doc of pass.docs) {
       for (const x of doc.results || []) {
         const id = String(x.check_id).split(".").pop();
@@ -504,7 +520,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       }
     }
   }
-  return { findings, timedOut: [...timedOut], notReached: [...notReached] };
+  return { findings, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached] };
 }
 
 export function sastFailures(projectDir, { taskText = "", reviews = [], limits } = {}) {
