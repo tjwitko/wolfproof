@@ -192,3 +192,38 @@ scanner("a helper in a module no pattern can name is still followed; SSRF throug
   assert.match(r.failures[0], /app\/views\.py:13 \(via purge_all\(\) at app\/lambda\.py:1\)/);
   assert.match(r.advisories.join("\n"), /\(SSRF, not blocking — the call is through .*\): app\/views\.py:9 \(via fetch_json\(\) at app\/fetch\.py:3\)/);
 });
+
+// A helper's parameters are its sources where they are declared, not every use of the name in its
+// body: a helper that overwrites the parameter before the sink does not inject what it was given.
+// Matching every use was also what made the first pass take minutes on a minified bundle, whose
+// nested functions all name their parameters e, t and n (flaskbb's static/app.js: 353 s under the
+// summary rules, 7.5 s under the shipped ones).
+scanner("a helper that overwrites its parameter before the sink is not a sink; one that passes it through is", () => {
+  const app = `import os
+from flask import Flask, request
+app = Flask(__name__)
+
+def overwrites(cmd):
+    cmd = "ls"
+    os.system(cmd)
+
+def passes(cmd):
+    os.system(cmd)
+
+@app.get("/a")
+def a():
+    overwrites(request.args["c"])
+    return "ok"
+
+@app.get("/b")
+def b():
+    passes(request.args["c"])
+    return "ok"
+`;
+  within({ "app.py": app }, (dir) => {
+    const r = sastFailures(dir);
+    assert.equal(r.failures.length, 1, r.failures.join("\n"));
+    assert.match(r.failures[0], /^sast: command injection — .*: app\.py:19 \(via passes\(\) at app\.py:9\)\./);
+    assert.doesNotMatch(r.failures[0], /app\.py:14/);
+  });
+});

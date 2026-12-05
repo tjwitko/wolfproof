@@ -1669,7 +1669,7 @@ but as advisories: a real injection through a helper does not block.
 both open-source and offline:
 
 1. *Helper summaries.* A taint rule per category whose source is a function's own parameter
-   (`pattern-inside` the function definition, the parameter as the source) and whose sinks are the
+   (the parameter where the function's definition declares it, as the source) and whose sinks are the
    existing ones. Each result names a function and the parameter position that reaches a shell, SQL,
    an evaluator, an outbound host or a file path.
 2. *Generated sinks.* Rules generated from those results, with the existing request sources and a
@@ -1746,6 +1746,18 @@ Semgrep cannot tell from a real flow.
 **Cost.** The summary rules run in the first pass, and later passes scan only files that name a
 summarised helper. Measured: Mastodon 700 to 775 seconds, Bitwarden 1,125 to 1,419, WebGoat 91 to 141,
 Gitea 565 to 875 — 10 to 55 per cent. The calibration workflow's five parts stay inside their hour.
+
+**After v1.21.0: the summary rules' source is the declared parameter.** They were written with
+`pattern-inside` the definition and `$P` as the pattern, so every use of the parameter's name in the
+function was a source. On minified JavaScript, where every nested function names its parameters `e`,
+`t` and `n`, that cost minutes: flaskbb's 254 files did not finish the first pass in 5 minutes, and
+one file, `static/app.js` (447 KB on 21 lines), took 353 s of the 364 measured by `semgrep --time`.
+Semgrep's per-rule `--timeout` did not bound it: at `--timeout 5` the file took 378 s. Each definition
+alone took about 20 s; the six together (JavaScript's three, repeated for TypeScript) 137 s for one
+rule. Written as `pattern` the definition and `focus-metavariable: $P`, the same rule took 6.7 s, and
+the shipped rules 7.5 s. Across 34 projects against v1.21.0 no finding moved, by rule and place,
+except flaskbb's, which were never reported before. It also stops summarising a helper that overwrites
+its parameter before the sink.
 
 ### 23. Semgrep's Pro engine as an opt-in for cross-file taint — open
 

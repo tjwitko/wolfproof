@@ -75,10 +75,16 @@ export function loadTaintRules() {
   return out;
 }
 
+// The parameter where the definition declares it, and the taint flows from there. This was
+// `pattern-inside` the definition with `$P` as the pattern, which made every use of the name inside
+// the function a source: a helper that overwrote its parameter before the sink was summarised as one,
+// and on a minified bundle, whose nested functions all name their parameters e, t and n, the first pass
+// took minutes: 353 s of the 364 the summary rules took on flaskbb went to its static/app.js, and
+// Semgrep's per-rule --timeout did not stop it. The shipped rules take 7.5 s on that file. Each definition once: JavaScript and TypeScript share theirs.
 const paramSources = (languages) => [
   {
-    "pattern-either": languages.flatMap((l) => DEFINITIONS[l] || []).map((def) => ({
-      patterns: [{ "pattern-inside": def }, { pattern: "$P" }],
+    "pattern-either": [...new Set(languages.flatMap((l) => DEFINITIONS[l] || []))].map((def) => ({
+      patterns: [{ pattern: def }, { "focus-metavariable": "$P" }],
     })),
   },
 ];
