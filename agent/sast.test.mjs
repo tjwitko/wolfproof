@@ -359,13 +359,15 @@ test("a helper pass that fails keeps the first pass's findings and the files it 
 });
 
 test("after a batch times out, the rest go in batches the size of its halves, and every file is judged", () => {
-  // A busy machine: 300 ms a file against a 1 s timeout, so every batch of four is too slow and every
-  // batch of two is not. One timeout, then pairs, rather than a timeout on each batch of four.
+  // A busy machine: 900 ms a file against a 3 s timeout, so every batch of four is too slow (3.6 s of
+  // sleep alone) and every batch of two is not. One timeout, then pairs, rather than a timeout on each
+  // batch of four. A pair leaves 1.2 s for the stand-in's start-up: at 300 ms against 1 s, the 0.4 s
+  // left was used up on a slow CI runner, and the pairs split again.
   const files = {};
   for (let i = 10; i < 22; i++) files[`m${i}.py`] = i === 21 ? "INJECTED\n" : "x = 1\n";
   within(files, (dir) =>
-    withFakeSemgrep({ FAKE_SEMGREP_SLOW_MS: "300" }, (calls) => {
-      const r = sastFailures(dir, { limits: { batch: 4, minBatch: 1, timeoutMs: 1000, retryBudgetMs: 60_000 } });
+    withFakeSemgrep({ FAKE_SEMGREP_SLOW_MS: "900" }, (calls) => {
+      const r = sastFailures(dir, { limits: { batch: 4, minBatch: 1, timeoutMs: 3000, retryBudgetMs: 60_000 } });
       assert.deepEqual(calls(), [4, 2, 2, 2, 2, 2, 2]);
       assert.equal(r.couldNotRun, undefined);
       assert.equal(r.failures.length, 1);
@@ -376,23 +378,24 @@ test("after a batch times out, the rest go in batches the size of its halves, an
 });
 
 test("timeouts and retries stop at their time allowance, and the files never scanned are named", () => {
-  // 300 ms a file against a 1 s timeout: a batch of four times out, and a half of it takes 0.6 s. The
-  // first half finishes (1.6 s spent of 2); the second is stopped at the 0.4 s left, though it would
+  // 900 ms a file against a 3 s timeout: a batch of four times out, and a half of it takes 1.8 s. The
+  // first half finishes (4.8 s spent of 6); the second is stopped at the 1.2 s left, though it would
   // have finished in its own timeout; and the other batches are not run. Without the allowance each
-  // would be split and finish.
+  // would be split and finish. The stand-in's start-up can take 1.2 s before the first half stops
+  // finishing or the second is not tried, and the second's 1.8 s of sleep alone is past what is left.
   const files = {};
   for (let i = 10; i < 22; i++) files[`m${i}.py`] = "x = 1\n";
   within(files, (dir) =>
-    withFakeSemgrep({ FAKE_SEMGREP_SLOW_MS: "300" }, (calls) => {
+    withFakeSemgrep({ FAKE_SEMGREP_SLOW_MS: "900" }, (calls) => {
       const started = Date.now();
-      const r = sastFailures(dir, { limits: { batch: 4, minBatch: 1, timeoutMs: 1000, retryBudgetMs: 2000 } });
+      const r = sastFailures(dir, { limits: { batch: 4, minBatch: 1, timeoutMs: 3000, retryBudgetMs: 6000 } });
       const took = Date.now() - started;
-      assert.ok(took < 2000 + 2000, `took ${took} ms`);
+      assert.ok(took < 6000 + 3000, `took ${took} ms`);
       assert.deepEqual(r.failures, []);
       assert.equal(r.couldNotRun.length, 1);
       assert.equal(
         r.couldNotRun[0],
-        "semgrep was not run on 10 file(s): batches that timed out used the 2s allowed for timeouts and retries, so injection in them " +
+        "semgrep was not run on 10 file(s): batches that timed out used the 6s allowed for timeouts and retries, so injection in them " +
           "was not checked, nor injection through the helpers they define: m12.py, m13.py, m14.py, m15.py, m16.py, m17.py, m18.py, m19.py, m20.py, m21.py."
       );
       assert.deepEqual(calls(), [4, 2, 2]);
