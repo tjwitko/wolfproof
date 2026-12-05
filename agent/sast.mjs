@@ -46,8 +46,16 @@ const LANGUAGE = {
 };
 // Exported for agent/coverage.mjs, which says which files this scan read and the 512 KB checks did not.
 export const MAX_FILE_BYTES = 1024 * 1024;
-const CHUNK = 400;
-const TIMEOUT_MS = 300_000;
+// Files go to Semgrep in batches, and a call that does not finish is stopped (inBatches). A stopped
+// batch is split in half and each half tried again, down to minBatch files, and the rest of that pass
+// goes in batches no larger than the halves. Files that still do not finish at the smallest size are
+// named as not checked, and every other batch's results are kept. Before, one stopped batch made the
+// whole check could-not-run: on a busy machine bitwarden had a batch finish at 290s and the next one
+// stopped, and the findings of every batch that had finished were dropped. The calls that time out and
+// the retries after them share retryBudgetMs, across every pass of a scan: once it is spent nothing more
+// is run, and the files not yet scanned are named too. So timeouts add at most that, and one more call,
+// to what the scan takes anyway.
+const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000 };
 
 export function sastTargets(projectDir) {
   const out = [];
@@ -79,22 +87,25 @@ function semgrepEnv() {
   return { ...process.env, SEMGREP_SEND_METRICS: "off", SEMGREP_ENABLE_VERSION_CHECK: "0" };
 }
 
-function run(files, configs = [RULES]) {
+function run(files, configs, timeoutMs) {
   const r = spawnSync(
     "semgrep",
     ["scan", ...configs.flatMap((c) => ["--config", c]), "--json", "--quiet", "--metrics=off", "--disable-version-check",
      "--disable-nosem", "--no-git-ignore", "--timeout", "30", "--max-target-bytes", String(MAX_FILE_BYTES), ...files],
     // SIGKILL, not the default SIGTERM: spawnSync waits for the child to exit after signalling it, and
     // a wedged child that ignores SIGTERM made a timeout bound nothing once already (#5).
-    { encoding: "utf8", env: semgrepEnv(), timeout: TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }
+    { encoding: "utf8", env: semgrepEnv(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }
   );
   // Not installed is found by running the scan, not by a `semgrep --version` first: each probe was a
   // full Python start-up, about 2.3s of CPU, and in the unit suite 51 of them were 117s of roughly 412s.
   // The scan's own JSON carries the version.
   if (r.error?.code === "ENOENT") return { missing: true };
-  if (r.error || r.signal) {
-    return { error: r.error?.code === "ETIMEDOUT" || r.signal ? `semgrep did not finish within ${TIMEOUT_MS / 1000}s` : `semgrep could not be run: ${r.error.message}` };
-  }
+  // A call stopped by spawnSync's timer timed out. One stopped by a signal from anything else -- the
+  // kernel's out-of-memory killer, a crash -- did not, and is not reported as slow; it is split and
+  // retried all the same, since a smaller batch may fit.
+  if (r.error?.code === "ETIMEDOUT") return { stopped: "timeout" };
+  if (r.signal) return { stopped: r.signal };
+  if (r.error) return { error: `semgrep could not be run: ${r.error.message}` };
   let doc;
   try {
     doc = JSON.parse(r.stdout);
@@ -106,6 +117,88 @@ function run(files, configs = [RULES]) {
   const fatal = (doc.errors || []).filter((e) => e.level === "error");
   if (r.status !== 0 && fatal.length) return { error: `semgrep failed: ${fatal[0].message?.slice(0, 300)}` };
   return { doc };
+}
+
+/**
+ * Run `call` over `files` in batches, splitting a batch that times out (see LIMITS). `spent.ms` is
+ * the time gone to timeouts and retries, shared by every pass of one scan.
+ *
+ * @returns {{ docs: object[], timedOut: string[], killed: { signal: string, files: string[] }[], notReached: string[] }
+ *           | { missing: true } | { error: string }}
+ */
+function inBatches(files, call, limits, spent) {
+  // Once a batch of some size times out, the rest of the pass goes in batches of the size its halves
+  // were: on a busy machine every batch tends to be slow, and paying a timeout on each one used up the
+  // allowance. Forced to a 60s limit, gitea's 400-file batches each took 66s and their halves 33s;
+  // splitting each in turn left 600 files unscanned, where one split and smaller batches after it
+  // scan them all.
+  let size = limits.batch;
+  let next = 0;
+  const retries = [];
+  const docs = [];
+  const timedOut = [];
+  const killed = new Map();
+  const notReached = [];
+  while (retries.length || next < files.length) {
+    const b = retries.length ? retries.shift() : { files: files.slice(next, (next += size)), retry: false };
+    const left = limits.retryBudgetMs - spent.ms;
+    if (left <= 0) {
+      notReached.push(...b.files);
+      continue;
+    }
+    // A retry never runs past the budget. A first try gets the whole timeout: cutting it short would
+    // stop a batch that was going to finish.
+    const timeoutMs = b.retry ? Math.min(limits.timeoutMs, left) : limits.timeoutMs;
+    const started = Date.now();
+    const r = call(b.files, timeoutMs);
+    if (b.retry || r.stopped) spent.ms += Date.now() - started;
+    if (r.missing || r.error) return r;
+    if (!r.stopped) {
+      docs.push(r.doc);
+      continue;
+    }
+    // Stopped by its own timeout, cut short to what was left of the budget: the budget ran out.
+    if (r.stopped === "timeout" && timeoutMs < limits.timeoutMs) notReached.push(...b.files);
+    else if (b.files.length <= limits.minBatch) {
+      if (r.stopped === "timeout") timedOut.push(...b.files);
+      else killed.set(r.stopped, [...(killed.get(r.stopped) || []), ...b.files]);
+    } else {
+      const half = Math.ceil(b.files.length / 2);
+      size = Math.min(size, Math.max(limits.minBatch, half));
+      retries.unshift({ files: b.files.slice(0, half), retry: true }, { files: b.files.slice(half), retry: true });
+    }
+  }
+  return { docs, timedOut, killed: [...killed].map(([signal, fs]) => ({ signal, files: fs })), notReached };
+}
+
+const span = (ms) => (ms === 60_000 ? "1 minute" : ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${ms / 1000}s`);
+
+// What a pass left out, as could-not-run lines that name the files.
+function leftOutLines(projectDir, { timedOut, killed, notReached }, limits, what) {
+  const names = (fs) => {
+    const rel = fs.map((f) => path.relative(projectDir, f)).sort();
+    return rel.slice(0, 10).join(", ") + (rel.length > 10 ? `, +${rel.length - 10} more` : "");
+  };
+  const out = [];
+  if (timedOut.length) {
+    out.push(
+      `semgrep did not finish within ${span(limits.timeoutMs)} on ${timedOut.length} file(s), even in a batch of ${limits.minBatch} or fewer, ` +
+        `so ${what}: ${names(timedOut)}.`
+    );
+  }
+  for (const { signal, files } of killed) {
+    out.push(
+      `semgrep was stopped by ${signal} on ${files.length} file(s), even in a batch of ${limits.minBatch} or fewer, and not by the gate's time limit, ` +
+        `so ${what}: ${names(files)}.`
+    );
+  }
+  if (notReached.length) {
+    out.push(
+      `semgrep was not run on ${notReached.length} file(s): batches that timed out used the ${span(limits.retryBudgetMs)} allowed ` +
+        `for timeouts and retries, so ${what}: ${names(notReached)}.`
+    );
+  }
+  return out;
 }
 
 const VIA = "\u0000via";
@@ -160,7 +253,7 @@ function blocks(category, taskText) {
  * @returns {{ files: number, version: string|null, couldNotRun?: string[],
  *             findings: { rule: string, category: string, blocking: boolean, at: string }[], unparsed: string[] }}
  */
-export function sastScan(projectDir, { taskText = "" } = {}) {
+export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   const files = sastTargets(projectDir);
   if (files.length === 0) return { files: 0, version: null, findings: [], unparsed: [] };
 
@@ -185,20 +278,30 @@ export function sastScan(projectDir, { taskText = "" } = {}) {
   const taint = loadTaintRules();
   const summaryConfig = writeRules(summaryRules(taint));
   const summaryResults = [];
+  const spent = { ms: 0 };
+  let first;
   try {
-    for (let i = 0; i < files.length; i += CHUNK) {
-      const r = run(files.slice(i, i + CHUNK), [RULES, summaryConfig.file]);
-      if (r.missing) return notInstalled();
-      if (r.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${r.error}; nothing was checked for injection.`] };
-      version ||= r.doc.version || null;
-      for (const x of r.doc.results || []) (String(x.check_id).endsWith("--summary") ? summaryResults : results).push(x);
-      for (const e of r.doc.errors || []) if (e.path) unparsed.add(path.relative(projectDir, e.path));
-    }
+    first = inBatches(files, (batch, timeoutMs) => run(batch, [RULES, summaryConfig.file], timeoutMs), limits, spent);
   } finally {
     summaryConfig.done();
   }
-  const hops = helperHops(projectDir, files, taint, summaryResults);
-  if (hops.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${hops.error}; injection through project helpers was not checked.`] };
+  if (first.missing) return notInstalled();
+  if (first.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${first.error}; nothing was checked for injection.`] };
+  for (const doc of first.docs) {
+    version ||= doc.version || null;
+    for (const x of doc.results || []) (String(x.check_id).endsWith("--summary") ? summaryResults : results).push(x);
+    for (const e of doc.errors || []) if (e.path) unparsed.add(path.relative(projectDir, e.path));
+  }
+  // A file the first pass did not scan defined no helper anyone knows of, so calls to its helpers go
+  // unchecked as well; it is not scanned again for calls of its own, which would only time out again.
+  const couldNotRun = leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define");
+  const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached]);
+  // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
+  // first pass's findings and what it left out are reported as they are.
+  const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned });
+  if (hops.error) couldNotRun.push(`${hops.error}; injection through project helpers was not checked.`);
+  else couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
+  const helperFindings = hops.error ? [] : hops.findings;
 
   const at = (x) => `${path.relative(projectDir, x.path)}:${x.start.line}`;
   // An advisory at a line that already blocks for the same category says nothing the finding does not.
@@ -212,7 +315,7 @@ export function sastScan(projectDir, { taskText = "" } = {}) {
   // Findings through a helper: one at a line that already blocks for the same category says nothing
   // new and is dropped; one that blocks silences advisories at its line, as a taint finding does.
   const directlyBlocked = new Set(blocked);
-  const viaHelper = hops.findings.filter((h) => !(h.blocking && directlyBlocked.has(`${h.category}@${h.at}`)));
+  const viaHelper = helperFindings.filter((h) => !(h.blocking && directlyBlocked.has(`${h.category}@${h.at}`)));
   for (const h of viaHelper) if (h.blocking) blocked.add(`${h.category}@${h.at}`);
   const findings = [];
   for (const x of results) {
@@ -234,7 +337,7 @@ export function sastScan(projectDir, { taskText = "" } = {}) {
     seen.add(`${key}@${h.blocking}`);
     findings.push(h);
   }
-  return { files: files.length, version, findings: identify(projectDir, findings), unparsed: [...unparsed] };
+  return { files: files.length, version, findings: identify(projectDir, findings), unparsed: [...unparsed], ...(couldNotRun.length ? { couldNotRun } : {}) };
 }
 
 // The ID a review names a finding by (lib/reviewed.mjs): the rule, the file, and a hash of the line
@@ -263,10 +366,11 @@ function identify(projectDir, findings) {
 
 /**
  * Passes after the first: calls to the helpers the summary rules found, a call further each pass.
- * Returns { findings } in the same shape as sastScan's, or { error } when a pass could not run --
- * which is reported as could-not-run, never as a pass, like the first.
+ * Returns { findings, timedOut, killed, notReached } -- findings in the same shape as sastScan's, and the
+ * files a pass could not scan (see inBatches) -- or { error } when a pass could not run at all. Both
+ * are reported as could-not-run, never as a pass, like the first.
  */
-function helperHops(projectDir, files, taint, summaryResults) {
+function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned }) {
   const byId = new Map(taint.map((r) => [r.id, r]));
   const texts = new Map();
   const readText = (f) => {
@@ -343,6 +447,9 @@ function helperHops(projectDir, files, taint, summaryResults) {
   };
 
   const findings = [];
+  const timedOut = new Set();
+  const killed = new Map();
+  const notReached = new Set();
   for (let hop = 1; hop <= MAX_HOPS && fresh.length; hop++) {
     const current = fresh;
     fresh = [];
@@ -351,61 +458,73 @@ function helperHops(projectDir, files, taint, summaryResults) {
     const names = [...new Set(current.map((s) => s.name))];
     const mention = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*\\(`);
     const targets = files.filter((f) => {
+      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
       const text = readText(f);
       return text != null && mention.test(text);
     });
     if (!targets.length) break;
     let config = writeRules(rules);
+    let pass;
     try {
-      for (let i = 0; i < targets.length; i += CHUNK) {
-        let r = run(targets.slice(i, i + CHUNK), [config.file]);
-        // A generated rule Semgrep cannot parse -- a helper named in a way no pattern can spell -- is
-        // dropped and the pass re-run, rather than failing the whole check over one helper. Found on
-        // NetBox, whose Django migration modules are named 0096_multi_protocol_services.
-        for (let retry = 0; retry < 5 && r.error && /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.test(r.error); retry++) {
-          const bad = /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.exec(r.error)[1];
-          const kept = rules.filter((x) => x.id !== bad);
-          if (kept.length === rules.length) break;
-          rules.splice(0, rules.length, ...kept);
-          config.done();
-          config = writeRules(rules);
-          r = run(targets.slice(i, i + CHUNK), [config.file]);
-        }
-        if (r.error || r.missing) return { error: r.error || "semgrep could not be run" };
-        for (const x of r.doc.results || []) {
-          const id = String(x.check_id).split(".").pop();
-          const m = meta.get(id);
-          if (!m) continue;
-          if (id.endsWith("--summary")) {
-            // A helper of a helper is only as sure as the call that links them: through an overloaded
-            // or twice-defined name, the inner function may not be the one that injects.
-            const next = toSummary(x, m.summary.base, m.summary, readText);
-            if (next) next.sure = m.summary.sure !== false && resolves(m.summary, m.form, x.path);
-            add(next);
-            continue;
+      pass = inBatches(
+        targets,
+        (batch, timeoutMs) => {
+          let r = run(batch, [config.file], timeoutMs);
+          // A generated rule Semgrep cannot parse -- a helper named in a way no pattern can spell -- is
+          // dropped and the pass re-run, rather than failing the whole check over one helper. Found on
+          // NetBox, whose Django migration modules are named 0096_multi_protocol_services.
+          for (let retry = 0; retry < 5 && r.error && /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.test(r.error); retry++) {
+            const bad = /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.exec(r.error)[1];
+            const kept = rules.filter((x) => x.id !== bad);
+            if (kept.length === rules.length) break;
+            rules.splice(0, rules.length, ...kept);
+            config.done();
+            config = writeRules(rules);
+            r = run(batch, [config.file], timeoutMs);
           }
-          const s = m.summary;
-          findings.push({
-            rule: `${s.base}--via-helper`,
-            category: s.category,
-            blocking: s.sure !== false && resolves(s, m.form, x.path),
-            message: `${byId.get(s.base).message}, through a call to a project helper`,
-            at: `${rel(x.path)}:${x.start.line}`,
-            via: chain(s),
-            viaAt: `${rel(s.file)}:${s.defLine}`,
-          });
-        }
-      }
+          return r;
+        },
+        limits,
+        spent
+      );
     } finally {
       config.done();
     }
+    if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
+    for (const f of pass.timedOut) timedOut.add(f);
+    for (const f of pass.notReached) notReached.add(f);
+    for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
+    for (const doc of pass.docs) {
+      for (const x of doc.results || []) {
+        const id = String(x.check_id).split(".").pop();
+        const m = meta.get(id);
+        if (!m) continue;
+        if (id.endsWith("--summary")) {
+          // A helper of a helper is only as sure as the call that links them: through an overloaded
+          // or twice-defined name, the inner function may not be the one that injects.
+          const next = toSummary(x, m.summary.base, m.summary, readText);
+          if (next) next.sure = m.summary.sure !== false && resolves(m.summary, m.form, x.path);
+          add(next);
+          continue;
+        }
+        const s = m.summary;
+        findings.push({
+          rule: `${s.base}--via-helper`,
+          category: s.category,
+          blocking: s.sure !== false && resolves(s, m.form, x.path),
+          message: `${byId.get(s.base).message}, through a call to a project helper`,
+          at: `${rel(x.path)}:${x.start.line}`,
+          via: chain(s),
+          viaAt: `${rel(s.file)}:${s.defLine}`,
+        });
+      }
+    }
   }
-  return { findings };
+  return { findings, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached] };
 }
 
-export function sastFailures(projectDir, { taskText = "" , reviews = [] } = {}) {
-  const scan = sastScan(projectDir, { taskText });
-  if (scan.couldNotRun) return { failures: [], advisories: [], couldNotRun: scan.couldNotRun };
+export function sastFailures(projectDir, { taskText = "", reviews = [], limits } = {}) {
+  const scan = sastScan(projectDir, { taskText, ...(limits ? { limits } : {}) });
 
   // A finding a review covers is set aside before anything is counted, and returned so the run can
   // list it -- a review hides nothing from the reader, only from the verdict.
@@ -441,12 +560,17 @@ export function sastFailures(projectDir, { taskText = "" , reviews = [] } = {}) 
   }
   // The blocking findings by ID, for the report's pointer to `wolfproof review`. Not in `failures`:
   // the agent loop reads those, and a model is not the one to decide a finding is acceptable.
+  const blockingIds = kept.filter((f) => f.blocking).map((f) => f.id);
+  // When part of the scan did not run, what it found is reported, and the run is could-not-run. Its
+  // IDs are not returned: they are what a review or a snapshot entry is judged stale against, and a
+  // finding in a file that was not scanned would read as fixed.
+  if (scan.couldNotRun) return { failures, advisories, reviewed, blockingIds, couldNotRun: scan.couldNotRun };
   return {
     failures,
     advisories,
     reviewed,
     ids: scan.findings.map((f) => f.id),
-    blockingIds: kept.filter((f) => f.blocking).map((f) => f.id),
+    blockingIds,
     located: locate("sast", scan.findings.map((f) => ({ ...f, ...splitAt(f.at) }))),
   };
 }

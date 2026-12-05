@@ -39,6 +39,20 @@ at its limit. If the suite is simply slow, set `WOLFPROOF_TEST_TIMEOUT` to a num
 finishes in; if it hangs, a longer limit only makes the wait longer. A run that passes says how long
 the suite took (`passed in 41s (limit 120s)`), which is the number to set the limit from.
 
+**`exit 3` and "semgrep did not finish within 5 minutes on N file(s)", or "semgrep was not run on N
+file(s)"** — the injection check gives Semgrep the files in batches of 400 and stops a call at 5
+minutes. A batch it stops is split in half and tried again, down to 25 files, the batches after it are
+made as small as its halves, and the results of every batch that finished are kept and reported. These lines name what was left: files that did not finish
+even in a batch of 25 or fewer, and files not reached because the calls that timed out and the retries
+after them had used their 15 minutes. Injection in the named files was not checked, so the run is
+incomplete whatever else it found. If the files are generated or minified, move them under `dist/` or
+`build/`, which no check reads, or stop committing them; a bundle built from code in the project is
+checked as that code. If they are your own code and the machine was busy, run the gate again when it
+is not: a batch that times out under load usually finishes once split, and the lines say what did not.
+A line that says "semgrep was stopped by SIGKILL" (or another signal) "and not by the gate's time limit"
+means something else ended Semgrep, usually the system's out-of-memory killer: the batch was split and
+retried like a slow one, and these files were still stopped alone. Give the run more memory.
+
 **`exit 3` and "the project could not be copied into the Go container, so the Go build did not run"**
 — the Go build copies the project inside its container and builds the copy, and the copy failed, so
 nothing was built. tar's own message follows. Two causes are common. A file or directory the container

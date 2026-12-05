@@ -1610,6 +1610,47 @@ place of it. The build now writes to `-o /dev/null`. Can turn a blocking run gre
 | a `go.work` with `use ./a`, module `example.com/a`, one main package | **blocks** (`-mod may only be set …`) | builds |
 | the first, with a compile error | **blocks**, naming the directory | **blocks**, naming the compile error |
 
+### After v1.21.0
+
+**After v1.21.0: a batch Semgrep does not finish no longer costs the whole injection scan.** The
+injection check gives Semgrep the files 400 at a time and stops a call at 5 minutes. One stopped call
+made the whole check could-not-run, `semgrep did not finish within 300s; nothing was checked for
+injection`, and the findings of every batch that had finished were dropped. Now a stopped batch is
+split in half and tried again, down to 25 files, and the batches after it in that pass are no larger
+than its halves, so a busy machine pays for one timeout and not one a batch. Files that still do not
+finish are named, beside what the rest of the scan found, and the run still exits 3. The calls that time out and the retries after
+them share 15 minutes; once that is spent nothing more is run, and the files not yet scanned are named
+too. A file the first pass did not scan is not scanned for calls to project helpers either, and the
+helpers it defines are not followed; the line says so.
+
+| The project | v1.21.0 | now |
+|---|---|---|
+| a batch that does not finish in 5 minutes, whose halves do | **exit 3**, nothing checked | judged on every file |
+| a file that does not finish even in a batch of 25 | **exit 3**, nothing checked, no findings | **exit 3**, the file named, the other files' findings reported |
+
+A project that was could-not-run can now block, on findings the rest of the scan was never allowed to
+report. See [troubleshooting](troubleshooting.md) for what to do about a named file.
+
+**After v1.21.0: the first pass is minutes faster on minified JavaScript.** The rules that find the
+project's helpers which inject (candidate rule #22) took every use of a parameter's name inside a
+function as a source. They now take the parameter where the definition declares it, and the taint
+flows from there. On a minified bundle, whose nested functions all call their parameters `e`, `t` and
+`n`, the old rules took minutes, and Semgrep's own per-rule `--timeout` did not stop them: of the 364 s
+the summary rules took on flaskbb, its `static/app.js` took 353 s; the shipped rules take 7.5 s on that
+file. Measured on 34 projects against
+v1.21.0, by rule and place:
+
+- flaskbb was could-not-run at the 5-minute limit on v1.21.0. It now finishes in 145 s, and reports 3
+  blocking findings and 15 advisories.
+- CTFd, with dozens of minified theme bundles, took 344 s, and now 168 s.
+- On the other 32, no finding appeared or went away.
+- Timed one after the other on a quiet machine, none of the 11 projects measured got slower: Bitwarden
+  1,392 s to 1,358 s, Gitea 852 s to 845 s, and Juice Shop and WebGoat about a fifth faster.
+
+One finding can go: a helper that overwrites its parameter before the sink (`cmd = "ls"` and then
+`os.system(cmd)`) was summarised as one that injects it, and a call to it with request data blocked. It
+no longer does. None of the 34 projects had one.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
