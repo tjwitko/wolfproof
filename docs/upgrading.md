@@ -1621,7 +1621,10 @@ than its halves, so a busy machine pays for one timeout and not one a batch. Fil
 finish are named, beside what the rest of the scan found, and the run still exits 3. The calls that time out and the retries after
 them share 15 minutes; once that is spent nothing more is run, and the files not yet scanned are named
 too. A file the first pass did not scan is not scanned for calls to project helpers either, and the
-helpers it defines are not followed; the line says so.
+helpers it defines are not followed; the line says so. A call stopped by a signal from outside the
+gate, such as the out-of-memory killer, is split and retried the same way, and a file still stopped on
+its own is named with the signal, not as slow. A helper pass that cannot run at all is one more
+could-not-run line, and the first pass's findings and the files it left out are still reported.
 
 | The project | v1.21.0 | now |
 |---|---|---|
