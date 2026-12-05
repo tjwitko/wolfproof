@@ -224,6 +224,10 @@ fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.leng
 const texts = files.map((f) => fs.readFileSync(f, "utf8"));
 const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 if (texts.some((t) => t.includes(hop ? "STALL_HOP" : "STALL_FIRST"))) wait(10000);
+if (hop && texts.some((t) => t.includes("BREAK_HOP"))) {
+  process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [{ level: "error", message: "the stand-in failed" }] }));
+  process.exit(2);
+}
 wait(files.length * Number(process.env.FAKE_SEMGREP_SLOW_MS || 0));
 const results = hop ? [] : files.flatMap((f, i) => [
   ...(texts[i].includes("INJECTED") ? [{
@@ -309,6 +313,28 @@ test("a helper pass semgrep does not finish names the files whose calls to helpe
           "nor injection through the helpers they define: stalled.py.",
         "semgrep did not finish within 1.5s on 1 file(s), even in a batch of 1 or fewer, so request data they pass to a project helper was not checked: calls.py.",
       ]);
+    })
+  );
+});
+
+test("a helper pass that fails keeps the first pass's findings and the files it left out", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "calls.py": "from lib import helper\nhelper(x)\n# BREAK_HOP\n",
+    "inj.py": "INJECTED\n",
+    "stalled.py": "x = 1\n# STALL_FIRST\n",
+  };
+  within(files, (dir) =>
+    withFakeSemgrep({}, () => {
+      const r = sastFailures(dir, { limits: { batch: 400, minBatch: 1, timeoutMs: 1500, retryBudgetMs: 60_000 } });
+      assert.deepEqual(r.couldNotRun, [
+        "semgrep did not finish within 1.5s on 1 file(s), even in a batch of 1 or fewer, so injection in them was not checked, " +
+          "nor injection through the helpers they define: stalled.py.",
+        "semgrep failed: the stand-in failed; injection through project helpers was not checked.",
+      ]);
+      assert.equal(r.failures.length, 1);
+      assert.match(r.failures[0], /: inj\.py:1\./);
+      assert.equal(r.ids, undefined);
     })
   );
 });

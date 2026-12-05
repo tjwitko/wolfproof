@@ -282,9 +282,12 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   // unchecked as well; it is not scanned again for calls of its own, which would only time out again.
   const couldNotRun = leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define");
   const unscanned = new Set([...first.timedOut, ...first.notReached]);
+  // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
+  // first pass's findings and what it left out are reported as they are.
   const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned });
-  if (hops.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${hops.error}; injection through project helpers was not checked.`] };
-  couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
+  if (hops.error) couldNotRun.push(`${hops.error}; injection through project helpers was not checked.`);
+  else couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
+  const helperFindings = hops.error ? [] : hops.findings;
 
   const at = (x) => `${path.relative(projectDir, x.path)}:${x.start.line}`;
   // An advisory at a line that already blocks for the same category says nothing the finding does not.
@@ -298,7 +301,7 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   // Findings through a helper: one at a line that already blocks for the same category says nothing
   // new and is dropped; one that blocks silences advisories at its line, as a taint finding does.
   const directlyBlocked = new Set(blocked);
-  const viaHelper = hops.findings.filter((h) => !(h.blocking && directlyBlocked.has(`${h.category}@${h.at}`)));
+  const viaHelper = helperFindings.filter((h) => !(h.blocking && directlyBlocked.has(`${h.category}@${h.at}`)));
   for (const h of viaHelper) if (h.blocking) blocked.add(`${h.category}@${h.at}`);
   const findings = [];
   for (const x of results) {
