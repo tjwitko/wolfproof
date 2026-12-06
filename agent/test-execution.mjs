@@ -67,7 +67,10 @@ export function detectSuites(projectDir) {
   const of = (...names) => code.filter((f) => names.includes(lang(f)));
   const js = of("JavaScript", "TypeScript");
   const py = of("Python");
-  const go = of("Go");
+  // Not a directory `go test ./...` would enter: testdata, vendor, and names starting with . or _.
+  // gopls and analysis tools keep whole modules of golden fixtures under testdata, some meant to fail.
+  const goSkips = (d) => d === "testdata" || d === "vendor" || d.startsWith(".") || d.startsWith("_");
+  const go = of("Go").filter((f) => !f.rel.split(/[\\/]/).slice(0, -1).some(goSkips));
   const suites = [];
 
   // Each group of tests runs in the directory of the manifest that says how to run it, which need not
@@ -117,7 +120,7 @@ export function detectSuites(projectDir) {
         existsSync(path.join(dir, "go.mod")) ? [goTest(dir)] : [{ noRunner: true, unavailable: "the tests are Go and there is no go.mod, so go test cannot run them" }]
       )
     );
-  } else if (existsSync(path.join(projectDir, "go.mod")) && !code.length) {
+  } else if (existsSync(path.join(projectDir, "go.mod")) && (of("Go").length || !code.length)) {
     suites.push(goTest(projectDir));
   }
 

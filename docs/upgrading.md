@@ -1680,6 +1680,11 @@ Gradle build that fails before any test under a major version other than the wra
 names both versions, where at the root it blocked as tests that failed; and a `package.json` declaring
 karma says so, where it said the `package.json` declares no runner.
 
+The time limit (`WOLFPROOF_TEST_TIMEOUT`, 120 seconds by default) is per suite, and the suites run one
+after another, so the longest a `tests` check can take grows with the number of suites: a project with
+twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
+most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

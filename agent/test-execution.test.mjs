@@ -569,6 +569,21 @@ test("karma specs below a solution are said to need a browser, where they are", 
   );
 });
 
+test("a Go module under testdata, vendor, or a directory go skips is not a suite: go test ./... never enters it", () => {
+  const fixture = "package mod\nimport \"testing\"\nfunc TestGolden(t *testing.T) { t.Fatal(\"fails on purpose\") }\n";
+  for (const at of ["testdata/mod", "pkg/testdata/mod", "vendor/example.com/mod", "_examples/mod", ".cache/mod"]) {
+    run(
+      { "go.mod": "module example.com/app\n", "add_test.go": GO_TEST, [`${at}/go.mod`]: "module example.com/mod\n", [`${at}/x_test.go`]: fixture },
+      (dir) => assert.deepEqual(detectSuites(dir).map((x) => [x.label, x.cwd]), [["go test", dir]], at)
+    );
+  }
+  // Tests only under testdata: the root's go test, as before, which runs none of them.
+  run(
+    { "go.mod": "module example.com/app\n", "add.go": "package app\n", "testdata/mod/go.mod": "module example.com/mod\n", "testdata/mod/x_test.go": fixture },
+    (dir) => assert.deepEqual(detectSuites(dir).map((x) => [x.label, x.cwd]), [["go test", dir]])
+  );
+});
+
 test("a module nested in a Go module is a suite of its own, and a multi-module build runs from the top", () => {
   run(
     { "go.mod": "module example.com/app\n", "add_test.go": GO_TEST, "tools/go.mod": "module example.com/tools\n", "tools/gen_test.go": GO_TEST },

@@ -404,7 +404,8 @@ killed at the time limit — is neither: the run exits 3. So is a run that exits
 `dotnet test` on a solution whose packages were never restored builds nothing, tests nothing and
 exits 0, and that is not a pass.
 
-The `tests` check handles every suite it finds, each with its own verdict and the full time limit:
+The `tests` check handles every suite it finds, each with its own verdict and the full time limit,
+one after another, so the longest the check can take is the limit times the number of suites:
 
 | suite | run with |
 |---|---|
