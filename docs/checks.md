@@ -429,10 +429,14 @@ that declares a runner, or the outermost one at all, and the runner is looked fo
 there or in a directory above it up to the root, where an npm, yarn or pnpm workspace installs it. C# finds the solution or each test project as
 before. A suite below the root is named with its directory (`go test in services/community`). A
 `package.json` that declares karma is reported as a suite that runs in a browser, which the check does
-not start: exit 3, as any suite that cannot run here. A Gradle build that fails before any test, under a
-major version of Gradle other than the one the project's wrapper names, is exit 3 too, naming both
-versions: the plugins of one major version can fail to load under the next, and that says nothing about
-the tests.
+not start: exit 3, as any suite that cannot run here. A Gradle build that fails in Gradle itself before
+any test (a plugin it could not apply or load, a class missing from its classpath, a version it does not
+support), under a major version of Gradle other than the one the project's wrapper names, is exit 3 too,
+naming both versions: the plugins of one major version can fail to load under the next, and that says
+nothing about the tests. A compiler's error in the project's code (`Compilation failed`, a javac or
+kotlinc error line) blocks under any Gradle, and so does a failure that names neither. Go tests under
+`testdata/`, `vendor/`, or a directory whose name starts with `.` or `_` are not run: `go test ./...`
+does not enter them.
 
 Every runner works offline, against dependencies the project's CI installed: the check never
 downloads them, because a Maven plugin, a crate's `build.rs` and an MSBuild target all run code at
@@ -802,7 +806,8 @@ each module it uses is built, as `go list -m` lists them, with no `-mod` flag an
 without one, the root module's `./...` is, after `go mod tidy`. With neither a `go.mod` nor a `go.work`
 at the root, each module below it is built in its own directory the same way, every one whichever
 fails, and a module's errors are headed by its directory; the image is chosen from every module's `go`
-line. A `go.mod` under `vendor/` or `testdata/` is no module of the build. Go files in no module, with
+line. A `go.mod` under `vendor/`, `testdata/`, or a directory whose name starts with `.` or `_`, is no
+module of the build, and Go files there are not named, since `go build ./...` does not enter them. Go files in no module, with
 no `go.mod` above them, are not built, and are named as a check that could not run. The build writes no
 binary (`-o /dev/null`).
 

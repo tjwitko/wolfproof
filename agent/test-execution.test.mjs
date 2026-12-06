@@ -643,6 +643,18 @@ test("a Gradle build that fails before any test, under another major version tha
           "Gradle, so run the gate where Gradle 8 is the gradle on PATH",
       ]);
     });
+    // A plugin whose class Gradle 9 no longer has: the tool, with no compiler's error, could not run.
+    writeFileSync(
+      path.join(bin, "gradle"),
+      '#!/bin/sh\ncase "$1" in --version) printf "\\n------------------------------------------------------------\\nGradle 9.8.2\\n"; exit 0;; esac\n' +
+        "printf 'FAILURE: Build failed with an exception.\\n\\n* What went wrong:\\nAn exception occurred applying plugin request [id: org.example.legacy]\\n> java.lang.NoSuchFieldError: CONVENTION\\n\\n* Try:\\n'\nexit 1\n",
+      { mode: 0o755 }
+    );
+    run(files("8.1"), (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.match(v.couldNotRun[0], /^gradle test failed before any test ran \(An exception occurred applying plugin request/);
+    });
     // The same major version: a build that fails is the project's, as before.
     run(files("9.4.1"), (dir) => {
       const v = testExecutionReport(dir, { wanted: true });
@@ -652,6 +664,50 @@ test("a Gradle build that fails before any test, under another major version tha
   } finally {
     process.env.PATH = saved;
     rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+// The mismatch excuses the tool, not the code: a compiler's error in the project's own code blocks
+// under any Gradle, and so does a failure that names neither.
+test("under another major version of Gradle, a build that fails compiling the project's code still blocks", () => {
+  const outputs = {
+    javac:
+      "> Task :compileJava FAILED\n/w/src/main/java/app/Add.java:3: error: cannot find symbol\n    return missing(a);\n           ^\n1 error\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava'.\n> Compilation failed; see the compiler error output for details.\n\n* Try:\n",
+    kotlinc:
+      "> Task :compileKotlin FAILED\ne: file:///w/src/main/kotlin/app/Add.kt:3:12 Unresolved reference 'missing'.\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileKotlin'.\n> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction\n\n* Try:\n",
+    // A missing class and a compile error together, as an annotation processor gives on another JDK:
+    // which one failed cannot be told, so it blocks, as it did before the mismatch was read.
+    "a compiler's error beside a missing class":
+      "> Task :compileJava FAILED\n/w/src/main/java/app/Add.java:1: error: cannot access Generated\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava'.\n> java.lang.NoSuchFieldError: Class com.sun.tools.javac.tree.JCTree$JCImport does not have member field 'qualid'\n\n* Try:\n",
+    "neither a tool nor a compiler": "FAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':test'.\n> Process 'Gradle Test Executor 1' finished with non-zero exit value 137\n\n* Try:\n",
+  };
+  const saved = process.env.PATH;
+  for (const [what, out] of Object.entries(outputs)) {
+    const bin = mkdtempSync(path.join(tmpdir(), "gradle9-"));
+    writeFileSync(path.join(bin, "out.txt"), out);
+    writeFileSync(
+      path.join(bin, "gradle"),
+      `#!/bin/sh\ncase "$1" in --version) printf "\\n------------------------------------------------------------\\nGradle 9.8.2\\n"; exit 0;; esac\ncat '${path.join(bin, "out.txt")}'\nexit 1\n`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      run(
+        {
+          "build.gradle.kts": "",
+          "gradle/wrapper/gradle-wrapper.properties": "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.1-bin.zip\n",
+          "src/test/java/app/AddTest.java": "class AddTest {}\n",
+        },
+        (dir) => {
+          const v = testExecutionReport(dir, { wanted: true });
+          assert.equal(v.couldNotRun, undefined, `${what}: ${JSON.stringify(v.couldNotRun)}`);
+          assert.match(v.failures[0], /^tests: the suite exited 1 and its summary could not be parsed under gradle test\./, what);
+        }
+      );
+    } finally {
+      process.env.PATH = saved;
+      rmSync(bin, { recursive: true, force: true });
+    }
   }
 });
 

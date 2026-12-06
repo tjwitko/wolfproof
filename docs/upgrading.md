@@ -1666,7 +1666,8 @@ outermost build file for Maven, Gradle, Cargo, Composer and Bundler; for JavaScr
 is a suite of its own, where `./...` at the root never reached it. The `build_check` Go build did the
 same: with no `go.mod` or `go.work` at the root it ran `go build ./...` there and failed, "directory
 prefix . does not contain main module", which blocked as build errors. Each module below the root is now
-built in its own directory, and Go files in no module are named as not built.
+built in its own directory, and Go files in no module are named as not built. Neither reads Go under
+`testdata/`, `vendor/`, or a directory whose name starts with `.` or `_`, which the go command skips.
 
 | The project | v1.21.1 | now |
 |---|---|---|
@@ -1676,8 +1677,9 @@ built in its own directory, and Go files in no module are named as not built.
 | karma specs in a subdirectory | **exit 3**, "there is no package.json" | **exit 3**, the suite named as one that runs in a browser |
 
 A project that was exit 3 can now block, on a suite that runs and fails. Two more lines can appear: a
-Gradle build that fails before any test under a major version other than the wrapper's is exit 3 and
-names both versions, where at the root it blocked as tests that failed; and a `package.json` declaring
+Gradle build that fails in Gradle itself before any test (a plugin or class that would not load) under
+a major version other than the wrapper's is exit 3 and names both versions, where at the root it blocked
+as tests that failed, while a compile error in the project's code still blocks; and a `package.json` declaring
 karma says so, where it said the `package.json` declares no runner.
 
 The time limit (`WOLFPROOF_TEST_TIMEOUT`, 120 seconds by default) is per suite, and the suites run one

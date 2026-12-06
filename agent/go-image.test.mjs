@@ -481,6 +481,19 @@ test("Go files in no module are named and not built, and a go.mod under vendor/ 
   });
 });
 
+test("a go.mod, or Go files, under _examples/, .cache/ or testdata/ are neither built nor named: go build ./... does not enter them", () => {
+  for (const at of ["_examples/demo", ".cache/mod", "services/community/testdata/golden"]) {
+    project({ ...COMMUNITY, [`${at}/go.mod`]: "module example.com/x\n", [`${at}/broken.go`]: "package main\n\n}\n", [`${at}/loose/gen.go`]: MAIN }, (dir) => {
+      const { out, dirs } = builtIn(dir);
+      assert.deepEqual(dirs, ["services/community"], at);
+      assert.match(out, /^go build: OK$/m, `${at}\n${out}`);
+      assert.ok(!/in no module/.test(out), `${at}\n${out}`);
+    });
+  }
+  // A Go file whose own name starts with _ is not read by go either.
+  project({ ...COMMUNITY, "scripts/_gen.go": MAIN }, (dir) => assert.ok(!/in no module/.test(builtIn(dir).out)));
+});
+
 test("a module directory with a space or a quote in its name is one directory to the build", () => {
   project({ "it's my app/go.mod": "module example.com/a\n\ngo 1.27\n", "it's my app/main.go": MAIN }, (dir) => {
     const { out, dirs } = builtIn(dir);

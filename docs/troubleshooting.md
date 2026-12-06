@@ -36,7 +36,8 @@ when the tests are in one: "in services/identity, there is no pom.xml or build.g
 **`exit 3` and "gradle test failed before any test ran …, and this project's Gradle wrapper names
 Gradle 8.1, and the Gradle on PATH here is 9.8.2"** — the `tests` check runs the `gradle` on `PATH`,
 never `./gradlew`, which downloads Gradle. Under another major version the build's plugins can fail to
-load before any test runs. Put the major version the wrapper names on `PATH` in the job, for example
+load before any test runs. Only such a failure is read this way: a compile error in the project's code
+blocks under any Gradle. Put the major version the wrapper names on `PATH` in the job, for example
 with `gradle/actions/setup-gradle` and its `gradle-version` input.
 
 **`exit 3` and "the suite is written for karma, which runs the tests in a browser"** — karma starts a

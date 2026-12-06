@@ -28,6 +28,7 @@ import { isTestFile, TEST_EXT, walk } from "./source-files.mjs";
 import { jvmSuites, dotnetSuites, cargoSuites, phpSuites, rubySuites, COUNTS, FAILING } from "./test-runners.mjs";
 import { setting } from "../lib/settings.mjs";
 import { NO_BYTECODE } from "./python-bytecode.mjs";
+import { outsideGoTree } from "./skip-dirs.mjs";
 import { pytestMissingPackages, pytestSummary, installStep } from "./python-missing.mjs";
 
 const DEFAULT_TIMEOUT_S = 120;
@@ -57,6 +58,25 @@ export function testTimeout(env = process.env) {
  * was neither run nor reported as unrun. A package.json now claims the project only when there are
  * JavaScript test files, or no other code tests at all.
  */
+// What a build tool says when it, and not the code, failed: a plugin it could not apply, load or find,
+// a class from its own classpath missing, or a Gradle the build does not support.
+const TOOL_FAILURE = new RegExp(
+  [
+    /Could not (?:apply|load|resolve|find|create|initialize) plugin/,
+    /Plugin \[id: [^\]]*\] was not found/,
+    /An exception occurred applying plugin request/,
+    /Failed to apply plugin/,
+    /Failed to notify (?:dependency resolution|project evaluation|build) listener/,
+    /\b(?:NoSuchMethodError|NoSuchFieldError|NoClassDefFoundError|ClassNotFoundException|AbstractMethodError|IncompatibleClassChangeError)\b/,
+    /Could not initialize class/,
+    /Unsupported Gradle|minimum supported Gradle version|requires Gradle \d|is not compatible with Gradle|Unsupported class file major version/,
+  ]
+    .map((r) => r.source)
+    .join("|")
+);
+// What a compiler says about the project's code: javac's and kotlinc's error lines, and the tasks'.
+const CODE_FAILURE = /Compilation failed|Compilation error|Script compilation error|^\S+\.(?:java|kt|kts|groovy|scala):\s?\(?\d+[,:)][^\n]*\berror\b|^e: (?:file:\/\/)?\S+\.kts?/m;
+
 export function detectSuites(projectDir) {
   const files = walk(projectDir, [], projectDir, TEST_EXT);
   const testFiles = files.filter((f) => isTestFile(f.rel, f.text));
@@ -67,10 +87,8 @@ export function detectSuites(projectDir) {
   const of = (...names) => code.filter((f) => names.includes(lang(f)));
   const js = of("JavaScript", "TypeScript");
   const py = of("Python");
-  // Not a directory `go test ./...` would enter: testdata, vendor, and names starting with . or _.
-  // gopls and analysis tools keep whole modules of golden fixtures under testdata, some meant to fail.
-  const goSkips = (d) => d === "testdata" || d === "vendor" || d.startsWith(".") || d.startsWith("_");
-  const go = of("Go").filter((f) => !f.rel.split(/[\\/]/).slice(0, -1).some(goSkips));
+  // Not in a directory `go test ./...` would enter (skip-dirs.mjs).
+  const go = of("Go").filter((f) => !f.rel.split(/[\\/]/).some(outsideGoTree));
   const suites = [];
 
   // Each group of tests runs in the directory of the manifest that says how to run it, which need not
@@ -436,8 +454,10 @@ function runSuite(suite, timeoutMs, limitNote) {
   const counts = reports ? { passed: reports.passed, failed: reports.failed, total: reports.total } : parseCounts(output, suite.parser);
 
   // A build that failed before any test reported, under a build tool that is not the one the project
-  // names (test-runners.mjs gradleMismatch): what failed may be the tool, and nothing says the code.
-  if (suite.failedBeforeTests && r.status !== 0 && !counts) {
+  // names (test-runners.mjs gradleMismatch), and failed in the tool: a plugin or class that would not
+  // load. A compiler's error in the project's own code is the code's, under any Gradle, and blocks.
+  const plain = output.replace(ANSI, "");
+  if (suite.failedBeforeTests && r.status !== 0 && !counts && TOOL_FAILURE.test(plain) && !CODE_FAILURE.test(plain)) {
     const why = /\* What went wrong:\n([\s\S]*?)(?:\n\s*\n|\n\* )/.exec(output.replace(ANSI, ""));
     return {
       ran: false,
