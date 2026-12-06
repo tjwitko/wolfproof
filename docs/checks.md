@@ -786,6 +786,13 @@ each module it uses is built, as `go list -m` lists them, with no `-mod` flag an
 without one, the root module's `./...` is, after `go mod tidy`. The build writes no binary
 (`-o /dev/null`).
 
+A Jinja or Django template named `.js` is not JavaScript, and `node --check` fails on its tags. A file
+is set aside when all three hold: `node --check` fails on it, it is under a `templates/` directory, and
+it holds a statement tag (`{% if %}`, `{% autoescape true %}`, `{%- endfor -%}`). It is named in an
+advisory (`build-check-js-templates` in factory mode, information) and not reported as a syntax error.
+The same file anywhere else, or one under `templates/` with no tag, is a syntax error as before, and a
+file that parses is checked as JavaScript whatever it holds.
+
 **Left out:** modules a tool downloaded into the project: a file under `.external_modules/` that git
 does not track, and, for the undefined-names pass, under `.terraform/`. A file git tracks there is
 the project's own and is read, in a submodule too. Outside a git repository both directories are left out. In a

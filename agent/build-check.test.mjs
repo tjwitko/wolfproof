@@ -221,3 +221,45 @@ test("docker that is genuinely absent is still reported as absent", () => {
     }
   });
 });
+
+// pyload's themes keep Jinja templates named .js under templates/js/, opening with
+// `{% autoescape true %}`; node --check fails on every one, and the project blocked as syntax errors.
+const JINJA_JS = "{% autoescape true %}\nconst url = \"{{ url_for('api.status') }}\";\n{% if user %}\nshow(user);\n{% endif %}\n{% endautoescape %}\n";
+
+test("a Jinja template named .js under templates/ is named as not syntax-checked, not as a syntax error", async () => {
+  await project({ "src/app/themes/modern/templates/js/base.js": JINJA_JS, "src/app/static/app.js": "export const x = 1;\n" }, async (dir) => {
+    const out = buildCheck(dir);
+    assert.doesNotMatch(out, /SYNTAX ERRORS/);
+    assert.match(out, /^javascript syntax: OK \(1 files\)$/m);
+    const registry = new Map([["build_check", { kind: "local", run: () => buildCheck(dir) }]]);
+    const r = await validateProject(dir, registry, "");
+    assert.deepEqual(r.failures.filter((f) => f.startsWith("build_check:")), []);
+    assert.ok(!r.couldNotRun.some((l) => l.startsWith("build_check:")), JSON.stringify(r.couldNotRun));
+    assert.ok(
+      r.advisories.includes(
+        "build check: 1 file(s) named .js under a templates/ directory hold template tags ({% … %}), so they were not syntax-checked as JavaScript: src/app/themes/modern/templates/js/base.js."
+      ),
+      JSON.stringify(r.advisories)
+    );
+  });
+});
+
+test("only a file that fails, under templates/, holding a template tag is set aside", () => {
+  // The same template anywhere else is a syntax error, as before.
+  project({ "static/js/base.js": JINJA_JS }, (dir) => assert.match(buildCheck(dir), /javascript SYNTAX ERRORS:\nstatic\/js\/base\.js/));
+  // Under templates/, a file with no template tag that does not parse is a syntax error.
+  project({ "templates/js/broken.js": "function ( {{{\n" }, (dir) => assert.match(buildCheck(dir), /javascript SYNTAX ERRORS:\ntemplates\/js\/broken\.js/));
+  // A real error beside a template: the error blocks, and only it is named as one.
+  project({ "templates/js/base.js": JINJA_JS, "templates/js/broken.js": "function ( {{{\n" }, (dir) => {
+    const out = buildCheck(dir);
+    assert.match(out, /javascript SYNTAX ERRORS:\ntemplates\/js\/broken\.js/);
+    assert.doesNotMatch(out.split("build check:")[0], /base\.js/);
+    assert.match(out, /^build check: 1 file\(s\) named \.js under a templates\/ directory hold template tags .*: templates\/js\/base\.js\.$/m);
+  });
+  // A tag in a comment of a file that parses: checked, and passed, as JavaScript.
+  project({ "templates/js/ok.js": "// {% if debug %}\nexport const x = 1;\n" }, (dir) => {
+    const out = buildCheck(dir);
+    assert.match(out, /^javascript syntax: OK \(1 files\)$/m);
+    assert.doesNotMatch(out, /build check:/);
+  });
+});
