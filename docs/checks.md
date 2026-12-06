@@ -187,6 +187,21 @@ whether a Rails route requires sign-in is decided in its controller (`before_act
 regular expression or a condition, which protects nothing here, and the class a filter belongs to in
 a modular app — a filter counts for every route in the project.
 
+In Java, a Spring route's path joins its class's `@RequestMapping` to its own (a mapping with no
+path is the class's path, and a nested class takes no prefix from the one around it), and its method
+is the one `method =` names. It counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed`
+beside the mapping, or by the security configuration. Each method that returns a
+`SecurityFilterChain` or `SecurityWebFilterChain`, and each `configure(HttpSecurity)`, is a chain of
+its own, with its path rules taken in order as Spring takes them; rules written outside such a method
+make one chain more. A route counts as protected only when every chain that can take it requires
+authentication or a role for it, since which chain Spring tries first is not read. A chain that
+names the requests it takes (`securityMatcher("/api/**")`, `antMatcher("/api/**")`) can take the
+routes its patterns match, and every route when its patterns are not literals. Two applications in
+one tree are read as one, so a path one of them permits is open in both. In Java and Kotlin, a route
+that answers every method is opened by a rule permitting one method, and is not protected by a rule
+requiring authentication for one method alone. Not read: a path given as a constant, and
+hand-registered interceptors and filters.
+
 In Kotlin, a Spring route counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed` on the
 handler or its class, by an annotation of the project's that an `@Aspect` enforces with 401 or 403
 (unless the use says `mandatory = false`), or by the security configuration's path rules, taken in

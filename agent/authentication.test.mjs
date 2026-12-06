@@ -400,6 +400,200 @@ test("java: @PreAuthorize counts, and a security filter chain protects everythin
   assert.deepEqual(chain.failures, []);
 });
 
+// Java routes and filter chains, judged per route: what each route reads as and what protects it.
+const javaRoutes = (files) =>
+  run(files, (dir) => checkAuthentication(dir).routes.map((r) => `${r.method} ${r.route} ${r.protectedBy ? "protected" : "open"}`).sort());
+
+// The shape of a real configuration: a permitted list long enough that `.anyRequest().authenticated()`
+// sits several hundred characters after `authorizeHttpRequests`.
+const PERMITTED_LIST = [
+  "/identity/api/auth/**", "/identity/health_check", "/identity/api/v2/user/dashboard", "/identity/management/user/**",
+  "/static/css/**", "/static/js/**", "/static/images/**", "/static/fonts/**", "/favicon.ico", "/webjars/**",
+];
+const SECURITY_CONFIG = `@Configuration
+@EnableWebSecurity
+public class WebSecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    http.authorizeHttpRequests(
+        (requests) ->
+            requests
+${PERMITTED_LIST.map((p) => `                .requestMatchers("${p}")\n                .permitAll()`).join("\n")}
+                .requestMatchers("/identity/management/admin/**")
+                .hasRole("ADMIN")
+                .anyRequest()
+                .authenticated());
+    return http.build();
+  }
+}
+`;
+const CONTROLLER = `@RestController
+@RequestMapping("/identity/api/v2")
+public class VehicleController {
+  @GetMapping("/vehicle/vehicles")
+  public List<Vehicle> vehicles() { return List.of(); }
+
+  @PostMapping
+  public void add() {}
+}
+`;
+
+test("java: a filter chain requiring authentication protects the routes its permitted list does not name", () => {
+  assert.ok(SECURITY_CONFIG.indexOf(".authenticated()") - SECURITY_CONFIG.indexOf("authorizeHttpRequests") > 400);
+  const routes = javaRoutes({
+    "src/main/java/WebSecurityConfig.java": SECURITY_CONFIG,
+    "src/main/java/VehicleController.java": CONTROLLER,
+    "src/main/java/AuthController.java":
+      '@RestController\n@RequestMapping("/identity/api/auth")\npublic class AuthController {\n  @PostMapping("/signup")\n  public void signup() {}\n}\n',
+    "src/main/java/AdminController.java":
+      '@RestController\n@RequestMapping(path = "/identity/management/admin")\npublic class AdminController {\n  @PostMapping("/lockUser")\n  public void lock() {}\n}\n',
+  });
+  assert.deepEqual(routes, [
+    "GET /identity/api/v2/vehicle/vehicles protected",
+    "POST /identity/api/auth/signup open",
+    "POST /identity/api/v2 protected",
+    "POST /identity/management/admin/lockUser protected",
+  ]);
+});
+
+test("java: a class's @RequestMapping is the prefix of its routes, not a route of its own", () => {
+  const routes = javaRoutes({
+    "src/main/java/PetController.java": `@Controller
+@RequestMapping("/owners/{ownerId}")
+class PetController {
+  @GetMapping("/pets/new")
+  public String initCreationForm() { return "x"; }
+
+  @RequestMapping(path = "{id}", method = RequestMethod.DELETE)
+  public void delete() {}
+
+  @RequestMapping(value = "/pets/all", method = {RequestMethod.GET, RequestMethod.POST})
+  public void all() {}
+
+  static class Inner {
+    @GetMapping("/inner")
+    public void inner() {}
+  }
+}
+`,
+  });
+  assert.deepEqual(routes, [
+    "ANY /owners/{ownerId}/pets/all open",
+    "DELETE /owners/{ownerId}/{id} open",
+    "GET /inner open",
+    "GET /owners/{ownerId}/pets/new open",
+  ]);
+});
+
+test("java: every filter chain that can apply to a route has to require authentication for it", () => {
+  const chain = (name, permitted, scope = "") => `@Configuration
+public class ${name} {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http${scope}.authorizeHttpRequests(auth -> {
+      auth.requestMatchers(HttpMethod.POST, "${permitted}").permitAll();
+      auth.anyRequest().authenticated();
+    }).build();
+  }
+}
+`;
+  const controller =
+    '@RestController\npublic class Files {\n  @PostMapping("/files")\n  public void upload() {}\n  @PostMapping("/mail")\n  public void mail() {}\n  @PostMapping("/api/mail")\n  public void apiMail() {}\n  @GetMapping("/files")\n  public void list() {}\n}\n';
+  // Two chains, each permitting one path: each path is open, since the chain that permits it may be
+  // the one that takes the request.
+  assert.deepEqual(javaRoutes({ "src/A.java": chain("A", "/files"), "src/B.java": chain("B", "/mail"), "src/Files.java": controller }), [
+    "GET /files protected",
+    "POST /api/mail protected",
+    "POST /files open",
+    "POST /mail open",
+  ]);
+  // A chain that names the requests it takes applies to those only.
+  assert.deepEqual(
+    javaRoutes({ "src/A.java": chain("A", "/files"), "src/B.java": chain("B", "/**", '.securityMatcher("/api/**")'), "src/Files.java": controller }),
+    ["GET /files protected", "POST /api/mail open", "POST /files open", "POST /mail protected"]
+  );
+  // One whose scope cannot be read applies to every route, and so does one that names it twice.
+  for (const scope of ['.securityMatcher(API_PATHS)', '.securityMatcher("/api/**").securityMatchers(m -> m.requestMatchers("/mail"))']) {
+    assert.deepEqual(
+      javaRoutes({ "src/A.java": chain("A", "/files"), "src/B.java": chain("B", "/mail", scope), "src/Files.java": controller }),
+      ["GET /files protected", "POST /api/mail protected", "POST /files open", "POST /mail open"],
+      scope
+    );
+  }
+});
+
+test("java: a WebSecurityConfigurerAdapter's configure is a filter chain", () => {
+  const routes = javaRoutes({
+    "src/WebSecurityConfig.java": `public class WebSecurityConfig extends WebSecurityConfigurerAdapter {
+  @Override
+  protected void configure(HttpSecurity http) throws Exception {
+    http.csrf().disable()
+        .authorizeRequests()
+        .antMatchers(HttpMethod.GET, "/articles/**", "/tags").permitAll()
+        .antMatchers(HttpMethod.POST, "/users").permitAll()
+        .anyRequest().authenticated();
+  }
+}
+`,
+    "src/ArticleApi.java": `@RestController
+@RequestMapping(path = "/articles/{slug}")
+public class ArticleApi {
+  @GetMapping
+  public Article article() { return null; }
+  @RequestMapping(method = RequestMethod.DELETE)
+  public void delete() {}
+}
+`,
+    "src/UsersApi.java":
+      '@RestController\npublic class UsersApi {\n  @RequestMapping(path = "/users", method = POST)\n  public void create() {}\n  @RequestMapping("/everything")\n  public void any() {}\n}\n',
+  });
+  assert.deepEqual(routes, [
+    "ANY /everything protected",
+    "DELETE /articles/{slug} protected",
+    "GET /articles/{slug} open",
+    "POST /users open",
+  ]);
+
+  // A second adapter that takes only /api/** and permits it: those routes are open, the rest are not.
+  const api = javaRoutes({
+    "src/ApiConfig.java": `public class ApiConfig extends WebSecurityConfigurerAdapter {
+  @Override
+  protected void configure(final HttpSecurity http) throws Exception {
+    http.antMatcher("/api/**").authorizeRequests().anyRequest().permitAll();
+  }
+}
+`,
+    "src/WebConfig.java": `public class WebConfig extends WebSecurityConfigurerAdapter {
+  @Override
+  protected void configure(HttpSecurity http) throws Exception {
+    http.authorizeRequests().anyRequest().authenticated();
+  }
+}
+`,
+    "src/Api.java": '@RestController\npublic class Api {\n  @GetMapping("/api/status")\n  public void status() {}\n  @GetMapping("/account")\n  public void account() {}\n}\n',
+  });
+  assert.deepEqual(api, ["GET /account protected", "GET /api/status open"]);
+});
+
+test("a route that answers every method is credited by a rule for one method only when a later rule covers the rest", () => {
+  const routes = javaRoutes({
+    "src/Config.java": `public class Config {
+  @Bean
+  SecurityFilterChain chain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(a -> a
+        .requestMatchers(HttpMethod.GET, "/a", "/b").authenticated()
+        .requestMatchers("/b").permitAll()
+        .requestMatchers(HttpMethod.GET, "/c").permitAll()
+        .anyRequest().authenticated()).build();
+  }
+}
+`,
+    "src/Api.java":
+      '@RestController\npublic class Api {\n  @RequestMapping("/a")\n  public void a() {}\n  @RequestMapping("/b")\n  public void b() {}\n  @RequestMapping("/c")\n  public void c() {}\n}\n',
+  });
+  assert.deepEqual(routes, ["ANY /a protected", "ANY /b open", "ANY /c open"]);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Ruby
 // ---------------------------------------------------------------------------------------------

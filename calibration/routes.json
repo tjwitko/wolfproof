@@ -1,6 +1,6 @@
 {
   "about": "Real applications whose routes the authentication check reads, each pinned to a full commit or a published package, with the counts it gives them frozen. See calibration/routes.mjs.",
-  "measured": "2026-11-01",
+  "measured": "2026-12-06",
   "apps": [
     {
       "name": "bitwarden",
@@ -193,8 +193,8 @@
       "name": "spring-petclinic",
       "from": "manifest",
       "expected": {
-        "routes": 18,
-        "open": 18,
+        "routes": 17,
+        "open": 17,
         "exempt": 0,
         "unread": 0,
         "blocking": 1
@@ -204,11 +204,11 @@
       "name": "spring-realworld",
       "from": "manifest",
       "expected": {
-        "routes": 0,
-        "open": 0,
+        "routes": 19,
+        "open": 7,
         "exempt": 0,
         "unread": 0,
-        "blocking": 0
+        "blocking": 1
       }
     },
     {
@@ -226,8 +226,8 @@
       "name": "webgoat",
       "from": "manifest",
       "expected": {
-        "routes": 193,
-        "open": 189,
+        "routes": 245,
+        "open": 7,
         "exempt": 0,
         "unread": 0,
         "blocking": 1

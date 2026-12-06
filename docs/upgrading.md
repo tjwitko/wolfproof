@@ -1654,6 +1654,27 @@ One finding can go: a helper that overwrites its parameter before the sink (`cmd
 `os.system(cmd)`) was summarised as one that injects it, and a call to it with request data blocked. It
 no longer does. None of the 34 projects had one.
 
+### After v1.21.1
+
+**After v1.21.1: Java routes take their class's path, and each Spring Security filter chain is read
+on its own.** A class-level `@RequestMapping` was reported as a route of its own, and the routes in
+the class were reported without its path, so a security rule for `/identity/api/v2/**` never matched
+them. A mapping written with `path =`, or with no path, was not read at all. And a configuration
+whose `.authenticated()` came more than 400 characters after `authorizeHttpRequests` protected
+nothing, so every route was reported open. Now each route's full path is matched against the rules of
+every filter chain, in order, and a route counts as protected when every chain that can take it
+requires authentication for it.
+
+| The project (calibration) | v1.21.1 | now |
+|---|---|---|
+| WebGoat: two applications, each with a chain requiring authentication after a permitted list | 193 routes, 189 open | 245 routes, 7 open: the paths the two configurations permit |
+| spring-realworld: `@RequestMapping(path = ...)` and `@GetMapping` with no path | 0 routes | 19 routes, 7 open: the reads, sign-up and sign-in it permits; **blocked**, as its Kotlin port is |
+| spring-petclinic: `@RequestMapping("/owners/{ownerId}")` on the class | 18 routes | 17: the class mapping is not a route |
+
+A project that passed because no route was read, as spring-realworld did, can now block on the routes
+its configuration permits. A project whose configuration was more than 400 characters long can now
+pass.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

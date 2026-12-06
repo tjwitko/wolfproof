@@ -49,6 +49,7 @@ import { AUTOHOOKS_FILE, autohookCredit } from "./authentication-fastify.mjs";
 import { csharpAdapter } from "./authentication-csharp.mjs";
 import { phpAdapter } from "./authentication-php.mjs";
 import { kotlinAdapter } from "./authentication-kotlin.mjs";
+import { javaMappings, chainRuleFor } from "./auth-spring.mjs";
 import { withIds, applyReviews, lineFingerprint } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 
@@ -1357,37 +1358,36 @@ const GO_SIGNATURE_VERIFY =
 // Java -- Spring MVC / Spring Security
 // ---------------------------------------------------------------------------------------------
 
-const JAVA_ROUTE_RE =
-  /@(Get|Post|Put|Patch|Delete|Request)Mapping\s*\(\s*(?:value\s*=\s*)?(?:\{\s*)?"(\/[^"]*)"/g;
-
 const javaAdapter = {
   name: "Java",
   extensions: [".java"],
   comments: C_COMMENTS,
-  idiom: "`@PreAuthorize`/`@Secured` on the handler, or a `SecurityFilterChain` requiring authentication",
+  idiom: "`@PreAuthorize`/`@Secured` on the handler, or a `SecurityFilterChain` requiring authentication for its path",
 
-  routes(text) {
+  routes(text, texts = [text]) {
     const lines = text.split("\n");
-    const out = [];
-    JAVA_ROUTE_RE.lastIndex = 0;
-    let m;
-    while ((m = JAVA_ROUTE_RE.exec(text))) {
-      const line = text.slice(0, m.index).split("\n").length;
+    return javaMappings(text, texts).map((m) => {
       // Spring's authorization annotations sit next to the mapping, either side of it.
-      const around = lines.slice(Math.max(0, line - 4), line + 3).join("\n");
-      const verb = m[1] === "Request" ? "ANY" : m[1].toUpperCase();
-      // The annotation's own arguments, where @RequestMapping names its method -- the match stops at
-      // the path, and `around` takes in neighbouring annotations, which would not be this route's.
-      const methodSpec = text.slice(m.index, m.index + 300).split(")")[0];
-      out.push({ method: verb, route: m[2], declaration: m[0], context: around, line, methodSpec, body: methodBlock(text, m.index) });
-    }
-    return out;
+      const around = lines.slice(Math.max(0, m.line - 4), m.line + 3).join("\n");
+      const { method } = m;
+      // The annotation's own arguments, where @RequestMapping names its methods -- `around` takes in
+      // neighbouring annotations, which would not be this route's.
+      const methodSpec = m.methodSpec || text.slice(m.start, m.end);
+      return {
+        method,
+        route: m.route,
+        declaration: text.slice(m.start, m.end),
+        context: around,
+        line: m.line,
+        methodSpec,
+        body: methodBlock(text, m.start),
+        auth: chainRuleFor(texts, method, m.route),
+      };
+    });
   },
 
-  globalAuth(all) {
-    if (/authorize(Http)?Requests[\s\S]{0,400}?(\.authenticated\(\)|hasRole|hasAuthority)/.test(all)) {
-      return "a security filter chain requiring authentication";
-    }
+  globalAuth() {
+    // The filter chains are judged per route, in auth-spring.mjs.
     return null;
   },
 
@@ -1397,7 +1397,7 @@ const javaAdapter = {
   },
 
   routeAuth(r) {
-    return /@(PreAuthorize|PostAuthorize|Secured|RolesAllowed)\b/.test(r.context) ? "an authorization annotation" : null;
+    return /@(PreAuthorize|PostAuthorize|Secured|RolesAllowed)\b/.test(r.context) ? "an authorization annotation" : r.auth || null;
   },
 };
 

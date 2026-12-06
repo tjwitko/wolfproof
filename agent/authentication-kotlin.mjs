@@ -262,7 +262,7 @@ function enforcedAnnotations(files) {
 }
 
 // The security configuration's authorization rules, in the order Spring applies them.
-function securityRules(files) {
+export function securityRules(files) {
   const rules = [];
   const ACCESS = /^(permitAll|anonymous|authenticated|fullyAuthenticated|rememberMe|denyAll|hasRole|hasAnyRole|hasAuthority|hasAnyAuthority|access|hasIpAddress)$/;
   for (const f of files) {
@@ -301,7 +301,7 @@ function securityRules(files) {
   return rules.filter((r) => r.patterns === "any" || r.patterns.length);
 }
 
-function antToRegex(pattern) {
+export function antToRegex(pattern) {
   const body = pattern
     .replace(/[.+^$|()[\]\\]/g, "\\$&")
     .replace(/\{[^}]*\}/g, "[^/]+")
@@ -313,11 +313,14 @@ function antToRegex(pattern) {
   return new RegExp(`^${body}/?$`);
 }
 
-function securityRuleFor(index, method, route) {
+export function securityRuleFor(index, method, route) {
   if (!index.rules.length) return null;
   const probe = route.replace(/\{[^}]*\}/g, "x");
   for (const rule of index.rules) {
     if (rule.method && method !== "ANY" && rule.method !== method) continue;
+    // A route that answers every method meets a rule for one of them only for that method: a
+    // permit still opens it, and a requirement leaves the other methods to the rules after it.
+    const forOneMethod = Boolean(rule.method) && method === "ANY";
     let hit = rule.patterns === "any";
     if (!hit) {
       hit = rule.patterns.some((p) => {
@@ -329,7 +332,9 @@ function securityRuleFor(index, method, route) {
       });
     }
     if (!hit) continue;
-    return rule.access === "permitAll" || rule.access === "anonymous" ? null : `a security rule requiring ${rule.access}`;
+    const permits = rule.access === "permitAll" || rule.access === "anonymous";
+    if (forOneMethod && !permits) continue;
+    return permits ? null : `a security rule requiring ${rule.access}`;
   }
   return null;
 }
