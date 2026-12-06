@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, chmodSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { existsSync } from "fs";
+import { spawnSync } from "child_process";
 
 import { detectSuite, detectSuites, runTests, testExecutionReport, testTimeout, verdictFor, parseCountsForTest, failingNamesForTest } from "./test-execution.mjs";
 
@@ -491,6 +492,134 @@ test("Go tests with no go.mod could not run, and say why", () => {
     assert.deepEqual(detectSuite(dir), { noRunner: true, unavailable: "the tests are Go and there is no go.mod, so go test cannot run them" });
     assert.deepEqual(testExecutionReport(dir, { wanted: true }).couldNotRun, ["the tests are Go and there is no go.mod, so go test cannot run them"]);
   });
+});
+
+// Suites below the root. crAPI keeps a Go service under services/community and a Java one under
+// services/identity, with nothing at the top; a Go project kept a vitest package under agent-runner/; a
+// .NET solution kept an Angular app's karma specs under src/.../Web. Each was "there is no go.mod",
+// "no pom.xml or build.gradle" or "no package.json", and the run could not complete on any commit.
+const GO_TEST = 'package app\nimport "testing"\nfunc TestAdd(t *testing.T) { if 1+1 != 2 { t.Fatal("no") } }\n';
+const haveGo = spawnSync("go", ["version"]).status === 0;
+
+test("each group of tests runs in the directory of the build file above it", () => {
+  withStubs({ gradle: "" }, () =>
+    run(
+      {
+        "services/community/go.mod": "module example.com/community\n\ngo 1.21\n",
+        "services/community/api/add_test.go": GO_TEST,
+        "services/identity/build.gradle.kts": "",
+        "services/identity/src/test/java/app/AddTest.java": "class AddTest {}\n",
+      },
+      (dir) => {
+        const suites = detectSuites(dir);
+        assert.deepEqual(suites.map((x) => x.label), ["go test in services/community", "gradle test in services/identity"]);
+        assert.deepEqual(suites.map((x) => path.relative(dir, x.cwd)), ["services/community", "services/identity"]);
+      }
+    )
+  );
+});
+
+test("a JavaScript package below a Go module runs with the runner its own package.json declares", () => {
+  run(
+    {
+      "go.mod": "module example.com/app\n\ngo 1.21\n",
+      "add_test.go": GO_TEST,
+      "agent-runner/package.json": '{"devDependencies":{"vitest":"^3"}}',
+      "agent-runner/node_modules/.bin/vitest": "",
+      "agent-runner/src/run.test.ts": "import { test } from 'vitest';\n",
+    },
+    (dir) => {
+      const suites = detectSuites(dir);
+      assert.deepEqual(suites.map((x) => x.label), ["vitest in agent-runner", "go test"]);
+      assert.equal(suites[0].cmd, path.join(dir, "agent-runner", "node_modules", ".bin", "vitest"));
+      assert.equal(suites[1].cwd, dir);
+    }
+  );
+});
+
+test("karma specs below a solution are said to need a browser, where they are", () => {
+  run(
+    {
+      "src/Web/package.json": '{"devDependencies":{"karma":"^6","jasmine-core":"^5"}}',
+      "src/Web/src/app/app.component.spec.ts": "describe('app', () => {});\n",
+    },
+    (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.deepEqual(v.couldNotRun, ["in src/Web, the suite is written for karma, which runs the tests in a browser, and this check does not start one"]);
+    }
+  );
+});
+
+test("a module nested in a Go module is a suite of its own, and a multi-module build runs from the top", () => {
+  run(
+    { "go.mod": "module example.com/app\n", "add_test.go": GO_TEST, "tools/go.mod": "module example.com/tools\n", "tools/gen_test.go": GO_TEST },
+    (dir) => assert.deepEqual(detectSuites(dir).map((x) => x.label), ["go test", "go test in tools"])
+  );
+  withStubs({ mvn: REAL.mavenPass }, () =>
+    run(
+      { "pom.xml": "<project/>", "core/pom.xml": "<project/>", "core/src/test/java/app/AddTest.java": "class AddTest {}\n" },
+      (dir) => assert.deepEqual(detectSuites(dir).map((x) => [x.label, x.cwd]), [["mvn test", dir]])
+    )
+  );
+});
+
+test("a suite below the root runs there and its result says where", { skip: !haveGo && "go is not installed" }, () => {
+  run(
+    {
+      "services/community/go.mod": "module example.com/community\n\ngo 1.21\n",
+      "services/community/add_test.go": GO_TEST,
+      "web/package.json": "{}",
+      "web/test/math.test.mjs": PASSING_NODE,
+    },
+    (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.equal(v.couldNotRun, undefined, JSON.stringify(v));
+      assert.ok(v.advisories.some((a) => /^tests: ran under go test in services\/community — 1 of 1 passed/.test(a)), JSON.stringify(v.advisories));
+      assert.ok(v.advisories.some((a) => /^tests: ran under node --test in web — 1 of 1 passed/.test(a)), JSON.stringify(v.advisories));
+    }
+  );
+});
+
+// crAPI's wrapper names Gradle 8.1. Under Gradle 9 its dependency-management plugin failed to load and
+// the build stopped before any test, which read as the project's tests failing: a block on a fact
+// about this machine's Gradle.
+test("a Gradle build that fails before any test, under another major version than the wrapper names, could not run", () => {
+  const bin = mkdtempSync(path.join(tmpdir(), "gradle9-"));
+  writeFileSync(
+    path.join(bin, "gradle"),
+    '#!/bin/sh\ncase "$1" in --version) printf "\\n------------------------------------------------------------\\nGradle 9.8.2\\n"; exit 0;; esac\n' +
+      "printf '> Task :compileJava FAILED\\n\\nFAILURE: Build failed with an exception.\\n\\n* What went wrong:\\nExecution failed for task :compileJava.\\n> Failed to notify dependency resolution listener.\\n\\n* Try:\\n'\nexit 1\n",
+    { mode: 0o755 }
+  );
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${saved}`;
+  const files = (version) => ({
+    "build.gradle.kts": "",
+    "gradle/wrapper/gradle-wrapper.properties": `distributionUrl=https\\://services.gradle.org/distributions/gradle-${version}-bin.zip\n`,
+    "src/test/java/app/AddTest.java": "class AddTest {}\n",
+  });
+  try {
+    run(files("8.1"), (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.deepEqual(v.couldNotRun, [
+        "gradle test failed before any test ran (Execution failed for task :compileJava. > Failed to notify dependency resolution listener.), and " +
+          "this project's Gradle wrapper names Gradle 8.1, and the Gradle on PATH here is 9.8.2; this check never runs ./gradlew, which downloads " +
+          "Gradle, so run the gate where Gradle 8 is the gradle on PATH",
+      ]);
+    });
+    // The same major version: a build that fails is the project's, as before.
+    run(files("9.4.1"), (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.equal(v.couldNotRun, undefined);
+      assert.match(v.failures[0], /^tests: the suite exited 1 and its summary could not be parsed under gradle test\./);
+    });
+  } finally {
+    process.env.PATH = saved;
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
 
 const HANGS = {

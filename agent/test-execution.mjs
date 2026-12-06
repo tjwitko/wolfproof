@@ -70,16 +70,29 @@ export function detectSuites(projectDir) {
   const go = of("Go");
   const suites = [];
 
-  if (existsSync(path.join(projectDir, "package.json")) && (js.length || !code.length)) {
-    suites.push(javascriptSuite(projectDir, testFiles));
-  } else if (js.length) {
-    // node's own runner needs nothing installed and no manifest.
-    const nodeTests = js.filter((f) => /\.(test|spec)\.(m|c)?js$|_test\.(m|c)?js$/.test(f.rel));
+  // Each group of tests runs in the directory of the manifest that says how to run it, which need not
+  // be the root: crAPI keeps a Go service under services/community and a Java one under
+  // services/identity with nothing at the top, and Go, Java and an Angular app's tests below a .NET
+  // solution were each reported as having no go.mod, build file or package.json. A test file with no
+  // manifest above it is judged at the root, as before.
+  const byManifest = (files, choose, build) =>
+    [...groupBy(projectDir, files, choose)].flatMap(([dir, group]) => (dir === null ? build(projectDir, group) : inDirectory(projectDir, dir, build(dir, relativeTo(projectDir, dir, group)))));
+
+  if (js.length) {
     suites.push(
-      nodeTests.length
-        ? { label: "node --test", cmd: process.execPath, args: ["--test", ...nodeTests.map((f) => f.rel)], cwd: projectDir }
-        : { noRunner: true, unavailable: "there is no package.json and no test file node --test can run" }
+      ...byManifest(js, javascriptRoot, (dir, group) => {
+        if (existsSync(path.join(dir, "package.json"))) return [javascriptSuite(dir, group)];
+        // node's own runner needs nothing installed and no manifest.
+        const nodeTests = group.filter((f) => /\.(test|spec)\.(m|c)?js$|_test\.(m|c)?js$/.test(f.rel));
+        return [
+          nodeTests.length
+            ? { label: "node --test", cmd: process.execPath, args: ["--test", ...nodeTests.map((f) => f.rel)], cwd: dir }
+            : { noRunner: true, unavailable: "there is no package.json and no test file node --test can run" },
+        ];
+      })
     );
+  } else if (existsSync(path.join(projectDir, "package.json")) && !code.length) {
+    suites.push(javascriptSuite(projectDir, testFiles));
   }
 
   if (py.length) {
@@ -95,25 +108,96 @@ export function detectSuites(projectDir) {
     );
   }
 
-  if (existsSync(path.join(projectDir, "go.mod")) && (go.length || !code.length)) {
-    // -v, because only it prints a line per test: without it a passing run carries no count.
-    suites.push({ label: "go test", cmd: "go", args: ["test", "-v", "./..."], cwd: projectDir, parser: "go" });
-  } else if (go.length) {
-    suites.push({ noRunner: true, unavailable: "the tests are Go and there is no go.mod, so go test cannot run them" });
+  // -v, because only it prints a line per test: without it a passing run carries no count.
+  const goTest = (dir) => ({ label: "go test", cmd: "go", args: ["test", "-v", "./..."], cwd: dir, parser: "go" });
+  if (go.length) {
+    // The nearest go.mod: ./... stops at a nested module, so each module is a suite of its own.
+    suites.push(
+      ...byManifest(go, nearest(["go.mod"]), (dir) =>
+        existsSync(path.join(dir, "go.mod")) ? [goTest(dir)] : [{ noRunner: true, unavailable: "the tests are Go and there is no go.mod, so go test cannot run them" }]
+      )
+    );
+  } else if (existsSync(path.join(projectDir, "go.mod")) && !code.length) {
+    suites.push(goTest(projectDir));
   }
 
   // Java, Kotlin, C#, Rust, PHP and Ruby: agent/test-runners.mjs, offline, against dependencies the
-  // project's CI installed. Java and Kotlin share a build, so they share a runner.
+  // project's CI installed. Java and Kotlin share a build, so they share a runner. The outermost build
+  // file above the tests: a multi-module Maven or Gradle build, a Cargo workspace and an app's
+  // composer.json or Gemfile run every module's tests from the top, and a module run alone cannot find
+  // its siblings offline. C# finds its own (test-runners.mjs dotnetTargets).
   const jvm = of("Java", "Kotlin");
-  if (jvm.length) suites.push(...jvmSuites(projectDir, jvm, [...new Set(jvm.map(lang))].join(" and ")));
+  const jvmLanguage = [...new Set(jvm.map(lang))].join(" and ");
+  if (jvm.length) suites.push(...byManifest(jvm, outermost(["pom.xml", "build.gradle", "build.gradle.kts"]), (dir, group) => jvmSuites(dir, group, jvmLanguage)));
   if (of("C#").length) suites.push(...dotnetSuites(projectDir, of("C#")));
-  if (of("Rust").length) suites.push(...cargoSuites(projectDir, of("Rust")));
-  if (of("PHP").length) suites.push(...phpSuites(projectDir, of("PHP")));
-  if (of("Ruby").length) suites.push(...rubySuites(projectDir, of("Ruby")));
+  if (of("Rust").length) suites.push(...byManifest(of("Rust"), outermost(["Cargo.toml"]), cargoSuites));
+  if (of("PHP").length) suites.push(...byManifest(of("PHP"), outermost(["composer.json"]), phpSuites));
+  if (of("Ruby").length) suites.push(...byManifest(of("Ruby"), outermost(["Gemfile"]), rubySuites));
 
   // Test-named files that are not code -- YAML fixtures under tests/, Terraform tests.
   if (!suites.length) suites.push({ unavailable: "no runner could be identified for the test files present" });
   return suites;
+}
+
+/**
+ * The directories above a test file, nearest first, up to and including the project's root: where a
+ * manifest that runs it can be.
+ */
+function directoriesAbove(projectDir, rel) {
+  const out = [];
+  let dir = path.dirname(path.join(projectDir, rel));
+  for (;;) {
+    out.push(dir);
+    if (dir === projectDir || !dir.startsWith(projectDir + path.sep)) break;
+    dir = path.dirname(dir);
+  }
+  return out;
+}
+
+const holdsAny = (names) => (dir) => names.some((n) => existsSync(path.join(dir, n)));
+const nearest = (names) => (dirs) => dirs.find(holdsAny(names)) ?? null;
+const outermost = (names) => (dirs) => dirs.filter(holdsAny(names)).at(-1) ?? null;
+
+// JavaScript's runner is whatever a package.json declares, and a workspace package often declares
+// none of its own: the outermost package.json that declares a runner, else the outermost one at all.
+// Not the nearest: a package.json that only sets "type" for its directory would split a suite.
+const JS_RUNNERS = ["jest", "vitest", "mocha", "tap", "ava", "karma"];
+function declaresRunner(dir) {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
+    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    return JS_RUNNERS.some((r) => deps[r]);
+  } catch {
+    return false;
+  }
+}
+const javascriptRoot = (dirs) => dirs.filter(holdsAny(["package.json"])).filter(declaresRunner).at(-1) ?? outermost(["package.json"])(dirs);
+
+/** The test files by the directory `choose` picks from those above each, null for none. Sorted by directory. */
+function groupBy(projectDir, files, choose) {
+  const groups = new Map();
+  for (const f of files) {
+    const dir = choose(directoriesAbove(projectDir, f.rel));
+    groups.set(dir, [...(groups.get(dir) || []), f]);
+  }
+  return new Map([...groups].sort(([a], [b]) => (a === null ? -1 : b === null ? 1 : a.localeCompare(b))));
+}
+
+/** The files, with paths relative to `dir`, which is where their runner starts. */
+const relativeTo = (projectDir, dir, files) => files.map((f) => ({ ...f, rel: path.relative(dir, path.join(projectDir, f.rel)) }));
+
+/**
+ * Suites found in a directory below the root, said to be there: "go test in services/community", and
+ * a reason one could not run that says where. At the root, as they were.
+ */
+function inDirectory(projectDir, dir, suites) {
+  const where = path.relative(projectDir, dir);
+  if (!where) return suites;
+  return suites.map((s) => ({
+    ...s,
+    ...(s.label ? { label: `${s.label} in ${where}` } : {}),
+    ...(s.unavailable ? { unavailable: `in ${where}, ${s.unavailable}` } : {}),
+  }));
 }
 
 /** The first of detectSuites: the suite a single-language project has. */
@@ -137,6 +221,11 @@ function javascriptSuite(projectDir, testFiles) {
   }
   const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
   const declared = ["jest", "vitest", "mocha", "tap", "ava"].find((r) => deps[r]);
+  if (!declared && deps.karma) {
+    // Karma starts a browser and runs the tests in it, which this check does not do. Said as what it
+    // is, rather than as a package.json that declares no runner.
+    return { environmental: true, unavailable: "the suite is written for karma, which runs the tests in a browser, and this check does not start one" };
+  }
 
   if (declared) {
     if (!existsSync(bin(declared))) {
@@ -339,6 +428,18 @@ function runSuite(suite, timeoutMs, limitNote) {
 
   const reports = suite.countsFrom ? suite.countsFrom(suite.cwd) : null;
   const counts = reports ? { passed: reports.passed, failed: reports.failed, total: reports.total } : parseCounts(output, suite.parser);
+
+  // A build that failed before any test reported, under a build tool that is not the one the project
+  // names (test-runners.mjs gradleMismatch): what failed may be the tool, and nothing says the code.
+  if (suite.failedBeforeTests && r.status !== 0 && !counts) {
+    const why = /\* What went wrong:\n([\s\S]*?)(?:\n\s*\n|\n\* )/.exec(output.replace(ANSI, ""));
+    return {
+      ran: false,
+      environmental: true,
+      label: suite.label,
+      unavailable: `${suite.label} failed before any test ran${why ? ` (${why[1].trim().replace(/\s+/g, " ").slice(0, 300)})` : ""}, and ${suite.failedBeforeTests}`,
+    };
+  }
   // pytest's names are its own FAILED lines, read whole: the general patterns take the `x = 'a b'`
   // that heads a parametrized test's traceback for a failure mark, and cut a spaced id at its space.
   const pytestFailed = suite.python ? pytestSummary(output).lines.filter((l) => l.kind === "FAILED").map((l) => l.id) : [];

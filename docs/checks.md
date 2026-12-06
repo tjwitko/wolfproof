@@ -418,6 +418,20 @@ The `tests` check handles every suite it finds, each with its own verdict and th
 | PHP | `vendor/bin/phpunit` or `vendor/bin/pest`, whichever `composer.json` declares |
 | Ruby | `bundle exec rspec` for `*_spec.rb`, and Minitest for `*_test.rb`, each file loaded directly |
 
+Each suite runs in the directory of the file that says how to run it, which need not be the root: a Go
+service under `services/community` with its own `go.mod`, a Java one under `services/identity` with
+its own `build.gradle.kts`, a package with its own `package.json` beside a Go module. For Go that is the
+nearest `go.mod` above the tests, since `./...` stops at a nested module, so each module is a suite of
+its own. For Maven, Gradle, Cargo, Composer and Bundler it is the outermost build file above them, so a
+multi-module build runs every module from the top. For JavaScript it is the outermost `package.json`
+that declares a runner, or the outermost one at all. C# finds the solution or each test project as
+before. A suite below the root is named with its directory (`go test in services/community`). A
+`package.json` that declares karma is reported as a suite that runs in a browser, which the check does
+not start: exit 3, as any suite that cannot run here. A Gradle build that fails before any test, under a
+major version of Gradle other than the one the project's wrapper names, is exit 3 too, naming both
+versions: the plugins of one major version can fail to load under the next, and that says nothing about
+the tests.
+
 Every runner works offline, against dependencies the project's CI installed: the check never
 downloads them, because a Maven plugin, a crate's `build.rs` and an MSBuild target all run code at
 build time. Nor does it run a command the project authored — not `./gradlew`, which downloads the
@@ -783,8 +797,12 @@ image, is a check that could not run. The project is mounted read-only and built
 file or directory the container cannot read, or a file that changes while it is copied, is a check that
 could not run: nothing is built ([troubleshooting](troubleshooting.md)). With a `go.work` at the root,
 each module it uses is built, as `go list -m` lists them, with no `-mod` flag and no `go mod tidy`;
-without one, the root module's `./...` is, after `go mod tidy`. The build writes no binary
-(`-o /dev/null`).
+without one, the root module's `./...` is, after `go mod tidy`. With neither a `go.mod` nor a `go.work`
+at the root, each module below it is built in its own directory the same way, every one whichever
+fails, and a module's errors are headed by its directory; the image is chosen from every module's `go`
+line. A `go.mod` under `vendor/` or `testdata/` is no module of the build. Go files in no module, with
+no `go.mod` above them, are not built, and are named as a check that could not run. The build writes no
+binary (`-o /dev/null`).
 
 **Left out:** modules a tool downloaded into the project: a file under `.external_modules/` that git
 does not track, and, for the undefined-names pass, under `.terraform/`. A file git tracks there is
