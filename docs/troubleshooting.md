@@ -117,10 +117,14 @@ cannot be enforced on it.
 the files named are over 512 KB (1 MB for C and C++), or could not be opened. Authentication, code
 quality, immutability, retention, secret rotation, the manifest contract and the test check skipped
 them, and say "no source files" when these were the only ones; injection reads up to 1 MB, and a
-file it had within its limit is marked. A file that size is rarely hand-written code: move a
-generated or vendored bundle under `dist/` or `build/`, which every check skips, declare its
-directory a fixture with a reason, or split it. In factory mode the last two need an allowlist
-entry, and no policy entry drops the message.
+file it had within its limit is marked. A file that size is rarely hand-written code. When it is
+build output committed by mistake, such as an Angular build written into the service's own
+directory, add the directory the build writes to to `.gitignore` and take the file out of git with
+`git rm --cached`. A fresh checkout, which is what CI gates, then does not hold it. A working tree
+where it was built still does, and is still exit 3 there: the gate reads the files that are there,
+ignored or not. Otherwise move a generated or vendored bundle under `dist/` or `build/`, which every
+check skips, declare its directory a fixture with a reason, or split it. In factory mode the last two
+need an allowlist entry, and no policy entry drops the message.
 
 **"source_files: N directory(ies) could not be listed, so no check read the files in it", exit 3**
 — the gate runs as a user who cannot list the directories named, or cannot enter their parent

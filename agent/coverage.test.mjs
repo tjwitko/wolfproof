@@ -106,6 +106,15 @@ test("the sentence says which checks skipped a file, and which read it", () => {
   assert.doesNotMatch(line, /Every check/);
 });
 
+// Papercut-SMTP: building the service wrote its Angular bundle into a directory git did not ignore,
+// and a commit holding the 564 KB main-*.js was exit 3. It stays exit 3; the line says what to do
+// about build output, and what that does and does not change.
+test("the sentence for a skipped file says build output goes in .gitignore, and that a built tree still holds it", () => {
+  const line = skippedCodeLine(cov({ "Web/Assets/main-abc.js": Buffer.alloc(600 * 1024, 0x20) }));
+  assert.match(line, /If it is build output, add the directory the build writes it to to \.gitignore and take the file out of git \(git rm --cached\)/);
+  assert.match(line, /a fresh checkout, such as CI's, then does not hold it, though a working tree that has built it still does/);
+});
+
 // Injection is the only check that reads C and C++, and it reads to 1 MB: a 700 KB C file was read
 // by everything that reads C. The first version of the list named it as skipped.
 test("a C file is skipped only over injection's limit, the one limit that applies to it", () => {
