@@ -424,7 +424,8 @@ its own `build.gradle.kts`, a package with its own `package.json` beside a Go mo
 nearest `go.mod` above the tests, since `./...` stops at a nested module, so each module is a suite of
 its own. For Maven, Gradle, Cargo, Composer and Bundler it is the outermost build file above them, so a
 multi-module build runs every module from the top. For JavaScript it is the outermost `package.json`
-that declares a runner, or the outermost one at all. C# finds the solution or each test project as
+that declares a runner, or the outermost one at all, and the runner is looked for in `node_modules/.bin`
+there or in a directory above it up to the root, where an npm, yarn or pnpm workspace installs it. C# finds the solution or each test project as
 before. A suite below the root is named with its directory (`go test in services/community`). A
 `package.json` that declares karma is reported as a suite that runs in a browser, which the check does
 not start: exit 3, as any suite that cannot run here. A Gradle build that fails before any test, under a

@@ -537,6 +537,24 @@ test("a JavaScript package below a Go module runs with the runner its own packag
   );
 });
 
+test("a workspace package's runner is found where the workspace installed it, above the package", () => {
+  // hono-examples: npm workspaces, each example declaring vitest, and `npm install` at the root putting
+  // it in the root's node_modules/.bin. Looking only in basic/node_modules read as a runner not installed.
+  const files = {
+    "package.json": '{"private":true,"workspaces":["basic"]}',
+    "basic/package.json": '{"devDependencies":{"vitest":"^3"}}',
+    "basic/src/index.test.ts": "import { test } from 'vitest';\n",
+  };
+  run({ ...files, "node_modules/.bin/vitest": "" }, (dir) => {
+    const [suite] = detectSuites(dir);
+    assert.equal(suite.label, "vitest in basic");
+    assert.equal(suite.cmd, path.join(dir, "node_modules", ".bin", "vitest"));
+    assert.equal(suite.cwd, path.join(dir, "basic"));
+  });
+  // Installed nowhere: the package's own declaration, not installed, as at the root.
+  run(files, (dir) => assert.match(detectSuite(dir).unavailable, /^in basic, the suite is written for vitest, which this project declares in package\.json and which is not installed — node_modules\/\.bin\/vitest does not exist/));
+});
+
 test("karma specs below a solution are said to need a browser, where they are", () => {
   run(
     {

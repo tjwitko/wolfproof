@@ -81,7 +81,7 @@ export function detectSuites(projectDir) {
   if (js.length) {
     suites.push(
       ...byManifest(js, javascriptRoot, (dir, group) => {
-        if (existsSync(path.join(dir, "package.json"))) return [javascriptSuite(dir, group)];
+        if (existsSync(path.join(dir, "package.json"))) return [javascriptSuite(dir, group, projectDir)];
         // node's own runner needs nothing installed and no manifest.
         const nodeTests = group.filter((f) => /\.(test|spec)\.(m|c)?js$|_test\.(m|c)?js$/.test(f.rel));
         return [
@@ -209,8 +209,11 @@ export function detectSuite(projectDir) {
  * The JavaScript suite: the runner package.json declares, or node's own for files named like tests.
  * `testFiles` is every test file found; node --test is given only the ones named for it.
  */
-function javascriptSuite(projectDir, testFiles) {
-  const bin = (name) => path.join(projectDir, "node_modules", ".bin", name);
+function javascriptSuite(projectDir, testFiles, top = projectDir) {
+  // The runner as node finds it: in this directory's node_modules/.bin, or in one above it up to the
+  // project's root, where an npm, yarn or pnpm workspace installs what its packages declare.
+  const bins = (name) => directoriesAbove(top, path.relative(top, path.join(projectDir, "package.json"))).map((d) => path.join(d, "node_modules", ".bin", name));
+  const bin = (name) => bins(name).find((b) => existsSync(b)) ?? bins(name)[0];
   const pkgPath = path.join(projectDir, "package.json");
 
   let pkg = {};
