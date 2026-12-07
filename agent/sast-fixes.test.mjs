@@ -67,3 +67,19 @@ test("the fix line names each language the category was found in, and no other",
   assert.equal(sastFixLine("code injection", ["python-code-injection"]), "");
   assert.equal(sastFixLine("command injection", ["c-command-injection"]), "");
 });
+
+// An SSRF example fixes the host, and the value still chooses the path and query on it: `../admin`
+// or `x?y=` in an ID reaches another endpoint. So each example says the value is checked too.
+test("an SSRF example says the value is checked against an allow-list as well, in every language", () => {
+  const langs = Object.keys(SAST_FIXES.SSRF);
+  assert.ok(langs.length >= 9, langs.join());
+  for (const lang of langs) {
+    const line = sastFixLine("SSRF", [`${lang}-ssrf`]);
+    assert.match(line, /, with the host fixed, and the value checked against an allow-list \(digits only, for an ID\) so it cannot choose another path or query on that host/, lang);
+  }
+  // Encoding is named where the standard library has it, with what it does not stop.
+  assert.match(sastFixLine("SSRF", ["javascript-ssrf"]), /; encoding it with `encodeURIComponent` stops `\/`, `\?` and `#` but not a bare `\.\.`\.$/);
+  assert.match(sastFixLine("SSRF", ["go-ssrf"]), /`url\.PathEscape`/);
+  assert.match(sastFixLine("SSRF", ["python-ssrf"]), /`urllib\.parse\.quote\(uid, safe=""\)`/);
+  assert.doesNotMatch(sastFixLine("SSRF", ["java-ssrf"]), /encoding/);
+});

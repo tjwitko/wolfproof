@@ -1717,7 +1717,8 @@ hook into a warning; CI still exits 3.
 **After v1.21.1: a blocking finding says how to fix it in the project's own language and
 framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
 path traversal or SSRF finding ends with the safe form in each language it was found in, taken from
-the rules' own samples. A dependency finding ends with the version that fixes each package, and a
+the rules' own samples; an SSRF form adds that the value in the path is checked against an
+allow-list. A dependency finding ends with the version that fixes each package, and a
 secret finding with each credential's file and line and secret-guard's remedy: both were cut off
 before, where the control's answer ran past 1,200 characters. The authentication finding names the
 form for Gin, Echo, chi or gorilla/mux, or plain `net/http`, where it named Go middleware in

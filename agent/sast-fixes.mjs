@@ -28,6 +28,14 @@ export const RULE_SUFFIX = {
   SSRF: "ssrf",
 };
 
+// The SSRF examples fix the host, and the value still picks the path and query on it: `../admin` or
+// `x?y=` in an ID reaches another endpoint. Encoding stops `/`, `?` and `#` but not a bare `..`,
+// so the allow-list comes first and encoding is named only where the standard library has it.
+function ssrfNote(encode) {
+  const encoding = encode ? `; encoding it with \`${encode}\` stops \`/\`, \`?\` and \`#\` but not a bare \`..\`` : "";
+  return `with the host fixed, and the value checked against an allow-list (digits only, for an ID) so it cannot choose another path or query on that host${encoding}`;
+}
+
 // category -> language -> { example, note? }. A language left out gets the category's general remedy
 // alone, which is said either way.
 export const SAST_FIXES = {
@@ -69,15 +77,15 @@ export const SAST_FIXES = {
     rust: { example: 'std::path::Path::new("/srv/uploads").join(name)', note: "where `name` is the request value's `file_name()`" },
   },
   SSRF: {
-    python: { example: 'requests.get(f"https://api.example.com/users/{uid}")' },
-    javascript: { example: "fetch(`https://api.example.com/users/${req.query.id}`)" },
-    go: { example: 'http.Get(fmt.Sprintf("https://api.example.com/users/%s", r.URL.Query().Get("id")))' },
-    java: { example: 'new java.net.URL("https://api.example.com/users/" + id)' },
-    kotlin: { example: 'URL("https://api.example.com/users/$id")' },
-    csharp: { example: 'http.GetStringAsync($"https://api.example.com/users/{id}")' },
-    php: { example: 'Http::get("https://api.example.com/users/{$id}")' },
-    ruby: { example: 'Net::HTTP.get(URI("https://api.example.com/users/#{params[:id]}"))' },
-    rust: { example: 'reqwest::get(format!("https://api.example.com/users/{}", id))' },
+    python: { example: 'requests.get(f"https://api.example.com/users/{uid}")', note: ssrfNote("urllib.parse.quote(uid, safe=\"\")") },
+    javascript: { example: "fetch(`https://api.example.com/users/${req.query.id}`)", note: ssrfNote("encodeURIComponent") },
+    go: { example: 'http.Get(fmt.Sprintf("https://api.example.com/users/%s", r.URL.Query().Get("id")))', note: ssrfNote("url.PathEscape") },
+    java: { example: 'new java.net.URL("https://api.example.com/users/" + id)', note: ssrfNote() },
+    kotlin: { example: 'URL("https://api.example.com/users/$id")', note: ssrfNote() },
+    csharp: { example: 'http.GetStringAsync($"https://api.example.com/users/{id}")', note: ssrfNote("Uri.EscapeDataString") },
+    php: { example: 'Http::get("https://api.example.com/users/{$id}")', note: ssrfNote("rawurlencode") },
+    ruby: { example: 'Net::HTTP.get(URI("https://api.example.com/users/#{params[:id]}"))', note: ssrfNote("ERB::Util.url_encode") },
+    rust: { example: 'reqwest::get(format!("https://api.example.com/users/{}", id))', note: ssrfNote() },
   },
 };
 

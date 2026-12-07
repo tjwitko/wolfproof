@@ -101,3 +101,19 @@ test("a task file whose name holds a replacement pattern is written as it is", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the stanza gives a form's note with its example: an SSRF example is not the whole fix", () => {
+  const dir = project({ "web/main.go": GIN });
+  try {
+    writeStanza(dir, OPTS, log);
+    const rules = section(stanza(dir));
+    for (const category of ["SSRF", "command injection"]) {
+      const { example, note } = SAST_FIXES[category].go;
+      assert.ok(note, category);
+      assert.ok(rules.includes(`\`${example}\`, ${note}`), category);
+    }
+    assert.match(rules, /the host of an outbound request: `[^`]+`, with the host fixed, and the value checked against an allow-list/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

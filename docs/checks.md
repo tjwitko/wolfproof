@@ -527,7 +527,10 @@ the rest of the scan found, and the run exits 3
 
 A finding of SQL injection, command injection, path traversal or SSRF ends with the safe form in
 each language it was found in: `db.Query("... = $1", name)` for Go's SQL, for example. Each form
-is the line the rule's own samples (`agent/sast-samples`) mark as one it does not flag.
+is the line the rule's own samples (`agent/sast-samples`) mark as one it does not flag. An SSRF
+form fixes the host, and request data in the path still chooses the path and query on it, so each
+adds that the value is checked against an allow-list, and names the standard library's encoding
+where there is one.
 
 **How it is calibrated.** The [calibration corpus](development.md#the-calibration-corpus) holds the
 rules to known answers at pinned commits:

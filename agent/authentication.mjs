@@ -1291,21 +1291,26 @@ const GO_FRAMEWORKS = [
   ["gorilla/mux", /"github\.com\/gorilla\/mux"/],
 ];
 
+// Verifying the credential, not finding the header: a handler that only checks the header is there,
+// or compares a shared token with `!=`, is not what this advice should lead to.
+const GO_HANDLER_CHECK =
+  "a check at the top of the handler that verifies the `Authorization` credential (a signature or session lookup, or `subtle.ConstantTimeCompare` for a shared token) and answers `http.StatusUnauthorized` otherwise";
+
 const goAdapter = {
   name: "Go",
   extensions: [".go"],
   comments: C_COMMENTS,
   idiom:
-    "the handler wrapped in authentication middleware (`http.Handle(path, requireAuth(handler))`), a router-wide `Use(...)` that verifies the caller, or a check at the top of the handler that reads the `Authorization` header and answers `http.StatusUnauthorized`",
+    `the handler wrapped in authentication middleware (\`http.Handle(path, requireAuth(handler))\`), a router-wide \`Use(...)\` that verifies the caller, or ${GO_HANDLER_CHECK}`,
   // Each form named here is one this check credits; agent/authentication.test.mjs follows each and
   // checks the route then passes. Plain net/http is the default above: every framework's files
   // import it too, so it does not name a framework.
   idioms: {
     Gin: "middleware in the route's chain (`r.GET(path, AuthRequired(), handler)`), or a router-wide `r.Use(AuthRequired())` registered before the routes",
     Echo: "middleware in the route's chain (`e.GET(path, handler, requireAuth)`), or a router-wide `e.Use(requireAuth)`",
-    chi: "a router-wide `r.Use(RequireAuth)` before the routes, or a check at the top of the handler that reads the `Authorization` header and answers `http.StatusUnauthorized`",
+    chi: `a router-wide \`r.Use(RequireAuth)\` before the routes, or ${GO_HANDLER_CHECK}`,
     "gorilla/mux":
-      "a router-wide `r.Use(AuthMiddleware)`, or a check at the top of the handler that reads the `Authorization` header and answers `http.StatusUnauthorized`",
+      `a router-wide \`r.Use(AuthMiddleware)\`, or ${GO_HANDLER_CHECK}`,
   },
   frameworkOf: (text, texts) => frameworkIn(text, texts, GO_FRAMEWORKS),
   family: "brace",

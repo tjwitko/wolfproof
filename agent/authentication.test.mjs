@@ -2899,7 +2899,7 @@ const ADVICE_CASES = [
     name: "Go net/http",
     framework: undefined,
     open: {"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.HandleFunc(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", nil)\n}\n"},
-    fixed: {"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.HandleFunc(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", nil)\n}\n\nfunc list(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get(\"Authorization\") != expected() {\n\t\tw.WriteHeader(http.StatusUnauthorized)\n\t\treturn\n\t}\n\tw.Write([]byte(\"[]\"))\n}\n"},
+    fixed: {"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.HandleFunc(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", nil)\n}\n\nfunc list(w http.ResponseWriter, r *http.Request) {\n\tif subtle.ConstantTimeCompare([]byte(r.Header.Get(\"Authorization\")), []byte(expected())) != 1 {\n\t\tw.WriteHeader(http.StatusUnauthorized)\n\t\treturn\n\t}\n\tw.Write([]byte(\"[]\"))\n}\n"},
     says: /`http\.Handle\(path, requireAuth\(handler\)\)`.*answers `http\.StatusUnauthorized`/,
     not: /AuthRequired|e\.GET/,
   },
@@ -3142,5 +3142,22 @@ test("decorators after a guard, with nothing after them, are read in linear time
     assert.equal(r.stdout.trim(), "done", r.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Go's advice for a check in the handler asks for the credential to be verified. A handler that
+// only finds the header there, or compares a shared token with `!=`, is not where it should lead.
+test("the Go advice for a check in the handler asks for the credential to be verified, in each router it names one for", () => {
+  const routers = {
+    "net/http": 'package main\n\nimport "net/http"\n\nfunc main() {\n\thttp.HandleFunc("/reports", list)\n}\n',
+    chi: 'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/go-chi/chi/v5"\n)\n\nfunc main() {\n\tr := chi.NewRouter()\n\tr.Get("/reports", list)\n\thttp.ListenAndServe(":8080", r)\n}\n',
+    "gorilla/mux": 'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/gorilla/mux"\n)\n\nfunc main() {\n\tr := mux.NewRouter()\n\tr.HandleFunc("/reports", list)\n\thttp.ListenAndServe(":8080", r)\n}\n',
+  };
+  for (const [router, source] of Object.entries(routers)) {
+    const { failures } = run({ "main.go": source }, authenticationFailures);
+    const said = failures.find((f) => /accept requests from anyone/.test(f));
+    assert.ok(said, router);
+    assert.match(said, /a check at the top of the handler that verifies the `Authorization` credential \(a signature or session lookup, or `subtle\.ConstantTimeCompare` for a shared token\) and answers `http\.StatusUnauthorized` otherwise/, router);
+    assert.doesNotMatch(said, /reads the `Authorization` header/, router);
   }
 });
