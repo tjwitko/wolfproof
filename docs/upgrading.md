@@ -1687,6 +1687,31 @@ after another, so the longest a `tests` check can take grows with the number of 
 twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
 most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
 
+**After v1.21.1: `.use(...)` authentication middleware counts for the routes registered after it.**
+In JavaScript and TypeScript, a route counts as protected by `app.use(requireAuth)`, `router.use(...)`
+or a path-scoped `app.use('/api', requireAuth)` only when the middleware is registered before the
+route, on the route's object or on every object its router is mounted on, as Express, Koa and Hono
+run it. The finding's note says where: "authentication middleware registered before it
+(server.js:12)". `docs/checks.md` lists what is followed (mounts across files, `require('./routes')(app)`,
+koa-mount, Hono's `app.route`) and what is not (a router mounted from a computed path gets no credit).
+Hono's `basicAuth` and `bearerAuth` are read as authentication. Two readings narrowed with it: a
+`.use` argument is named as far as its parameter list, so an inline function that only mentions
+authentication in its body is not authentication middleware, and a route's own middleware is read up
+to the end of its call, so an `app.use(requireAuth)` on the line after a route is not that route's.
+NestJS and Fastify routes are judged as before.
+
+A project whose routes are declared or mounted before its authentication middleware can now block.
+On the calibration projects, 193 routes are now reported open, in five projects, and one verdict
+moved, hono-examples, to blocked:
+
+| Project | Now open | Why |
+|---|---|---|
+| hono-examples | 37 | only `/auth/*` is behind `basicAuth` |
+| juice-shop | 101 | 4 upload routes in `server.ts` declared before its first authentication `.use`; 97 in `data/static/codefixes/`, snippets of `server.ts` |
+| mcp-sdk | 29 | example servers' routes with no authentication middleware (the branches without OAuth), and the OAuth `authorize` and metadata handlers |
+| outline | 23 | public pages (`/s/:shareId`, `/static`, `/locales`, embeds, sitemap, robots), `/_health`, 405 and 404 answers, OAuth `/revoke`, a client call read as a route, and one `PUT` whose middleware is on its fifth line |
+| mastodon | 3 | the streaming health route, registered on the app while the authentication is on the API router, and two mock-service-worker handlers in `app/javascript/testing/` |
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

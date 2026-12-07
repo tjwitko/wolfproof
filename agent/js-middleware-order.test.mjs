@@ -1,0 +1,276 @@
+// Which routes a `.use(...)` authentication middleware reaches, by where it is registered. Express,
+// Koa and Hono run middleware in registration order, so a route declared, or a router mounted, before
+// `app.use(requireAuth)` answers without it. Each case states what every route is credited with.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+import { checkAuthentication } from "./authentication.mjs";
+import { normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
+
+/** Each route as "METHOD /path" -> what protects it, or null. */
+function credits(files) {
+  const dir = mkdtempSync(path.join(tmpdir(), "mw-order-"));
+  try {
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), text);
+    }
+    const { routes } = checkAuthentication(dir);
+    return Object.fromEntries(routes.map((r) => [`${r.method} ${r.route}`, r.protectedBy || null]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const before = (at) => `authentication middleware registered before it (${at})`;
+const REQUIRE_AUTH = "function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\n";
+const router = (route) =>
+  "const express = require('express');\nconst router = express.Router();\n" +
+  `router.get('${route}', (req, res) => res.json([]));\nmodule.exports = router;\n`;
+const server = (lines) =>
+  "const express = require('express');\nconst a = require('./a');\nconst b = require('./b');\nconst app = express();\n" +
+  REQUIRE_AUTH + lines.join("\n") + "\n";
+
+test("a router mounted before app.use(requireAuth) is not reached by it", () => {
+  assert.deepEqual(credits({ "server.js": server(["app.use('/a', a);", "app.use(requireAuth);"]), "a.js": router("/ra"), "b.js": "" }), {
+    "GET /ra": null,
+  });
+});
+
+test("a router mounted after app.use(requireAuth) is reached by it, and the credit says where", () => {
+  assert.deepEqual(credits({ "server.js": server(["app.use(requireAuth);", "app.use('/a', a);"]), "a.js": router("/ra"), "b.js": "" }), {
+    "GET /ra": before("server.js:6"),
+  });
+});
+
+test("between two mounts, the first router is open and the second is protected", () => {
+  assert.deepEqual(
+    credits({ "server.js": server(["app.use('/a', a);", "app.use(requireAuth);", "app.use('/b', b);"]), "a.js": router("/ra"), "b.js": router("/rb") }),
+    { "GET /ra": null, "GET /rb": before("server.js:7") }
+  );
+});
+
+test("authentication written before the router in its own mount covers that router only", () => {
+  assert.deepEqual(
+    credits({ "server.js": server(["app.use('/a', requireAuth, a);", "app.use('/b', b);"]), "a.js": router("/ra"), "b.js": router("/rb") }),
+    { "GET /ra": before("server.js:6"), "GET /rb": null }
+  );
+});
+
+test("router.use(requireAuth) inside the router file covers the routes declared after it", () => {
+  const a =
+    "const express = require('express');\nconst router = express.Router();\n" + REQUIRE_AUTH +
+    "router.get('/open', (req, res) => res.json([]));\nrouter.use(requireAuth);\nrouter.get('/closed', (req, res) => res.json([]));\nmodule.exports = router;\n";
+  assert.deepEqual(credits({ "server.js": server(["app.use('/a', a);"]), "a.js": a, "b.js": "" }), {
+    "GET /open": null,
+    "GET /closed": before("a.js:5"),
+  });
+});
+
+test("in one file, a route declared before app.use(requireAuth) is open and one after is not", () => {
+  const text =
+    "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH +
+    "app.get('/early', (req, res) => res.json([]));\napp.use(requireAuth);\napp.get('/late', (req, res) => res.json([]));\n";
+  assert.deepEqual(credits({ "server.js": text }), { "GET /early": null, "GET /late": before("server.js:5") });
+});
+
+// The route's own middleware is read between its path and the end of its call. It was a window of
+// four lines, which reached the `app.use(requireAuth)` on the next line and credited the route with it.
+test("the line after a route is not that route's middleware", () => {
+  const text =
+    "const express = require('express');\nconst app = express();\n" +
+    "app.get('/early', (req, res) => res.json([]));\napp.use(requireAuth);\n";
+  assert.deepEqual(credits({ "server.js": text }), { "GET /early": null });
+});
+
+test("app.use(path, requireAuth) covers the routes under that path and no others", () => {
+  const text =
+    "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH +
+    "app.use('/admin', requireAuth);\napp.get('/admin/users', (req, res) => res.json([]));\napp.get('/public', (req, res) => res.json([]));\n";
+  assert.deepEqual(credits({ "server.js": text }), { "GET /admin/users": before("server.js:4"), "GET /public": null });
+});
+
+test("authentication another module registers on the app counts from where it is called", () => {
+  const auth = "const passport = require('passport');\nmodule.exports = function (app) {\n  app.use(passport.authenticate('jwt', { session: false }));\n};\n";
+  const app = (order) =>
+    "const express = require('express');\nconst setupAuth = require('./auth');\nconst a = require('./a');\nconst app = express();\n" + order.join("\n") + "\n";
+  assert.deepEqual(credits({ "server.js": app(["setupAuth(app);", "app.use('/a', a);"]), "auth.js": auth, "a.js": router("/ra") }), {
+    "GET /ra": before("auth.js:3"),
+  });
+  assert.deepEqual(credits({ "server.js": app(["app.use('/a', a);", "setupAuth(app);"]), "auth.js": auth, "a.js": router("/ra") }), {
+    "GET /ra": null,
+  });
+});
+
+test("routes another module registers on the app are placed where it is called", () => {
+  const routes = "module.exports = (app) => {\n  app.get('/reports', (req, res) => res.json([]));\n};\n";
+  const app = (order) => "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + order.join("\n") + "\n";
+  assert.deepEqual(credits({ "server.js": app(["app.use(requireAuth);", "require('./routes')(app);"]), "routes.js": routes }), {
+    "GET /reports": before("server.js:4"),
+  });
+  assert.deepEqual(credits({ "server.js": app(["require('./routes')(app);", "app.use(requireAuth);"]), "routes.js": routes }), {
+    "GET /reports": null,
+  });
+});
+
+test("Koa: a router whose routes() are used before app.use(requireAuth) is not reached by it", () => {
+  const r = "const Router = require('@koa/router');\nconst router = new Router();\nrouter.get('/items', (ctx) => { ctx.body = []; });\nmodule.exports = router;\n";
+  const app = (order) => "const Koa = require('koa');\nconst router = require('./router');\nconst app = new Koa();\n" + order.join("\n") + "\n";
+  assert.deepEqual(credits({ "server.js": app(["app.use(router.routes());", "app.use(requireAuth);"]), "router.js": r }), { "GET /items": null });
+  assert.deepEqual(credits({ "server.js": app(["app.use(requireAuth);", "app.use(router.routes());"]), "router.js": r }), {
+    "GET /items": before("server.js:4"),
+  });
+});
+
+test("Hono: basicAuth and bearerAuth under a path cover that path, after they are registered", () => {
+  const text =
+    "import { Hono } from 'hono';\nimport { basicAuth } from 'hono/basic-auth';\nimport { bearerAuth } from 'hono/bearer-auth';\nconst app = new Hono();\n" +
+    "app.get('/api/early', (c) => c.text('ok'));\n" +
+    "app.use('/auth/*', basicAuth({ username: 'u', password: process.env.P }));\n" +
+    "app.use('/api/*', bearerAuth({ token: process.env.T }));\n" +
+    "app.get('/auth/page', (c) => c.text('ok'));\napp.get('/api/page', (c) => c.text('ok'));\napp.get('/open', (c) => c.text('ok'));\nexport default app;\n";
+  assert.deepEqual(credits({ "index.ts": text }), {
+    "GET /api/early": null,
+    "GET /auth/page": before("index.ts:6"),
+    "GET /api/page": before("index.ts:7"),
+    "GET /open": null,
+  });
+});
+
+test("an ES module router imported and mounted after app.use(requireAuth) is reached by it", () => {
+  assert.deepEqual(
+    credits({
+      "server.ts": "import express from 'express';\nimport api from './api';\nconst app = express();\napp.use(requireAuth);\napp.use('/api', api);\n",
+      "api.ts": "import { Router } from 'express';\nconst api = Router();\napi.get('/things', (req, res) => res.json([]));\nexport default api;\n",
+    }),
+    { "GET /things": before("server.ts:4") }
+  );
+});
+
+test("a router mounted at /auth is a router, not authentication middleware", () => {
+  assert.deepEqual(
+    credits({
+      "server.js": "const express = require('express');\nconst auth = require('./auth');\nconst app = express();\napp.use('/auth', auth);\napp.get('/data', (req, res) => res.json([]));\n",
+      "auth.js": "const express = require('express');\nconst router = express.Router();\nrouter.post('/login', (req, res) => res.json({}));\nmodule.exports = router;\n",
+    })["GET /data"],
+    null
+  );
+});
+
+test("an app exported by one file: its own routes run before an importer's app.use", () => {
+  assert.deepEqual(
+    credits({
+      "app.js": "const express = require('express');\nconst app = express();\napp.get('/x', (req, res) => res.json([]));\nmodule.exports = app;\n",
+      "server.js": "const app = require('./app');\napp.use(requireAuth);\napp.listen(3000);\n",
+    }),
+    { "GET /x": null }
+  );
+  assert.deepEqual(
+    credits({
+      "app.js": "const express = require('express');\nconst app = express();\napp.use(requireAuth);\nmodule.exports = app;\n",
+      "routes.js": "const app = require('./app');\napp.get('/x', (req, res) => res.json([]));\n",
+    }),
+    { "GET /x": before("app.js:3") }
+  );
+});
+
+test("a router whose mount is not read gets no credit from app.use elsewhere", () => {
+  assert.deepEqual(
+    credits({
+      "server.js":
+        "const express = require('express');\nconst path = require('path');\nconst app = express();\n" + REQUIRE_AUTH +
+        "app.use(requireAuth);\nfor (const f of ['a']) app.use(require(path.join(__dirname, f)));\n",
+      "a.js": router("/ra"),
+    }),
+    { "GET /ra": null }
+  );
+});
+
+test("a router mounted twice is covered only if both mounts are", () => {
+  assert.deepEqual(
+    credits({ "server.js": server(["app.use('/v1', a);", "app.use(requireAuth);", "app.use('/v2', a);"]), "a.js": router("/ra"), "b.js": "" }),
+    { "GET /ra": null }
+  );
+  assert.deepEqual(
+    credits({ "server.js": server(["app.use(requireAuth);", "app.use('/v1', a);", "app.use('/v2', a);"]), "a.js": router("/ra"), "b.js": "" }),
+    { "GET /ra": before("server.js:6") }
+  );
+});
+
+test("a router required in the mount call is placed there", () => {
+  const app = (order) => "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + order.join("\n") + "\n";
+  assert.deepEqual(credits({ "server.js": app(["app.use('/a', require('./a'));", "app.use(requireAuth);"]), "a.js": router("/ra") }), { "GET /ra": null });
+  assert.deepEqual(credits({ "server.js": app(["app.use(requireAuth);", "app.use('/a', require('./a'));"]), "a.js": router("/ra") }), {
+    "GET /ra": before("server.js:4"),
+  });
+});
+
+test("Koa: a router mounted with koa-mount is placed where it is mounted", () => {
+  const r = "const Router = require('@koa/router');\nconst router = new Router();\nrouter.get('/items', (ctx) => { ctx.body = []; });\nmodule.exports = router;\n";
+  const app = (order) => "const Koa = require('koa');\nconst mount = require('koa-mount');\nconst router = require('./router');\nconst app = new Koa();\n" + order.join("\n") + "\n";
+  assert.deepEqual(credits({ "server.js": app(["app.use(mount('/v1', router.middleware()));", "app.use(requireAuth);"]), "router.js": r }), { "GET /items": null });
+  assert.deepEqual(credits({ "server.js": app(["app.use(requireAuth);", "app.use(mount('/v1', router.middleware()));"]), "router.js": r }), {
+    "GET /items": before("server.js:5"),
+  });
+});
+
+test("Hono: a sub-app attached with app.route is placed where it is attached, under its path", () => {
+  const sub = "import { Hono } from 'hono';\nconst books = new Hono();\nbooks.get('/list', (c) => c.text('ok'));\nexport default books;\n";
+  const app = (order) => "import { Hono } from 'hono';\nimport { bearerAuth } from 'hono/bearer-auth';\nimport books from './books';\nconst app = new Hono();\n" + order.join("\n") + "\nexport default app;\n";
+  assert.deepEqual(credits({ "index.ts": app(["app.route('/books', books);", "app.use('*', bearerAuth({ token: process.env.T }));"]), "books.ts": sub }), {
+    "GET /list": null,
+  });
+  assert.deepEqual(credits({ "index.ts": app(["app.use('/books/*', bearerAuth({ token: process.env.T }));", "app.route('/books', books);"]), "books.ts": sub }), {
+    "GET /list": before("index.ts:5"),
+  });
+  assert.deepEqual(credits({ "index.ts": app(["app.use('/admin/*', bearerAuth({ token: process.env.T }));", "app.route('/books', books);"]), "books.ts": sub }), {
+    "GET /list": null,
+  });
+});
+
+test("Express's chained .route(path).get(...) is placed like any route", () => {
+  const text = (order) => "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + order.join("\n") + "\n";
+  assert.deepEqual(credits({ "server.js": text(["app.route('/items').get((req, res) => res.json([]));", "app.use(requireAuth);"]) }), { "GET /items": null });
+  assert.deepEqual(credits({ "server.js": text(["app.use(requireAuth);", "app.route('/items').get((req, res) => res.json([]));"]) }), {
+    "GET /items": before("server.js:4"),
+  });
+});
+
+// An inline middleware is read as far as its parameter list, as the check always read `.use`: the
+// faux-authentication example in Express's own repository assigns a user and checks nothing.
+test("an inline middleware whose body mentions authentication is not authentication middleware", () => {
+  const text =
+    "const express = require('express');\nconst app = express();\n" +
+    "app.use(function (req, res, next) {\n  req.authenticatedUser = users[0];\n  next();\n});\n" +
+    "app.use(async (ctx, next) => { ctx.set('WWW-Authenticate', 'Bearer'); await next(); });\n" +
+    "app.get('/user/:id', (req, res) => res.send('ok'));\n";
+  assert.deepEqual(credits({ "server.js": text }), { "GET /user/:id": null });
+});
+
+// Not placed, and credited as before: NestJS applies middleware before every route it maps, and
+// Fastify's `.use` is not how it authenticates a route (its hooks are read in authentication-fastify).
+test("NestJS and Fastify routes keep the project-wide credit", () => {
+  const nest = credits({
+    "src/main.ts": "import { NestFactory } from '@nestjs/core';\nconst app = await NestFactory.create(AppModule);\napp.use(passport.initialize());\n",
+    "src/items.controller.ts": "import { Controller, Get } from '@nestjs/common';\n@Controller('items')\nexport class ItemsController {\n  @Get()\n  list() { return []; }\n}\n",
+  });
+  assert.deepEqual(Object.values(nest), ["app-wide authentication middleware"]);
+  const fastify = credits({
+    "server.js": "const fastify = require('fastify')();\nfastify.get('/items', async () => []);\nfastify.use(requireAuth);\n",
+  });
+  assert.deepEqual(fastify, { "GET /items": "app-wide authentication middleware" });
+});
+
+test("prefixes: a trailing /* or / is the same prefix, and / or * covers everything", () => {
+  assert.equal(normalPrefix("/api/*"), "/api");
+  assert.equal(normalPrefix("/api/"), "/api");
+  assert.ok(prefixCovers("/api/*", "/api/x"));
+  assert.ok(prefixCovers("/api", "/api"));
+  assert.ok(!prefixCovers("/api", "/apix"));
+  assert.ok(prefixCovers("/", "/anything"));
+  assert.ok(prefixCovers("*", "/anything"));
+  assert.deepEqual(splitArgs("'/a', fn(1, 2), [x, y], `s,t`"), ["'/a'", "fn(1, 2)", "[x, y]", "`s,t`"]);
+});

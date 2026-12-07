@@ -39,6 +39,7 @@
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
+import { callArgs, middlewareIndex } from "./js-middleware-order.mjs";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
@@ -1110,6 +1111,22 @@ function nodeHttpRoutes(text, lineAt) {
   return out;
 }
 
+// `.use(...)` authentication middleware, for one route. A route placed on an object (`app.get`,
+// `router.post`) is reached only by middleware registered before it, on its object or on every mount
+// of its router (agent/js-middleware-order.mjs). A route not placed -- NestJS, whose middleware runs
+// before every route it maps, Fastify, and routes with no object -- is credited by authentication
+// middleware anywhere in the project, as every route was before.
+const LEGACY_USE = /\.\s*use\s*\(\s*[^)]{0,160}?(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport|verifyToken|authMiddleware|\bauth\b)/i;
+const useIndexes = new WeakMap();
+function useCredit(r, all, texts, ctx) {
+  if (!r.object) return LEGACY_USE.test(all) ? "app-wide authentication middleware" : null;
+  if (!useIndexes.has(texts)) {
+    useIndexes.set(texts, middlewareIndex(texts.map((text, i) => ({ rel: ctx.rels?.[i] ?? String(i), text }))));
+  }
+  const at = useIndexes.get(texts).creditFor(r.rel, r.object, r.offset, r.route);
+  return at ? `authentication middleware registered before it (${at})` : null;
+}
+
 const jsAdapter = {
   name: "JavaScript/TypeScript",
   extensions: [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"],
@@ -1127,7 +1144,10 @@ const jsAdapter = {
   },
   frameworkOf: (text, texts) => frameworkIn(text, texts, JS_FRAMEWORKS),
 
-  routes(text) {
+  routes(text, texts = [text], ctx = {}) {
+    // NestJS and Fastify routes, and a file of both, are not placed: see useCredit.
+    const fw = frameworkIn(text, texts, JS_FRAMEWORKS);
+    const placed = (object, offset) => (object && ctx.rel && fw !== "NestJS" && fw !== "Fastify" ? { object, offset, rel: ctx.rel } : {});
     const lines = text.split("\n");
     const lineAt = (index) => text.slice(0, index).split("\n").length;
     const out = [];
@@ -1138,7 +1158,13 @@ const jsAdapter = {
       if (isRequestNotRoute(text, m)) continue;
       // Everything from the path to the end of the call is where route middleware lives. Bounded
       // so a long handler body cannot drag an unrelated `auth` mention into the decision.
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 300).split("\n").slice(0, 4).join("\n");
+      // And bounded by the call's closing parenthesis: the line after the route is not its middleware,
+      // and an `app.use(requireAuth)` there is registered after the route and never runs for it.
+      const open = m.index + m[0].indexOf("(");
+      const args = callArgs(text, open);
+      const start = m.index + m[0].length;
+      const end = args === null ? start + 300 : Math.min(start + 300, open + 2 + args.length);
+      const tail = text.slice(start, end).split("\n").slice(0, 4).join("\n");
       out.push({
         method: m[2].toUpperCase(),
         route: m[4],
@@ -1146,6 +1172,8 @@ const jsAdapter = {
         context: tail,
         inlineBodies: inlineHandlerBodies(text, m.index),
         line: lineAt(m.index),
+        // Where it is registered, for the middleware registered before it (js-middleware-order.mjs).
+        ...placed(m[1], m.index),
       });
     }
 
@@ -1189,6 +1217,7 @@ const jsAdapter = {
           context: v[2],
           inlineBodies: inlineHandlerBodies(text, chainStart + v.index),
           line,
+          ...placed(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index),
         });
       }
     }
@@ -1216,11 +1245,7 @@ const jsAdapter = {
   },
 
   globalAuth(all, texts = [all], ctx = {}) {
-    // `app.use(...)` mounting a router takes a path first; requiring the auth word inside the call
-    // keeps `app.use("/api", router)` and `app.use(cors())` out of this.
-    if (/\.\s*use\s*\(\s*[^)]{0,160}?(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport|verifyToken|authMiddleware|\bauth\b)/i.test(all)) {
-      return "app-wide authentication middleware";
-    }
+    // `.use(...)` middleware is judged route by route, by where it is registered (routeAuth below).
     // Not in an autoload `autohooks` file, whose hooks reach only its own directory: they are judged
     // route by route (authentication-fastify.mjs), and read here they credited every route in the project.
     const appWide = texts.filter((_, i) => !AUTOHOOKS_FILE.test(path.posix.basename(ctx.rels?.[i] || ""))).join("\n");
@@ -1242,7 +1267,9 @@ const jsAdapter = {
     return routeHandlerBodies(r, all);
   },
 
-  routeAuth(r, all) {
+  routeAuth(r, all, texts = [all], ctx = {}) {
+    const used = useCredit(r, all, texts, ctx);
+    if (used) return used;
     if (/@UseGuards\s*\(/.test(r.context)) return "a route guard";
     // A machine sender proves identity by signing the payload, not with a bearer token. Taught to
     // the Python adapter after a webhook receiver was wrongly reported open, and not to this one,

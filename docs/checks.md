@@ -76,6 +76,25 @@ that passes nothing after the path that could be a handler, only strings, number
 literals with no function in them. A request passing a name after the path (`api.post(path, payload)`)
 is still read as a route, since the name could be a handler.
 
+In JavaScript and TypeScript, authentication middleware added with `.use(...)` counts for a route
+only when it is registered before the route, which is when Express, Koa and Hono run it: on the
+route's own object (`app`, a router) before the route is declared, or on the object a router is
+mounted on before the router is mounted (`app.use('/api', api)`, `app.use(router.routes())`,
+koa-mount's `mount(path, router)`, Hono's `app.route(path, sub)`), or written before the router in
+the mount itself (`app.use('/api', requireAuth, api)`). A path given to `.use` limits it to the
+routes under that path. A router mounted more than once counts as protected only when every mount
+is. Mounts are followed across files through `require` and `import`, and a function another file
+exports and is called with the app (`require('./routes')(app)`, `setupAuth(app)`) is placed where it
+is called. Between two files, the file that creates the app runs first: its `.use` comes before
+anything a file importing the app registers, and an importing file's `.use` comes after the routes
+the app's own file declares. A router whose mount is not read, such as one loaded from a computed
+path or in a loop, gets no credit from `.use` anywhere else. The middleware is named by its argument
+as far as its parameter list (`passport.authenticate(...)`, `requireAuth`, `jwt(...)`, Hono's
+`basicAuth` and `bearerAuth`), so an inline function's body is not read for the name. A router mounted
+at `/auth` is a router, not middleware. NestJS and Fastify routes are not placed, and count as
+protected by such a `.use` anywhere in the project. A route's own middleware is read between its path
+and the end of its call, never from the line after it.
+
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its
 directory, and of the directories above it when `cascadeHooks: true`, as autoload applies them;
