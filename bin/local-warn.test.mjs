@@ -105,6 +105,55 @@ test("under --pre-commit, a configuration the gate could not read still stops th
   });
 });
 
+// An MCP server that answers and lists no tools: it connects, and the scan it should provide never runs.
+const SILENT_SERVER = `let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (!line.trim()) continue;
+    const m = JSON.parse(line);
+    if (m.id === undefined) continue;
+    const result = m.method === "initialize"
+      ? { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "0.0.0" } }
+      : m.method === "tools/list" ? { tools: [] } : {};
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+  }
+});
+`;
+
+// The project's config can name where a control is (controls.<name>), and the work being committed
+// can edit it: pointing a control at a file that does not exist, or at one that never answers, is
+// the project switching a check off, so the hook stops the commit. The same control missing from an
+// environment variable is the machine's doing, and gets the warning.
+test("under --pre-commit, a control the project's config names that did not run still stops the commit", () => {
+  for (const [files, why] of [
+    [{ ".wolfproof.json": JSON.stringify({ controls: { "secret-guard": "nope.mjs" } }) }, "a path that does not exist"],
+    [{ ".wolfproof.json": JSON.stringify({ controls: { "secret-guard": "guard.mjs" } }), "guard.mjs": "process.exit(1);\n" }, "a file that exits at once"],
+    [{ ".wolfproof.json": JSON.stringify({ controls: { "secret-guard": "guard.mjs" } }), "guard.mjs": SILENT_SERVER }, "a server that answers and offers no tool"],
+  ]) {
+    project({ ...CLEAN_CODE, ...files }, (cli) => {
+      const hook = cli("--pre-commit", "--json");
+      assert.equal(hook.code, 3, `${why}: ${hook.stderr.slice(0, 300)}`);
+      const doc = JSON.parse(hook.stdout);
+      assert.equal(doc.localWarning, false, why);
+      assert.equal(doc.processExit, 3, why);
+      assert.equal(doc.controls.find((c) => c.name === "secret-guard").status, "could-not-run", why);
+      assert.doesNotMatch(cli("--pre-commit").stdout, /^WARNING/m, why);
+    });
+  }
+  project(CLEAN_CODE, (cli) => {
+    const hook = cli({ SECRETGUARD_SERVER: "/nonexistent/secret-guard.mjs" }, "--pre-commit", "--json");
+    assert.equal(hook.code, 0, hook.stderr.slice(0, 300));
+    const doc = JSON.parse(hook.stdout);
+    assert.equal(doc.localWarning, true);
+    assert.equal(doc.controls.find((c) => c.name === "secret-guard").status, "could-not-run");
+  });
+});
+
 test("--pre-commit with --factory is a usage error: factory mode has no hook", () => {
   project(CLEAN_CODE, (cli) => {
     const r = cli("--pre-commit", "--factory", "--base=HEAD");

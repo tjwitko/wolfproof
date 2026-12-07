@@ -87,7 +87,9 @@ checks `exitCode` alone still sees could-not-run. CI is where that is caught: th
 stanza's command and factory mode run without `--pre-commit`, and exit 3 on the same tree. The split
 is decided by that flag alone, never by a file in the project, which the work being committed could
 edit. A blocking finding still blocks, beside anything that could not run (exit 3, as before), and
-so does a configuration the gate could not read. `--pre-commit` with `--factory` is a usage error.
+so does a configuration the gate could not read, and a control the configuration names
+(`controls.<name>`) that did not run: one pointed at a file that does not exist, or at a server that
+fails or never runs its check. `--pre-commit` with `--factory` is a usage error.
 
 Only the git pre-commit hook that `wolfproof init --hook` writes passes `--pre-commit`. The command
 in the AGENTS.md stanza, which an agent runs, does not, and the stanza tells the agent that a

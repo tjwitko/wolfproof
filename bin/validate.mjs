@@ -609,12 +609,21 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
 
     const incomplete =
       unreachable.length > 0 || silent.length > 0 || couldNotRun.length > 0 || Boolean(configError);
+    // A control the project's own config names (controls.<name>) that did not run: the config can
+    // point a control at a file that does not exist, or at one that never answers, and the work under
+    // check can edit the config. That is the project switching a check off, so it is never a warning.
+    const projectChosen = [...unreachable, ...silent].filter((u) =>
+      controls.find((c) => c.name === u.name)?.source?.startsWith(`${configFile} controls.`)
+    );
     // The local hook only: part of the gate could not run and nothing that ran blocks, so the commit
     // goes through with a warning. Decided by how the gate was run (--pre-commit, which the hook
     // passes and factory mode refuses), never by anything in the project, which the work under check
-    // could edit. Not when the gate's own configuration could not be read: that can switch off every
-    // check. CI runs without --pre-commit, so the same tree is exit 3 there.
-    const localWarning = Boolean(preCommit && !factory && incomplete && !configError && r.failures.length === 0);
+    // could edit. Not when the gate's own configuration could not be read, and not when a control the
+    // configuration names did not run: either can switch off a check. CI runs without --pre-commit,
+    // so the same tree is exit 3 there.
+    const localWarning = Boolean(
+      preCommit && !factory && incomplete && !configError && projectChosen.length === 0 && r.failures.length === 0
+    );
     const verdict = incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN;
     return {
       factory: factoryReport,
