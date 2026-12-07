@@ -1722,9 +1722,11 @@ allow-list. A dependency finding ends with the version that fixes each package, 
 secret finding with each credential's file and line and secret-guard's remedy: both were cut off
 before, where the control's answer ran past 1,200 characters. The authentication finding names the
 form for Gin, Echo, chi or gorilla/mux, or plain `net/http`, where it named Go middleware in
-general; for Java it names the `SecurityFilterChain` rule that covers the route; and for Express it
-says app-wide middleware goes before the routes and routers it covers. A reader matching the old
-wording of those three lines will need to change.
+general, and says the check in a handler verifies the credential; for Java it names the
+`SecurityFilterChain` rule that covers the route; for Express it says app-wide middleware goes
+before the routes and routers it covers; and for Flask it says a check at the top of the view
+confirms the caller is signed in or their credential verifies. A reader matching the old wording of
+those four lines will need to change.
 
 **After v1.21.1: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
 "What the gate blocks on here", ends the stanza: authentication, injection, credentials and

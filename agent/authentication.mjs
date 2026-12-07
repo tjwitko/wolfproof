@@ -640,7 +640,7 @@ const pythonAdapter = {
     FastAPI:
       "a dependency that authenticates, on the route (`Depends(get_current_user)`) or on the app or router (`dependencies=[...]`), or a credential header the handler verifies",
     Flask:
-      "`@login_required` (Flask-Login) under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view (`abort(401)`)",
+      "`@login_required` (Flask-Login) under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view that the caller is signed in or that their credential verifies, answering `abort(401)` otherwise",
   },
   // A route decorator on a class (flask-restx's `@ns.route` on a Resource; only Flask's extensions
   // put one there) is judged by none of the class's methods, so the function-view advice -- a

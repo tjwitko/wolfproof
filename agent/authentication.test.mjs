@@ -2989,7 +2989,7 @@ test("a Flask function route and a class route each get their own fix", () => {
   );
   const open = failures.find((f) => OPEN_ROUTE.test(f));
   assert.match(open, /2 of 2 endpoint/);
-  assert.match(open, /under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view/);
+  assert.match(open, /under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view that the caller is signed in or that their credential verifies, answering `abort\(401\)` otherwise/);
   assert.match(open, /; or for a route on a class \(`@ns\.route` on a flask-restx `Resource`\), a `before_request` hook/);
 });
 
