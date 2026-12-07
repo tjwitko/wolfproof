@@ -181,7 +181,9 @@ build on each other.
 
 - **`.mcp.json`**, so the agent can call the four controls as tools while it works, for quick
   feedback on what it just wrote.
-- **A stanza in `AGENTS.md`** that tells it to run the gate, and how to report what it finds.
+- **A stanza in `AGENTS.md`** that tells it to run the gate, how to report what it finds, and what
+  the gate blocks on, with the forms each rule accepts in the languages and frameworks found in
+  the project.
 
 The agent can choose whether to call a tool, so the tools are only there for its own benefit. Across
 four runs of one task, a model called `terraform_plan` 3, 1, 4 and 0 times, and never called

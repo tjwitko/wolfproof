@@ -1937,6 +1937,31 @@ function comparisonFindings(report, reviews = []) {
   return { failures: timing, reviewed, located, blockingIds: kept.map((i) => i.id) };
 }
 
+/**
+ * The fix this check would name, per language it reads in the project and per framework each
+ * language's files are written in: what `wolfproof init` writes into AGENTS.md, so the rule is met
+ * before the code is written. A framework is the one a route was read under, or one a file names;
+ * a language with neither gets its general fix.
+ */
+export function authenticationAdvice(projectDir) {
+  const { byAdapter } = sourcesByAdapter(projectDir);
+  const report = checkAuthentication(projectDir);
+  const out = [];
+  for (const adapter of ADAPTERS) {
+    const files = byAdapter.get(adapter);
+    if (!files?.length) continue;
+    const texts = files.map((f) => f.text);
+    const frameworks = new Set(report.routes.filter((r) => r.language === adapter.name && r.framework).map((r) => r.framework));
+    for (const f of files) {
+      const fw = adapter.frameworkOf?.(f.text, texts);
+      if (fw) frameworks.add(fw);
+    }
+    if (!frameworks.size) out.push({ language: adapter.name, framework: null, idiom: adapter.idiom });
+    for (const fw of frameworks) out.push({ language: adapter.name, framework: fw, idiom: adapter.idioms?.[fw] || adapter.idiom });
+  }
+  return out;
+}
+
 /** Blocking failures for the gate. */
 export function authenticationFailures(projectDir, { reviews = [] } = {}) {
   const report = checkAuthentication(projectDir);

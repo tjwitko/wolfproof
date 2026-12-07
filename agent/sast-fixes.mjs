@@ -5,8 +5,9 @@
 // annotation for that rule. semgrep's test of the rules holds that the rule does not flag that line,
 // and agent/sast-fixes.test.mjs holds each example to its sample: advice the rule would flag again
 // sends the reader in a circle. Text only: nothing here changes what blocks.
+import path from "path";
 
-const LANGUAGE = {
+export const LANGUAGE_NAME = {
   python: "Python",
   javascript: "JavaScript/TypeScript",
   go: "Go",
@@ -80,10 +81,22 @@ export const SAST_FIXES = {
   },
 };
 
+// A file's language, by its extension, as the rule files divide them.
+const LANGUAGE_OF_EXT = {
+  ".py": "python", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript", ".ts": "javascript", ".tsx": "javascript",
+  ".go": "go", ".java": "java", ".kt": "kotlin", ".cs": "csharp", ".php": "php", ".rb": "ruby", ".rs": "rust",
+  ".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".hh": "c",
+};
+
+/** The language of a file the injection rules read, or null. */
+export function languageOfFile(file) {
+  return LANGUAGE_OF_EXT[path.extname(String(file))] || null;
+}
+
 /** The language a rule ID belongs to: `python-sql-injection--via-helper` is python's. */
 export function ruleLanguage(rule) {
   const lang = String(rule || "").split("-")[0];
-  return LANGUAGE[lang] ? lang : null;
+  return LANGUAGE_NAME[lang] ? lang : null;
 }
 
 /**
@@ -95,6 +108,6 @@ export function sastFixLine(category, rules) {
   if (!fixes) return "";
   const langs = [...new Set(rules.map(ruleLanguage).filter((l) => l && fixes[l]))];
   return langs
-    .map((l) => `In ${LANGUAGE[l]}: \`${fixes[l].example}\`${fixes[l].note ? `, ${fixes[l].note}` : ""}.`)
+    .map((l) => `In ${LANGUAGE_NAME[l]}: \`${fixes[l].example}\`${fixes[l].note ? `, ${fixes[l].note}` : ""}.`)
     .join(" ");
 }

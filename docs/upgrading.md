@@ -1685,6 +1685,13 @@ general; for Java it names the `SecurityFilterChain` rule that covers the route;
 says app-wide middleware goes before the routes and routers it covers. A reader matching the old
 wording of those three lines will need to change.
 
+**After v1.21.1: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
+"What the gate blocks on here", ends the stanza: authentication, injection, credentials and
+dependencies, each with the forms it accepts in the languages and frameworks `init` finds in the
+project, the same forms the findings name. A project with no source yet gets the rules without
+forms. `init --upgrade` writes it into an existing stanza, and writes it again after a language is
+added. A copy of the template used elsewhere has a new `{{RULES}}` placeholder to fill or remove.
+
 **After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
 check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
 and `Gemfile` only at the root, so a project that keeps its services in directories of their own was

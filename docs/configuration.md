@@ -52,7 +52,7 @@ For the Action, see [Action reference → Environment](action-reference.md#envir
 | | |
 | --- | --- |
 | `.mcp.json` | the four controls, with absolute entry points and the project as their scan root |
-| `AGENTS.md` | the gate stanza (the agent instructions in [`templates/AGENTS.md.tmpl`](../templates/AGENTS.md.tmpl)), with `{{VALIDATE_COMMAND}}` filled in |
+| `AGENTS.md` | the gate stanza (the agent instructions in [`templates/AGENTS.md.tmpl`](../templates/AGENTS.md.tmpl)), with `{{VALIDATE_COMMAND}}` filled in, and `{{RULES}}` with what the gate blocks on and the forms each rule accepts in the languages and frameworks found in the project |
 | `.git/hooks/pre-commit` | with `--hook`: runs the gate and blocks the commit unless it exits 0 |
 
 An existing `.mcp.json` is merged into, not replaced — your own servers survive, and a control you

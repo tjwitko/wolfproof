@@ -27,6 +27,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 import { resolveControls, readConfig, CONFIG_FILE } from "../lib/resolve-controls.mjs";
+import { projectRules } from "../lib/project-rules.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, "..");
@@ -182,6 +183,21 @@ function writeMcpJson(projectDir, opts, log) {
   log.wrote(`.mcp.json — added ${added.join(", ")}${kept.length ? `; kept existing ${kept.join(", ")}` : ""}`);
 }
 
+/**
+ * The stanza, filled in: the command to run, and what the gate blocks on in this project with the
+ * forms each rule accepts in the languages and frameworks found here (lib/project-rules.mjs). Read
+ * from the project each time, so `--upgrade` after adding a language names it.
+ */
+function renderStanza(tmpl, projectDir, task) {
+  // Replaced by function: as a string, `$&` or `` $` `` in the text (a shell example, a PHP variable)
+  // would be read as a pattern.
+  const command = validateCommand(projectDir, task);
+  const rules = projectRules(projectDir);
+  return readFileSync(tmpl, "utf8")
+    .replaceAll("{{VALIDATE_COMMAND}}", () => command)
+    .replaceAll("{{RULES}}", () => rules);
+}
+
 /** Append the agent stanza, filled in, between markers. */
 function writeStanza(projectDir, opts, log) {
   const tmpl = path.join(PKG_ROOT, "templates", "AGENTS.md.tmpl");
@@ -189,10 +205,7 @@ function writeStanza(projectDir, opts, log) {
     log.left(`${opts.agents}: the template is missing from this install (${tmpl})`);
     return;
   }
-  const body = readFileSync(tmpl, "utf8").replaceAll(
-    "{{VALIDATE_COMMAND}}",
-    validateCommand(projectDir, opts.task)
-  );
+  const body = renderStanza(tmpl, projectDir, opts.task);
   const file = path.join(projectDir, opts.agents);
   const existing = existsSync(file) ? readFileSync(file, "utf8") : "";
 
@@ -326,7 +339,7 @@ function upgradeStanza(projectDir, opts, log) {
   }
   const tmpl = path.join(PKG_ROOT, "templates", "AGENTS.md.tmpl");
   const task = opts.task ?? recoverTask(block[0]);
-  const body = readFileSync(tmpl, "utf8").replaceAll("{{VALIDATE_COMMAND}}", validateCommand(projectDir, task));
+  const body = renderStanza(tmpl, projectDir, task);
   const next = existing.replace(STANZA_BLOCK_RE, `${STANZA_START}\n${body.trim()}\n${STANZA_END}\n`);
   if (next === existing) {
     log.ok(`${opts.agents}: stanza is current (v${VERSION})`);
