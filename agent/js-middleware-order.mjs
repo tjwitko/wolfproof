@@ -24,13 +24,15 @@ import path from "path";
 // `passport.initialize()` and `passport.session()` set it up and turn no one away.
 export const AUTH_USE_ARG = /(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport\s*\.\s*authenticate|verifyToken|authMiddleware|basicAuth|bearerAuth|\bauth\b)/i;
 
+// A name that ends in "router", "routes", "controller", "api" or "app" is a router or an app, and
+// never middleware unless it is a function of the project's.
+const ROUTER_NAME = /(?:router|routes?|controller|api|app)$/i;
+
 // A name imported from where this cannot follow (a package, a path alias) is middleware only when it
 // says so in more than one word: `requireAuth`, `authMiddleware`. A bare `auth` or `jwt` is as often a
-// router of sign-in routes, and one whose name ends in "router" or "routes" is a router.
+// router of sign-in routes.
 const unresolvedMiddleware = (name) =>
-  AUTH_USE_ARG.test(name) &&
-  !/^(?:auth|jwt|authentication|authorization)$/i.test(name) &&
-  !/(?:router|routes?|controller|api|app)$/i.test(name);
+  AUTH_USE_ARG.test(name) && !/^(?:auth|jwt|authentication|authorization)$/i.test(name) && !ROUTER_NAME.test(name);
 
 const IDENT = "[A-Za-z_$][\\w$]*";
 const EXTS = [".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx"];
@@ -62,12 +64,13 @@ function skipString(text, i) {
   return text.length;
 }
 
-// An argument as far as its first `)`, at most 160 characters: `passport.authenticate('jwt'`, not an
-// inline function's body. `app.use((req, res, next) => { req.authenticatedUser = users[0]; ... })`
-// assigns a user and checks nothing, and its body is not read for the name.
+// What an argument calls, as far as its first `(`, at most 160 characters: `passport.authenticate`,
+// `jwt`, `auth.required`. Neither its arguments nor an inline function's body is read for the name:
+// `app.use((req, res, next) => { req.authenticatedUser = users[0]; ... })` assigns a user and checks
+// nothing, and `cors({ origin: 'https://auth.example.com' })` is not authentication.
 const calleeText = (arg) => {
-  const close = arg.indexOf(")");
-  return arg.slice(0, Math.min(close === -1 ? arg.length : close, 160));
+  const open = arg.indexOf("(");
+  return arg.slice(0, Math.min(open === -1 ? arg.length : open, 160));
 };
 
 /** Top-level arguments of a call, trimmed. */
@@ -257,7 +260,7 @@ export function middlewareIndex(files) {
   // Where a file defines `name`: "function", { init } for a const, let or var, or null.
   const definitionOf = (text, name) => {
     const n = name.replace(/\$/g, "\\$");
-    if (new RegExp(`(?:^|[^\\w$.])(?:async\\s+)?function\\b\\s*\\*?\\s*${n}\\s*\\(`).test(text)) return "function";
+    if (new RegExp(`(?:^|[^\\w$.])(?:async\\s+)?function\\b\\s*(?:\\*\\s*)?${n}\\s*\\(`).test(text)) return "function";
     const m = new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+${n}\\s*(?::[^=;]{0,100})?=\\s*([^;\\n]{1,300})`).exec(text);
     if (!m) return null;
     const init = m[1].trim();
@@ -275,11 +278,13 @@ export function middlewareIndex(files) {
     const name = bare[1];
     const def = definitionOf(byRel.get(rel).text, name);
     const fromValue = (d) => {
+      if (ROUTER_NAME.test(name)) return false;
       if (/^(?:new\s|(?:[\w$]+\s*\.\s*)*(?:Router|express|createRouter|Koa|Hono)\s*\()/.test(d.init)) return false;
       return AUTH_USE_ARG.test(name) || AUTH_USE_ARG.test(calleeText(d.init));
     };
     if (def === "function") return AUTH_USE_ARG.test(name);
-    if (def) return fromValue(def);
+    // `const x = require(...)` is an import, followed below like one.
+    if (def && !/^(?:await\s+)?(?:require|import)\s*\(/.test(def.init)) return fromValue(def);
     const imp = infoOf(rel).imports.get(name);
     const target = imp && resolve(rel, imp.spec);
     if (target && imp.imported !== "*" && depth < 2) {
@@ -295,7 +300,7 @@ export function middlewareIndex(files) {
   // null when it is not a path (it is the middleware itself). Only a call of two or more arguments has
   // one. Strings and arrays of strings are read; a regex, a computed string, or a variable named
   // like a path (`API_PREFIX`, `config.basePath`) is a path this cannot read.
-  const PATHY = /(?:^[A-Z][A-Z0-9_]*$|path|prefix|base|url|root|route|mount)$/i;
+  const PATHY = (name) => /^[A-Z][A-Z0-9_]*$/.test(name) || /(?:path|prefix|base|url|root|route|mount)$/i.test(name);
   const pathArg = (rel, arg, nargs, depth = 0) => {
     if (nargs < 2 || !arg) return null;
     let m;
@@ -310,9 +315,9 @@ export function middlewareIndex(files) {
       const def = definitionOf(byRel.get(rel).text, m[1]);
       if (def && def !== "function" && depth < 2 && /^['"`[]/.test(def.init)) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
       if (def === "function") return null;
-      return PATHY.test(m[1]) ? [UNREAD] : null;
+      return PATHY(m[1]) ? [UNREAD] : null;
     }
-    if ((m = new RegExp(`^${IDENT}(?:\\s*\\.\\s*${IDENT})+$`).exec(arg))) return PATHY.test(arg.split(".").pop().trim()) ? [UNREAD] : null;
+    if ((m = new RegExp(`^${IDENT}(?:\\s*\\.\\s*${IDENT})+$`).exec(arg))) return PATHY(arg.split(".").pop().trim()) ? [UNREAD] : null;
     return null;
   };
 

@@ -1115,7 +1115,7 @@ function nodeHttpRoutes(text, lineAt) {
 // `router.post`) is reached only by middleware registered before it, on its object or on every mount
 // of its router (agent/js-middleware-order.mjs). NestJS runs `app.use` middleware before every route it
 // maps, so its routes are not placed.
-const LEGACY_USE = /\.\s*use\s*\(\s*[^)]{0,160}?(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport|verifyToken|authMiddleware|\bauth\b)/i;
+const LEGACY_USE = /\.\s*use\s*\(\s*[^)]{0,160}?(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport\s*\.\s*authenticate|verifyToken|authMiddleware|\bauth\b)/i;
 const useIndexes = new WeakMap();
 function useCredit(r, all, texts, ctx) {
   if (!r.object) return LEGACY_USE.test(all) ? "app-wide authentication middleware" : null;
@@ -1144,9 +1144,12 @@ const jsAdapter = {
   frameworkOf: (text, texts) => frameworkIn(text, texts, JS_FRAMEWORKS),
 
   routes(text, texts = [text], ctx = {}) {
-    // NestJS and Fastify routes, and a file of both, are not placed: see useCredit.
-    const fw = frameworkIn(text, texts, JS_FRAMEWORKS);
-    const placed = (object, offset) => (object && ctx.rel && fw !== "NestJS" && fw !== "Fastify" ? { object, offset, rel: ctx.rel } : {});
+    // NestJS and Fastify routes are not placed, nor those of a file that imports either alongside
+    // express: see useCredit.
+    const own = JS_FRAMEWORKS.filter(([, re]) => re.test(text)).map(([name]) => name);
+    const fw = own.length ? null : frameworkIn(text, texts, JS_FRAMEWORKS);
+    const unplaced = own.some((n) => n !== "Express") || fw === "NestJS" || fw === "Fastify";
+    const placed = (object, offset) => (object && ctx.rel && !unplaced ? { object, offset, rel: ctx.rel } : {});
     const lines = text.split("\n");
     const lineAt = (index) => text.slice(0, index).split("\n").length;
     const out = [];

@@ -296,6 +296,8 @@ test("a bare name is middleware by what it is bound to", () => {
     ["import auth from '@/routes/auth';\n", "app.use('/auth', auth);"],
     ["import jwt from '@/routes/jwt';\n", "app.use(jwt);"],
     ["import authenticationRoutes from '@/routes/auth';\n", "app.use(authenticationRoutes);"],
+    ["const auth = require('@/routes/auth');\n", "app.use('/auth', auth);"],
+    ["const jwt = require('@/routes/jwt');\n", "app.use(jwt);"],
     ["", "const auth = express.Router();\napp.use(auth);"],
   ]) {
     assert.deepEqual(credits({ "server.ts": app(head, use) }), { "GET /auth/me": null, "GET /data": null }, use);
@@ -346,4 +348,58 @@ test("prefixes: a trailing /* or / is the same prefix, and / or * covers everyth
   assert.ok(prefixCovers("/", "/anything"));
   assert.ok(prefixCovers("*", "/anything"));
   assert.deepEqual(splitArgs("'/a', fn(1, 2), [x, y], `s,t`"), ["'/a'", "fn(1, 2)", "[x, y]", "`s,t`"]);
+});
+
+test("middleware imported from where this cannot follow, before a router in the same call, is middleware and not a path", () => {
+  const E = "import express from 'express';\nimport { requireAuth, authMiddleware } from '@/middleware/auth';\nimport api from './api';\nconst app = express();\n";
+  const api = "import express from 'express';\nconst router = express.Router();\nrouter.get('/items', (req, res) => res.json([]));\nexport default router;\n";
+  for (const use of ["app.use(requireAuth, api);", "app.use(authMiddleware, api);"]) {
+    assert.deepEqual(credits({ "server.ts": E + use + "\n", "api.ts": api }), { "GET /items": before("server.ts:5") }, use);
+  }
+});
+
+test("a string inside a .use argument does not name it: cors, static files and packages are not authentication", () => {
+  const E = "const express = require('express');\nconst path = require('path');\nconst cors = require('cors');\n";
+  for (const [head, use] of [
+    ["", "app.use(cors({ origin: 'https://auth.example.com' }));"],
+    ["", "app.use(express.static(path.join(__dirname, 'auth')));"],
+    ["const authRouter = require('auth-routes');\n", "app.use(authRouter);"],
+    ["const sessionStore = require('auth-session-store');\n", "app.use(sessionStore);"],
+    ["const authRoutes = authenticationRoutes(config);\n", "app.use(authRoutes);"],
+  ]) {
+    assert.deepEqual(
+      credits({ "server.js": E + head + "const app = express();\n" + use + "\napp.post('/admin/users/:id/delete', (req, res) => res.sendStatus(204));\n" }),
+      { "POST /admin/users/:id/delete": null },
+      use
+    );
+  }
+  // What it is bound to still counts: a project's middleware module by the name it is imported under.
+  assert.deepEqual(
+    credits({
+      "server.js": E + "const requireAuth = require('./middleware/requireAuth');\nconst app = express();\napp.use(requireAuth);\napp.get('/me', (req, res) => res.json({}));\n",
+      "middleware/requireAuth.js": "module.exports = function (req, res, next) { if (!req.user) return res.sendStatus(401); next(); };\n",
+    }),
+    { "GET /me": before("server.js:6") }
+  );
+});
+
+test("NestJS: passport.initialize() and passport.session() in main.ts do not cover the controllers' routes", () => {
+  const got = credits({
+    "src/main.ts": "import { NestFactory } from '@nestjs/core';\nconst app = await NestFactory.create(AppModule);\napp.use(passport.initialize());\napp.use(passport.session());\n",
+    "src/items.controller.ts": "import { Controller, Get } from '@nestjs/common';\n@Controller('items')\nexport class ItemsController {\n  @Get()\n  list() { return []; }\n}\n",
+  });
+  assert.deepEqual(Object.values(got), [null]);
+});
+
+test("a file that imports express as well as Fastify or NestJS is read as the Fastify or NestJS file it is", () => {
+  const body = "function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\nserver.get('/x', (req, res) => res.send('ok'));\nserver.use(requireAuth);\n";
+  for (const head of [
+    "const server = require('fastify')();\n",
+    "import { NestFactory } from '@nestjs/core';\nconst server = await NestFactory.create(AppModule);\n",
+  ]) {
+    const alone = credits({ "server.js": head + body });
+    const mixed = credits({ "server.js": head + "const express = require('express');\n" + body });
+    assert.deepEqual(mixed, alone, head);
+    assert.notDeepEqual(alone, credits({ "server.js": "const server = require('express')();\n" + body }), head);
+  }
 });
