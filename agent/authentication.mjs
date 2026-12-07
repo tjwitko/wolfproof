@@ -1118,9 +1118,12 @@ const jsAdapter = {
   // string is source text in a file this same check may walk, and a quoted path followed by a
   // comma is exactly what JS_ROUTE_RE matches. Documenting a route shape must not declare one.
   idiom:
-    "middleware on the route (`app.post(path, requireAuth, handler)`), an app-wide `app.use(requireAuth)`, a Fastify `preHandler`/`onRequest` hook, or a NestJS `@UseGuards(...)`",
+    "middleware on the route (`app.post(path, requireAuth, handler)`), an app-wide `app.use(requireAuth)` registered before the routes and routers it covers, a Fastify `preHandler`/`onRequest` hook, or a NestJS `@UseGuards(...)`",
   idioms: {
-    Express: "middleware on the route (`app.post(path, requireAuth, handler)`) or an app-wide `app.use(requireAuth)`",
+    // Express runs middleware in the order it is registered: an `app.use(requireAuth)` after
+    // `app.use(prefix, router)` never runs for that router's routes.
+    Express:
+      "middleware on the route (`app.post(path, requireAuth, handler)`), or an app-wide `app.use(requireAuth)` registered before the routes and routers it covers (`app.use(requireAuth)`, then `app.use(prefix, router)`)",
     Fastify:
       "a `preHandler` or `onRequest` hook on the route, or an app-wide `onRequest` hook given a named authentication function",
     NestJS: "`@UseGuards(...)` on the controller class or on the route's method",
@@ -1280,11 +1283,31 @@ const jsAdapter = {
 const GO_ROUTE_RE =
   /\b(\w+)\s*\.\s*(Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE|HandleFunc|Handle)\s*\(\s*"(\/[^"]*)"\s*,/g;
 
+// By the import path. net/http is not one of these: a Gin or chi file imports it as well.
+const GO_FRAMEWORKS = [
+  ["Gin", /"github\.com\/gin-gonic\/gin"/],
+  ["Echo", /"github\.com\/labstack\/echo(?:\/v\d+)?"/],
+  ["chi", /"github\.com\/go-chi\/chi(?:\/v\d+)?"/],
+  ["gorilla/mux", /"github\.com\/gorilla\/mux"/],
+];
+
 const goAdapter = {
   name: "Go",
   extensions: [".go"],
   comments: C_COMMENTS,
-  idiom: "middleware in the route's chain, or a router-wide `Use(...)` that verifies the caller",
+  idiom:
+    "the handler wrapped in authentication middleware (`http.Handle(path, requireAuth(handler))`), a router-wide `Use(...)` that verifies the caller, or a check at the top of the handler that reads the `Authorization` header and answers `http.StatusUnauthorized`",
+  // Each form named here is one this check credits; agent/authentication.test.mjs follows each and
+  // checks the route then passes. Plain net/http is the default above: every framework's files
+  // import it too, so it does not name a framework.
+  idioms: {
+    Gin: "middleware in the route's chain (`r.GET(path, AuthRequired(), handler)`), or a router-wide `r.Use(AuthRequired())` registered before the routes",
+    Echo: "middleware in the route's chain (`e.GET(path, handler, requireAuth)`), or a router-wide `e.Use(requireAuth)`",
+    chi: "a router-wide `r.Use(RequireAuth)` before the routes, or a check at the top of the handler that reads the `Authorization` header and answers `http.StatusUnauthorized`",
+    "gorilla/mux":
+      "a router-wide `r.Use(AuthMiddleware)`, or a check at the top of the handler that reads the `Authorization` header and answers `http.StatusUnauthorized`",
+  },
+  frameworkOf: (text, texts) => frameworkIn(text, texts, GO_FRAMEWORKS),
   family: "brace",
   handlerBodies(r, all) {
     return routeHandlerBodies(r, all);
@@ -1364,7 +1387,8 @@ const javaAdapter = {
   name: "Java",
   extensions: [".java"],
   comments: C_COMMENTS,
-  idiom: "`@PreAuthorize`/`@Secured` on the handler, or a `SecurityFilterChain` requiring authentication",
+  idiom:
+    "`@PreAuthorize`/`@Secured` on the handler or its class, or a `SecurityFilterChain` whose `authorizeHttpRequests` covers the route's path with `.authenticated()` (`.anyRequest().authenticated()` covers every path)",
 
   routes(text) {
     const lines = text.split("\n");

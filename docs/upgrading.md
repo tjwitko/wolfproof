@@ -1674,6 +1674,17 @@ that moves `gradle/wrapper/gradle-wrapper.properties` to another major version t
 `PATH` turns a Gradle build that fails in Gradle itself from a block into could-not-run, so in the
 hook into a warning; CI still exits 3.
 
+**After v1.21.1: a blocking finding says how to fix it in the project's own language and
+framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
+path traversal or SSRF finding ends with the safe form in each language it was found in, taken from
+the rules' own samples. A dependency finding ends with the version that fixes each package, and a
+secret finding with each credential's file and line and secret-guard's remedy: both were cut off
+before, where the control's answer ran past 1,200 characters. The authentication finding names the
+form for Gin, Echo, chi or gorilla/mux, or plain `net/http`, where it named Go middleware in
+general; for Java it names the `SecurityFilterChain` rule that covers the route; and for Express it
+says app-wide middleware goes before the routes and routers it covers. A reader matching the old
+wording of those three lines will need to change.
+
 **After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
 check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
 and `Gemfile` only at the root, so a project that keeps its services in directories of their own was

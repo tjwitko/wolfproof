@@ -99,6 +99,35 @@ scanner("the probe's two injections block, each with its own remedy and no dupli
   assert.deepEqual(r.advisories, [], "the construction rules fire on the same lines and add nothing");
 });
 
+const GO_SQL = `package main
+
+import (
+	"database/sql"
+	"fmt"
+	"net/http"
+)
+
+var db *sql.DB
+
+func user(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("n")
+	rows, _ := db.Query(fmt.Sprintf("SELECT * FROM users WHERE name = '%s'", name))
+	defer rows.Close()
+}
+`;
+
+scanner("each blocking finding ends with the fix in the language it was found in, and only those", () => {
+  const r = within({ "app.py": FLASK, "user.go": GO_SQL }, sastFailures);
+  const sql = r.failures.find((f) => f.startsWith("sast: SQL injection"));
+  const cmd = r.failures.find((f) => f.startsWith("sast: command injection"));
+  assert.ok(sql && cmd, r.failures.join("\n"));
+  assert.match(sql, /Use a parameterised query: placeholders in the statement, values passed separately\. In (Python|Go): .* In (Python|Go): /);
+  assert.ok(sql.includes('In Python: `db.execute("SELECT * FROM users WHERE name = ?", (name,))`.'), sql);
+  assert.ok(sql.includes('In Go: `db.Query("SELECT * FROM users WHERE name = $1", name)`.'), sql);
+  assert.ok(cmd.endsWith('In Python: `subprocess.run(["ping", "-c1", host], capture_output=True)`, without `shell=True`.'), cmd);
+  assert.doesNotMatch(cmd, /In Go/, "Go's command form is not offered where only Python ran a shell");
+});
+
 scanner("a construction without a known source is an advisory, not a finding", () => {
   const r = within({ "report.py": 'def report(db, table):\n    return db.execute(f"SELECT count(*) FROM {table}")\n' }, sastFailures);
   assert.deepEqual(r.failures, []);
