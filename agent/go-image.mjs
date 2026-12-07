@@ -48,11 +48,12 @@ export function goLines(text) {
  * The image to build `projectDir` in: { image } or { error }, the error saying why no image was
  * chosen, for a COULD NOT RUN line.
  */
-export function goBuildImage(projectDir, { eol = EOL } = {}) {
+export function goBuildImage(projectDir, { eol = EOL, modules = [] } = {}) {
   const newest = newestGoLine(eol);
   if (!newest) return { error: "the end-of-life data names no Go release, so no image could be chosen" };
   let required = null;
-  for (const name of ["go.work", "go.mod"]) {
+  // `modules`: the directories of the modules built below a root with no go.mod, each asking for its own Go.
+  for (const name of ["go.work", "go.mod", ...modules.map((m) => path.join(m, "go.mod"))]) {
     let text;
     try {
       text = readFileSync(path.join(projectDir, name), "utf8");

@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, chmodSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { existsSync } from "fs";
+import { spawnSync } from "child_process";
 
 import { detectSuite, detectSuites, runTests, testExecutionReport, testTimeout, verdictFor, parseCountsForTest, failingNamesForTest } from "./test-execution.mjs";
 
@@ -491,6 +492,223 @@ test("Go tests with no go.mod could not run, and say why", () => {
     assert.deepEqual(detectSuite(dir), { noRunner: true, unavailable: "the tests are Go and there is no go.mod, so go test cannot run them" });
     assert.deepEqual(testExecutionReport(dir, { wanted: true }).couldNotRun, ["the tests are Go and there is no go.mod, so go test cannot run them"]);
   });
+});
+
+// Suites below the root. crAPI keeps a Go service under services/community and a Java one under
+// services/identity, with nothing at the top; a Go project kept a vitest package under agent-runner/; a
+// .NET solution kept an Angular app's karma specs under src/.../Web. Each was "there is no go.mod",
+// "no pom.xml or build.gradle" or "no package.json", and the run could not complete on any commit.
+const GO_TEST = 'package app\nimport "testing"\nfunc TestAdd(t *testing.T) { if 1+1 != 2 { t.Fatal("no") } }\n';
+const haveGo = spawnSync("go", ["version"]).status === 0;
+
+test("each group of tests runs in the directory of the build file above it", () => {
+  withStubs({ gradle: "" }, () =>
+    run(
+      {
+        "services/community/go.mod": "module example.com/community\n\ngo 1.21\n",
+        "services/community/api/add_test.go": GO_TEST,
+        "services/identity/build.gradle.kts": "",
+        "services/identity/src/test/java/app/AddTest.java": "class AddTest {}\n",
+      },
+      (dir) => {
+        const suites = detectSuites(dir);
+        assert.deepEqual(suites.map((x) => x.label), ["go test in services/community", "gradle test in services/identity"]);
+        assert.deepEqual(suites.map((x) => path.relative(dir, x.cwd)), ["services/community", "services/identity"]);
+      }
+    )
+  );
+});
+
+test("a JavaScript package below a Go module runs with the runner its own package.json declares", () => {
+  run(
+    {
+      "go.mod": "module example.com/app\n\ngo 1.21\n",
+      "add_test.go": GO_TEST,
+      "agent-runner/package.json": '{"devDependencies":{"vitest":"^3"}}',
+      "agent-runner/node_modules/.bin/vitest": "",
+      "agent-runner/src/run.test.ts": "import { test } from 'vitest';\n",
+    },
+    (dir) => {
+      const suites = detectSuites(dir);
+      assert.deepEqual(suites.map((x) => x.label), ["vitest in agent-runner", "go test"]);
+      assert.equal(suites[0].cmd, path.join(dir, "agent-runner", "node_modules", ".bin", "vitest"));
+      assert.equal(suites[1].cwd, dir);
+    }
+  );
+});
+
+test("a workspace package's runner is found where the workspace installed it, above the package", () => {
+  // hono-examples: npm workspaces, each example declaring vitest, and `npm install` at the root putting
+  // it in the root's node_modules/.bin. Looking only in basic/node_modules read as a runner not installed.
+  const files = {
+    "package.json": '{"private":true,"workspaces":["basic"]}',
+    "basic/package.json": '{"devDependencies":{"vitest":"^3"}}',
+    "basic/src/index.test.ts": "import { test } from 'vitest';\n",
+  };
+  run({ ...files, "node_modules/.bin/vitest": "" }, (dir) => {
+    const [suite] = detectSuites(dir);
+    assert.equal(suite.label, "vitest in basic");
+    assert.equal(suite.cmd, path.join(dir, "node_modules", ".bin", "vitest"));
+    assert.equal(suite.cwd, path.join(dir, "basic"));
+  });
+  // Installed nowhere: the package's own declaration, not installed, as at the root.
+  run(files, (dir) => assert.match(detectSuite(dir).unavailable, /^in basic, the suite is written for vitest, which this project declares in package\.json and which is not installed — node_modules\/\.bin\/vitest does not exist/));
+});
+
+test("karma specs below a solution are said to need a browser, where they are", () => {
+  run(
+    {
+      "src/Web/package.json": '{"devDependencies":{"karma":"^6","jasmine-core":"^5"}}',
+      "src/Web/src/app/app.component.spec.ts": "describe('app', () => {});\n",
+    },
+    (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.deepEqual(v.couldNotRun, ["in src/Web, the suite is written for karma, which runs the tests in a browser, and this check does not start one"]);
+    }
+  );
+});
+
+test("a Go module under testdata, vendor, or a directory go skips is not a suite: go test ./... never enters it", () => {
+  const fixture = "package mod\nimport \"testing\"\nfunc TestGolden(t *testing.T) { t.Fatal(\"fails on purpose\") }\n";
+  for (const at of ["testdata/mod", "pkg/testdata/mod", "vendor/example.com/mod", "_examples/mod", ".cache/mod"]) {
+    run(
+      { "go.mod": "module example.com/app\n", "add_test.go": GO_TEST, [`${at}/go.mod`]: "module example.com/mod\n", [`${at}/x_test.go`]: fixture },
+      (dir) => assert.deepEqual(detectSuites(dir).map((x) => [x.label, x.cwd]), [["go test", dir]], at)
+    );
+  }
+  // Tests only under testdata: the root's go test, as before, which runs none of them.
+  run(
+    { "go.mod": "module example.com/app\n", "add.go": "package app\n", "testdata/mod/go.mod": "module example.com/mod\n", "testdata/mod/x_test.go": fixture },
+    (dir) => assert.deepEqual(detectSuites(dir).map((x) => [x.label, x.cwd]), [["go test", dir]])
+  );
+});
+
+test("a module nested in a Go module is a suite of its own, and a multi-module build runs from the top", () => {
+  run(
+    { "go.mod": "module example.com/app\n", "add_test.go": GO_TEST, "tools/go.mod": "module example.com/tools\n", "tools/gen_test.go": GO_TEST },
+    (dir) => assert.deepEqual(detectSuites(dir).map((x) => x.label), ["go test", "go test in tools"])
+  );
+  withStubs({ mvn: REAL.mavenPass }, () =>
+    run(
+      { "pom.xml": "<project/>", "core/pom.xml": "<project/>", "core/src/test/java/app/AddTest.java": "class AddTest {}\n" },
+      (dir) => assert.deepEqual(detectSuites(dir).map((x) => [x.label, x.cwd]), [["mvn test", dir]])
+    )
+  );
+});
+
+test("a suite below the root runs there and its result says where", { skip: !haveGo && "go is not installed" }, () => {
+  run(
+    {
+      "services/community/go.mod": "module example.com/community\n\ngo 1.21\n",
+      "services/community/add_test.go": GO_TEST,
+      "web/package.json": "{}",
+      "web/test/math.test.mjs": PASSING_NODE,
+    },
+    (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.equal(v.couldNotRun, undefined, JSON.stringify(v));
+      assert.ok(v.advisories.some((a) => /^tests: ran under go test in services\/community — 1 of 1 passed/.test(a)), JSON.stringify(v.advisories));
+      assert.ok(v.advisories.some((a) => /^tests: ran under node --test in web — 1 of 1 passed/.test(a)), JSON.stringify(v.advisories));
+    }
+  );
+});
+
+// crAPI's wrapper names Gradle 8.1. Under Gradle 9 its dependency-management plugin failed to load and
+// the build stopped before any test, which read as the project's tests failing: a block on a fact
+// about this machine's Gradle.
+test("a Gradle build that fails before any test, under another major version than the wrapper names, could not run", () => {
+  const bin = mkdtempSync(path.join(tmpdir(), "gradle9-"));
+  writeFileSync(
+    path.join(bin, "gradle"),
+    '#!/bin/sh\ncase "$1" in --version) printf "\\n------------------------------------------------------------\\nGradle 9.8.2\\n"; exit 0;; esac\n' +
+      "printf '> Task :compileJava FAILED\\n\\nFAILURE: Build failed with an exception.\\n\\n* What went wrong:\\nExecution failed for task :compileJava.\\n> Failed to notify dependency resolution listener.\\n\\n* Try:\\n'\nexit 1\n",
+    { mode: 0o755 }
+  );
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${saved}`;
+  const files = (version) => ({
+    "build.gradle.kts": "",
+    "gradle/wrapper/gradle-wrapper.properties": `distributionUrl=https\\://services.gradle.org/distributions/gradle-${version}-bin.zip\n`,
+    "src/test/java/app/AddTest.java": "class AddTest {}\n",
+  });
+  try {
+    run(files("8.1"), (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.deepEqual(v.couldNotRun, [
+        "gradle test failed before any test ran (Execution failed for task :compileJava. > Failed to notify dependency resolution listener.), and " +
+          "this project's Gradle wrapper names Gradle 8.1, and the Gradle on PATH here is 9.8.2; this check never runs ./gradlew, which downloads " +
+          "Gradle, so run the gate where Gradle 8 is the gradle on PATH",
+      ]);
+    });
+    // A plugin whose class Gradle 9 no longer has: the tool, with no compiler's error, could not run.
+    writeFileSync(
+      path.join(bin, "gradle"),
+      '#!/bin/sh\ncase "$1" in --version) printf "\\n------------------------------------------------------------\\nGradle 9.8.2\\n"; exit 0;; esac\n' +
+        "printf 'FAILURE: Build failed with an exception.\\n\\n* What went wrong:\\nAn exception occurred applying plugin request [id: org.example.legacy]\\n> java.lang.NoSuchFieldError: CONVENTION\\n\\n* Try:\\n'\nexit 1\n",
+      { mode: 0o755 }
+    );
+    run(files("8.1"), (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.deepEqual(v.failures, []);
+      assert.match(v.couldNotRun[0], /^gradle test failed before any test ran \(An exception occurred applying plugin request/);
+    });
+    // The same major version: a build that fails is the project's, as before.
+    run(files("9.4.1"), (dir) => {
+      const v = testExecutionReport(dir, { wanted: true });
+      assert.equal(v.couldNotRun, undefined);
+      assert.match(v.failures[0], /^tests: the suite exited 1 and its summary could not be parsed under gradle test\./);
+    });
+  } finally {
+    process.env.PATH = saved;
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+// The mismatch excuses the tool, not the code: a compiler's error in the project's own code blocks
+// under any Gradle, and so does a failure that names neither.
+test("under another major version of Gradle, a build that fails compiling the project's code still blocks", () => {
+  const outputs = {
+    javac:
+      "> Task :compileJava FAILED\n/w/src/main/java/app/Add.java:3: error: cannot find symbol\n    return missing(a);\n           ^\n1 error\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava'.\n> Compilation failed; see the compiler error output for details.\n\n* Try:\n",
+    kotlinc:
+      "> Task :compileKotlin FAILED\ne: file:///w/src/main/kotlin/app/Add.kt:3:12 Unresolved reference 'missing'.\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileKotlin'.\n> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction\n\n* Try:\n",
+    // A missing class and a compile error together, as an annotation processor gives on another JDK:
+    // which one failed cannot be told, so it blocks, as it did before the mismatch was read.
+    "a compiler's error beside a missing class":
+      "> Task :compileJava FAILED\n/w/src/main/java/app/Add.java:1: error: cannot access Generated\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava'.\n> java.lang.NoSuchFieldError: Class com.sun.tools.javac.tree.JCTree$JCImport does not have member field 'qualid'\n\n* Try:\n",
+    "neither a tool nor a compiler": "FAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':test'.\n> Process 'Gradle Test Executor 1' finished with non-zero exit value 137\n\n* Try:\n",
+  };
+  const saved = process.env.PATH;
+  for (const [what, out] of Object.entries(outputs)) {
+    const bin = mkdtempSync(path.join(tmpdir(), "gradle9-"));
+    writeFileSync(path.join(bin, "out.txt"), out);
+    writeFileSync(
+      path.join(bin, "gradle"),
+      `#!/bin/sh\ncase "$1" in --version) printf "\\n------------------------------------------------------------\\nGradle 9.8.2\\n"; exit 0;; esac\ncat '${path.join(bin, "out.txt")}'\nexit 1\n`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      run(
+        {
+          "build.gradle.kts": "",
+          "gradle/wrapper/gradle-wrapper.properties": "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.1-bin.zip\n",
+          "src/test/java/app/AddTest.java": "class AddTest {}\n",
+        },
+        (dir) => {
+          const v = testExecutionReport(dir, { wanted: true });
+          assert.equal(v.couldNotRun, undefined, `${what}: ${JSON.stringify(v.couldNotRun)}`);
+          assert.match(v.failures[0], /^tests: the suite exited 1 and its summary could not be parsed under gradle test\./, what);
+        }
+      );
+    } finally {
+      process.env.PATH = saved;
+      rmSync(bin, { recursive: true, force: true });
+    }
+  }
 });
 
 const HANGS = {
