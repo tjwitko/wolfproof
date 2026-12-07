@@ -615,6 +615,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
     // could edit. Not when the gate's own configuration could not be read: that can switch off every
     // check. CI runs without --pre-commit, so the same tree is exit 3 there.
     const localWarning = Boolean(preCommit && !factory && incomplete && !configError && r.failures.length === 0);
+    const verdict = incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN;
     return {
       factory: factoryReport,
       projectDir,
@@ -655,10 +656,23 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       relocked: r.relocked || [],
       incomplete,
       localWarning,
-      exitCode: localWarning ? EXIT.CLEAN : incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN,
+      // The verdict, which --pre-commit does not change: a reader of the JSON that checks this field
+      // alone must never read could-not-run as a pass.
+      exitCode: verdict,
+      // What the process returns. Differs from the verdict only under localWarning.
+      processExit: localWarning ? EXIT.CLEAN : verdict,
     };
   }
 }
+
+/** Whether the environment says it is CI: CI or GITHUB_ACTIONS set, to anything but false or 0. */
+export function runningInCi(env) {
+  return ["CI", "GITHUB_ACTIONS"].some((k) => env[k] !== undefined && env[k] !== "" && !/^(false|0)$/i.test(env[k]));
+}
+
+export const CI_PRE_COMMIT_WARNING =
+  "wolfproof: WARNING: --pre-commit is for the local pre-commit hook, and this looks like CI. Under it a\n" +
+  "           check that could not run exits 0 instead of 3. Run the gate in CI without --pre-commit.";
 
 // What the local hook prints when it lets a commit through that part of the gate could not check.
 export const LOCAL_WARNING =
@@ -817,9 +831,13 @@ function machine(result) {
       // `ignored`, ones git ignores and tracks nothing under, which are the `coverage` line.
       unreadDirectories: result.coverage.unreadDirs,
       coverage: coverageLine(result.coverage),
+      // The verdict. --pre-commit never changes it; see processExit.
       exitCode: result.exitCode,
+      // What the process returned: the verdict, except under localWarning, where it is 0.
+      processExit: result.processExit ?? result.exitCode,
       incomplete: result.incomplete,
-      // True only under --pre-commit, where an incomplete run with nothing blocking exits 0.
+      // True only under --pre-commit, where an incomplete run with nothing blocking exits 0 while
+      // exitCode stays 3.
       localWarning: Boolean(result.localWarning),
       // A configuration that could not be read makes the run incomplete on its own, and is said here
       // as the human report says it: a reader of this document could not otherwise tell why.
@@ -977,6 +995,9 @@ async function main() {
   if (factoryFlag && preCommit) {
     usageExit("--pre-commit is the local hook's, and factory mode has no hook: a check that could not run is exit 3 there, as in CI");
   }
+  // A workflow is the project's own file, so it could pass the flag and get exit 0 where CI should
+  // stop. Said, not refused: the variables that say "CI" are the project's to set as well.
+  if (preCommit && runningInCi(process.env)) console.error(CI_PRE_COMMIT_WARNING);
   if (factoryFlag && !factoryOptions.base) {
     usageExit("--factory needs --base=<ref>, the commit the change under test is compared with: a pull request's base, or the commit before a push");
   }
@@ -1033,7 +1054,7 @@ async function main() {
   wroteResult = true;
   process.stdout.write(`${json ? machine(result) : human(result)}\n`);
   // Not process.exit: on a pipe that cut the document at 64 KB (lib/exit-when-written.mjs).
-  await exitWhenWritten(result.exitCode);
+  await exitWhenWritten(result.processExit ?? result.exitCode);
 }
 
 // Whether this file was executed rather than imported.

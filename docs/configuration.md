@@ -78,14 +78,23 @@ committed. Left on, it fails every commit forever, which teaches people to bypas
 you the whole thing. The stanza's command keeps that check, because an agent reporting it is done
 with work uncommitted has not finished.
 
-`--pre-commit` also changes one exit code. When part of the gate could not run and nothing that ran
-blocks, the run exits 0 with a `WARNING` instead of 3, and the commit goes through: **a local commit
-can carry work a check that could not run here never judged.** CI is where that is caught: the
-Action, the stanza's command and factory mode run without `--pre-commit`, and exit 3 on the same
-tree. The split is decided by that flag alone, which only the hook passes, and never by a file in
-the project, which the work being committed could edit. A blocking finding still blocks, beside
-anything that could not run (exit 3, as before), and so does a configuration the gate could not
-read. `--pre-commit` with `--factory` is a usage error.
+`--pre-commit` also changes what the process returns, and only that. When part of the gate could not
+run and nothing that ran blocks, the process exits 0 with a `WARNING` instead of 3, and the commit
+goes through: **a local commit can carry work a check that could not run here never judged.** The
+verdict does not change: with `--json`, `exitCode` is still 3 and `incomplete` still true,
+`processExit` is the 0 the process returned, and `localWarning: true` marks the run. A reader that
+checks `exitCode` alone still sees could-not-run. CI is where that is caught: the Action, the
+stanza's command and factory mode run without `--pre-commit`, and exit 3 on the same tree. The split
+is decided by that flag alone, never by a file in the project, which the work being committed could
+edit. A blocking finding still blocks, beside anything that could not run (exit 3, as before), and
+so does a configuration the gate could not read. `--pre-commit` with `--factory` is a usage error.
+
+Only the git pre-commit hook that `wolfproof init --hook` writes passes `--pre-commit`. The command
+in the AGENTS.md stanza, which an agent runs, does not, and the stanza tells the agent that a
+`WARNING` from the hook means CI will exit 3. **`--pre-commit` is for that hook alone: a CI workflow
+must not pass it.** A workflow is the project's own file, so nothing stops one from doing so; the
+gate prints a warning on stderr when `--pre-commit` runs with `CI` or `GITHUB_ACTIONS` set, and does
+not change the exit for it, since those variables are the project's to set as well.
 
 ## Reviewed findings
 

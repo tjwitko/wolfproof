@@ -209,9 +209,9 @@ git commit  ->  wolfproof . task.txt --pre-commit  ->  0  commit proceeds (with 
 here (a scanner not installed, a suite that needs a browser) and nothing that did run blocks, the
 gate run by the hook prints a `WARNING` and exits 0, so the commit goes through. **That commit can
 carry work those checks never judged.** CI runs the same gate without `--pre-commit` and exits 3 on
-the same tree, so it is caught at the pull request, not at the commit. The JSON report still says
-`incomplete: true` and lists what could not run; `localWarning: true` marks the run the hook let
-through. The hook still blocks with exit 3 when the gate cannot read its own configuration, when it
+the same tree, so it is caught at the pull request, not at the commit. The JSON report's verdict does not
+move: `exitCode` is still 3, beside `processExit: 0` and `localWarning: true`. CI must not pass
+`--pre-commit`; the gate warns when it sees `CI` or `GITHUB_ACTIONS` set. The hook still blocks with exit 3 when the gate cannot read its own configuration, when it
 fails itself, and, as before, when wolfproof is not installed. Factory mode refuses `--pre-commit`.
 
 `git commit --no-verify` is the deliberate way past, and unlike deleting the hook it leaves a trace.

@@ -7,6 +7,12 @@ This repository has a security gate. Run it before you say the work is done:
 Exit 0 means nothing is blocking. Exit 1 means something is. Exit 3 means part of the gate could
 not run, which is not the same as passing.
 
+**A `WARNING` from the pre-commit hook is not a clean commit.** The git pre-commit hook runs the
+gate with `--pre-commit`, and there, when part of the gate could not run and nothing that ran
+blocks, it prints a `WARNING` and lets the commit through. CI runs the gate without that flag and
+exits 3 on the same tree. Report that commit as you would exit 3, naming what could not run, and do
+not pass `--pre-commit` yourself: the command above is the one to run.
+
 **A run that prints no `BLOCKING` line did not run the gate, whatever its exit code.** That line is
 the verdict. Without it, the exit code came from something else — a shell that could not find the
 command, or a package manager reporting its own error — and says nothing about this project.

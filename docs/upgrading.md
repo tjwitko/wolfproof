@@ -1661,7 +1661,12 @@ with a warning.** Under `--pre-commit`, which only the hook passes, a run where 
 could not run and nothing that ran blocks exits 0 and prints a `WARNING`, where it exited 3 and
 blocked the commit. **Local commits can now carry work those checks never judged.** CI is unchanged
 and catches it: the Action, the stanza's command and factory mode exit 3 on the same tree. The JSON
-report keeps `incomplete: true` and its could-not-run list, and adds `localWarning: true`. Still
+report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
+list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
+Every report now carries `processExit`, equal to `exitCode` except in that case. Only the git hook
+passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
+`GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
+the hook is not a clean commit; `init --upgrade` writes it. Still
 blocked in the hook: a blocking finding, a configuration the gate could not read, and a gate that
 failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment. One case to know: a change
