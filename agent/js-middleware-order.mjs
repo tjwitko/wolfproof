@@ -184,9 +184,12 @@ function exportsOf(text) {
   while ((m = fnNamed.exec(text))) functions.set(m[1] || m[2], m[3] || m[4] || m[5]);
   const fnDecl = new RegExp(`export\\s+(default\\s+)?(?:async\\s+)?function\\b\\s*(?:(${IDENT})\\s*)?\\(\\s*(${IDENT})`, "g");
   while ((m = fnDecl.exec(text))) functions.set(m[1] ? "default" : m[2], m[3]);
-  const objDefault = new RegExp(`(?:module\\.exports\\s*=|export\\s+default)\\s*(${IDENT})[ \\t]*;?[ \\t]*(?:\\n|$)`, "g");
+  // The name alone on the rest of its line, which may end in a comment or a carriage return:
+  // `module.exports = router; // routes`, `export default router; /* v2 */`, a CRLF file.
+  const endOfLine = `[ \\t]*;?[ \\t]*(?:\\/\\/[^\\n]*|\\/\\*(?:[^*\\n]|\\*(?!\\/))*(?:\\*\\/[ \\t]*)?)?\\r?(?:\\n|$)`;
+  const objDefault = new RegExp(`(?:module\\.exports\\s*=|export\\s+default)\\s*(${IDENT})${endOfLine}`, "g");
   while ((m = objDefault.exec(text))) objects.set("default", m[1]);
-  const objNamed = new RegExp(`(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*(${IDENT})[ \\t]*;?[ \\t]*(?:\\n|$)`, "g");
+  const objNamed = new RegExp(`(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*(${IDENT})${endOfLine}`, "g");
   while ((m = objNamed.exec(text))) objects.set(m[1], m[2]);
   const objConst = new RegExp(`export\\s+(?:const|let|var)\\s+(${IDENT})\\s*=`, "g");
   while ((m = objConst.exec(text))) if (!functions.has(m[1])) objects.set(m[1], m[1]);

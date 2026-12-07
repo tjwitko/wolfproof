@@ -46,6 +46,46 @@ test("a router mounted after app.use(requireAuth) is reached by it, and the cred
   });
 });
 
+// The export is found however its line ends: a trailing comment, a block comment, a carriage return.
+// Each shape is protected when mounted after app.use(requireAuth) and open when mounted before it.
+test("a router export followed by a comment, or in a CRLF file, is still the router that is mounted", () => {
+  const body = "const express = require('express');\nconst router = express.Router();\nrouter.get('/ra', (req, res) => res.json([]));\n";
+  const crlf = (t) => t.replace(/\n/g, "\r\n");
+  const shapes = {
+    plain: body + "module.exports = router;\n",
+    "line comment": body + "module.exports = router; // the routes\n",
+    "block comment": body + "module.exports = router; /* v2 */\n",
+    "block comment, no semicolon": body + "module.exports = router /* v2 */\n",
+    "block comment over lines": body + "module.exports = router; /* the routes,\n   all of them */\n",
+    CRLF: crlf(body + "module.exports = router;\n"),
+    "CRLF and a comment": crlf(body + "module.exports = router; // the routes\n"),
+    "ES module, block comment": body.replace("const express = require('express');", "import express from 'express';") + "export default router; /* v2 */\n",
+  };
+  for (const [name, a] of Object.entries(shapes)) {
+    const mount = (lines) => (name.startsWith("CRLF") ? crlf(server(lines)) : server(lines));
+    assert.deepEqual(credits({ "server.js": mount(["app.use(requireAuth);", "app.use('/a', a);"]), "a.js": a, "b.js": "" }), { "GET /ra": before("server.js:6") }, `${name}: after`);
+    assert.deepEqual(credits({ "server.js": mount(["app.use('/a', a);", "app.use(requireAuth);"]), "a.js": a, "b.js": "" }), { "GET /ra": null }, `${name}: before`);
+  }
+  // A name exported with code after it on the line is not the name alone.
+  const notAlone = body + "module.exports = router /* v2 */ .other;\n";
+  assert.deepEqual(credits({ "server.js": server(["app.use(requireAuth);", "app.use('/a', a);"]), "a.js": notAlone, "b.js": "" }), { "GET /ra": null });
+});
+
+test("a router exported by name, followed by a comment or in a CRLF file, is still the router that is mounted", () => {
+  const body = "const express = require('express');\nconst router = express.Router();\nrouter.get('/ra', (req, res) => res.json([]));\n";
+  const srv = (lines) =>
+    "const express = require('express');\nconst { api } = require('./a');\nconst app = express();\n" + REQUIRE_AUTH + lines.join("\n") + "\n";
+  for (const [name, a] of Object.entries({
+    plain: body + "exports.api = router;\n",
+    "line comment": body + "exports.api = router; // the routes\n",
+    "block comment": body + "module.exports.api = router; /* v2 */\n",
+    CRLF: (body + "exports.api = router;\n").replace(/\n/g, "\r\n"),
+  })) {
+    assert.deepEqual(credits({ "server.js": srv(["app.use(requireAuth);", "app.use('/a', api);"]), "a.js": a }), { "GET /ra": before("server.js:5") }, `${name}: after`);
+    assert.deepEqual(credits({ "server.js": srv(["app.use('/a', api);", "app.use(requireAuth);"]), "a.js": a }), { "GET /ra": null }, `${name}: before`);
+  }
+});
+
 test("between two mounts, the first router is open and the second is protected", () => {
   assert.deepEqual(
     credits({ "server.js": server(["app.use('/a', a);", "app.use(requireAuth);", "app.use('/b', b);"]), "a.js": router("/ra"), "b.js": router("/rb") }),
@@ -323,6 +363,7 @@ test("a long run of whitespace after import, export or a call is read in linear 
     "import" + sp, "import a" + sp, "import a," + sp, "import a" + sp + "," + sp + "{b}" + sp, "import" + nl,
     "export default" + sp + "(" + sp, "module.exports =" + sp + "function" + sp, "export const a" + sp + ":" + sp,
     "exports.a =" + sp + "(" + sp, "module.exports = a" + sp, "app.use(" + sp, "x(" + sp + "y" + sp,
+    "module.exports = a;" + sp + "/*" + "*".repeat(20000), "exports.a = a" + sp + "//" + sp, "module.exports = a /*" + " *".repeat(20000),
   ]) {
     const started = Date.now();
     middlewareIndex([{ rel: "a.js", text }, { rel: "b.js", text: "const a = require('./a');\na(app);\napp.use(a);\n" }]);
