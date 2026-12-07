@@ -245,14 +245,16 @@ fi
 ${command}
 status=$?
 
-# 0 clean, or part of the gate could not run with nothing that ran blocking: the gate prints a
-# WARNING and lets the commit through here, and only here (--pre-commit). CI runs the gate without it
-# and exits 3 on the same tree. Anything else blocks -- including 3, which here means the gate's own
-# configuration could not be read, or the gate itself failed.
+# 0 clean, or part of the gate is not on this machine (a scanner or toolchain not installed) with
+# nothing that ran blocking: the gate prints a WARNING and lets the commit through here, and only here
+# (--pre-commit). CI runs the gate without it and exits 3 on the same tree. Anything else blocks --
+# including 3, which here means part of the gate could not run for another reason (a file too large
+# to read, a scan that timed out, a check that crashed), the gate's own configuration could not be
+# read, or the gate itself failed.
 if [ "$status" -ne 0 ]; then
   echo "" >&2
   echo "pre-commit: the gate exited $status, so this commit is blocked." >&2
-  echo "            1 = blocking findings, 2 = usage, 3 = the gate could not read its configuration or failed." >&2
+  echo "            1 = blocking findings, 2 = usage, 3 = part of the gate could not run, or the gate failed (see above)." >&2
   exit "$status"
 fi
 `;

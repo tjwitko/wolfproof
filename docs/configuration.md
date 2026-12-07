@@ -78,17 +78,27 @@ committed. Left on, it fails every commit forever, which teaches people to bypas
 you the whole thing. The stanza's command keeps that check, because an agent reporting it is done
 with work uncommitted has not finished.
 
-`--pre-commit` also changes what the process returns, and only that. When part of the gate could not
-run and nothing that ran blocks, the process exits 0 with a `WARNING` instead of 3, and the commit
-goes through: **a local commit can carry work a check that could not run here never judged.** The
+`--pre-commit` also changes what the process returns, and only that. When the only parts of the
+gate that could not run are parts this machine lacks, and nothing that ran blocks, the process exits
+0 with a `WARNING` instead of 3, and the commit goes through: **a local commit can carry work a check that could not run here never judged.** The
 verdict does not change: with `--json`, `exitCode` is still 3 and `incomplete` still true,
 `processExit` is the 0 the process returned, and `localWarning: true` marks the run. A reader that
 checks `exitCode` alone still sees could-not-run. CI is where that is caught: the Action, the
 stanza's command and factory mode run without `--pre-commit`, and exit 3 on the same tree. A
-blocking finding still blocks, beside anything that could not run (exit 3, as before), and so do a
-configuration the gate could not read, a control the configuration names (`controls.<name>`) that
-did not run (one pointed at a file that does not exist, or at a server that fails or never runs its
-check), and a check that crashed. `--pre-commit` with `--factory` is a usage error.
+blocking finding still blocks, beside anything that could not run (exit 3, as before).
+
+The parts this machine lacks are: python3, ruff, semgrep, gitleaks, osv-scanner, terraform, CodeQL
+(or its query suites, or Swift analysis off macOS), Trivy, Docker for the Go build, a test runner
+(pytest, go, Maven, Gradle, the .NET SDK, cargo, php, Ruby's), terraform-guard's resource census, a
+`WOLFPROOF_TEST_TIMEOUT` that is not a whole number of seconds, a control whose result does not say
+which directory it scanned, and a control the gate could not resolve or run from an environment
+variable, its own install or a sibling checkout. Everything else that could not run blocks in the
+hook with exit 3, as it does in CI: a file the checks could not read (too large, unreadable, a
+directory that could not be listed), a scan that timed out or was killed, a suite that did not
+finish or failed before any test ran, a project's own runner that could not be started, a check that
+crashed, a control the project's configuration names (`controls.<name>`) that did not run, and a
+configuration the gate could not read. The project can bring each of those about. A reason the gate
+has no class for blocks too. `--pre-commit` with `--factory` is a usage error.
 
 Only the git pre-commit hook that `wolfproof init --hook` writes passes `--pre-commit`. The command
 in the AGENTS.md stanza, which an agent runs, does not, and the stanza tells the agent that a

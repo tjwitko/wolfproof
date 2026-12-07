@@ -97,6 +97,7 @@ export function judgeTrivyReport({ image, severity = DEFAULT_SEVERITY, report, l
   const couldNotRun = [];
   const label = `trivy (${image})`;
   if (!report || report.SchemaVersion !== 2) {
+    // could-not-run: trivy-incomplete
     couldNotRun.push(
       `${label}: the report is schema version ${report ? JSON.stringify(report.SchemaVersion) : "missing"}, and this version of wolfproof reads version 2; the image was not checked.`
     );
@@ -210,21 +211,25 @@ export function scanImage(image, { severity = DEFAULT_SEVERITY, env = process.en
     );
     const notes = dropped.length ? [`${label}: ${dropped.join(", ")} ${plural(dropped.length, "is", "are")} set and not passed to Trivy, because ${plural(dropped.length, "it", "they")} can change what the scan reports.`] : [];
     if (r.error?.code === "ENOENT") {
+      // could-not-run: trivy-absent
       return { ran: false, failures: [], advisories: notes, couldNotRun: [`${label}: ${command === "trivy" ? "trivy is not installed" : `${command} does not exist`}, so the image was not scanned.`] };
     }
     if (r.error) {
+      // could-not-run: trivy-incomplete
       return { ran: false, failures: [], advisories: notes, couldNotRun: [`${label}: trivy did not finish (${r.error.code || r.error.message}), so the image was not checked.`] };
     }
     const log = trivyLog(r.stderr);
     if (r.status !== 0) {
       const fatal = log.find((l) => l.level === "FATAL");
       const why = fatal ? `${fatal.message}${fatal.fields ? `: ${fatal.fields}` : ""}` : String(r.stderr || "").trim().split("\n").pop() || `exit ${r.status}`;
+      // could-not-run: trivy-incomplete
       return { ran: false, failures: [], advisories: notes, couldNotRun: [`${label}: the scan failed, so the image was not checked — ${why.slice(0, 400)}`] };
     }
     let report;
     try {
       report = JSON.parse(readFileSync(output, "utf8"));
     } catch (err) {
+      // could-not-run: trivy-incomplete
       return { ran: false, failures: [], advisories: notes, couldNotRun: [`${label}: the scan finished without a readable report (${err.message}), so the image was not checked.`] };
     }
     const judged = judgeTrivyReport({ image, severity, report, log });

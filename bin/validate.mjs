@@ -68,6 +68,7 @@ const { NO_UNREAD_ANSWER, secretGuardUnread } = await import("../lib/secret-guar
 const { parseReviews, reviewableLine, reviewedRecord, staleReviewsLine, REVIEW_FILE } = await import("../lib/reviewed.mjs").catch(notLoaded);
 const { parseKnown, knownRecord, knownLine, staleKnownLine, KNOWN_FILE } = await import("../lib/known.mjs").catch(notLoaded);
 const { optionProblems } = await import("../lib/cli-flags.mjs").catch(notLoaded);
+const { machineClassOf } = await import("../lib/could-not-run-classes.mjs").catch(notLoaded);
 import { classifyAdvisory, actionFor, ACTIONS, COULD_NOT_RUN, INFO, NOT_CHECKED } from "../lib/advisory-classes.mjs";
 import { exitCodeChosen, exitWhenWritten, exiting, writeBeforeExit } from "../lib/exit-when-written.mjs";
 
@@ -444,6 +445,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       if (t.ran) r.ran.push(`trivy(${trivy.image})`);
       r.failures.push(...t.failures);
       r.advisories.push(...t.advisories);
+      // could-not-run: forwarded
       r.couldNotRun = [...(r.couldNotRun || []), ...t.couldNotRun];
     }
 
@@ -455,6 +457,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       if (q.ran.length) r.ran.push(`codeql(${q.ran.join(",")})`);
       r.failures.push(...q.failures);
       r.advisories.push(...q.advisories);
+      // could-not-run: forwarded
       r.couldNotRun = [...(r.couldNotRun || []), ...q.couldNotRun];
       const byKnown = q.reviewed.filter((x) => x.review.kind === "known");
       r.reviewed = [...(r.reviewed || []), ...q.reviewed.filter((x) => x.review.kind !== "known").map(reviewedRecord)];
@@ -495,6 +498,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
     // check is not more trustworthy than an MCP one for being in-process: `build_check` reported
     // blocking "STATIC ERRORS" on any machine without ruff, and read a missing Go toolchain as a
     // pass, and neither showed up here at all.
+    // could-not-run: forwarded
     const couldNotRun = r.couldNotRun || [];
     // Measured by the gate (lib/gate-core.mjs), which also uses it to leave the entries naming a
     // skipped file unjudged.
@@ -507,6 +511,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
     if (factory) {
       r.failures.push(...factoryFailures);
       r.advisories.push(...factoryAdvisories);
+      // could-not-run: factory
       couldNotRun.push(...factoryCouldNotRun);
       r.failures.push(...judged.failures);
       // What the tree's scan says it left unread: a file with a binary format's first bytes has no
@@ -520,9 +525,11 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
           gitleaksAllow: secretGuardAllowlist(sg?.entry || null),
           reportedByCommits: new Set((commitScan?.skipped || []).map((f) => f.path)),
         });
+        // could-not-run: factory
         if (wrote.error) couldNotRun.push(`factory: ${wrote.error}`);
         r.failures.push(...wrote.failures);
         // The same reason from the commit scan is already there.
+        // could-not-run: factory
         if (r.secretUnreadUnanswered && !commitScan?.error?.includes(NO_UNREAD_ANSWER)) couldNotRun.push(`factory: ${NO_UNREAD_ANSWER}`);
       }
       // A directory the gate could not list, which an ignore rule this change wrote set aside. Judged
@@ -530,6 +537,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       // own coverage. Nothing a check writes is an ignore file.
       if (base) {
         const ignored = ignoredDirGrants(projectDir, base.sha, coverage.unreadDirs, allowlist.entries);
+        // could-not-run: factory
         if (ignored.error) couldNotRun.push(`factory: ${ignored.error}`);
         r.failures.push(...ignored.failures);
         judged.grants.push(...ignored.grants);
@@ -538,6 +546,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       // ")" (lib/advisory-classes.mjs): Terraform roots, template kinds, the image.
       const ctx = {
         servesHttp: servesHttp(projectDir),
+        // could-not-run: forwarded
         couldNotRun: [...couldNotRun],
         terraformRoots: r.terraformRoots,
         iacTemplateLabels: r.iacTemplateLabels,
@@ -558,6 +567,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
                 : `factory: blocked by the pipeline's policy (${c.id}) — ${a}`
           );
         } else if (action === "incomplete") {
+          // could-not-run: factory
           couldNotRun.push(`factory: ${a}`);
         } else {
           kept.push(a);
@@ -585,6 +595,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
         if (!line) continue;
         const action = actionFor({ id, class: cls }, policy);
         classified.push({ id, class: cls, action });
+        // could-not-run: factory
         if (action === "incomplete") couldNotRun.push(`factory: ${line}`);
         else if (action === "block") r.failures.push(`factory: blocked by the pipeline's policy (${id}) — ${line}`);
       }
@@ -666,21 +677,22 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
   }
 }
 
-/** Whether the environment says it is CI: CI or GITHUB_ACTIONS set, to anything but false or 0. */
 /**
- * The local hook only: part of the gate could not run and nothing that ran blocks, so the commit goes
- * through with a warning. Decided by how the gate was run (--pre-commit, which the hook passes and
- * factory mode refuses). Not when the gate's own configuration could not be read, not when a control
- * the configuration names did not run (`projectChosen`), and not when a check crashed: a crash is a
- * defect in the gate or project content that makes a check fail, which the work under check can
- * write, as a 70,000-character credential name did. Each of those can switch a check off. CI runs
- * without --pre-commit, so the same tree is exit 3 there.
+ * The local hook only: part of the gate could not run, every part that could not run is a part of
+ * the gate this machine lacks (lib/could-not-run-classes.mjs), and nothing that ran blocks, so the
+ * commit goes through with a warning. Decided by how the gate was run (--pre-commit, which the hook
+ * passes and factory mode refuses). Everything else that could not run blocks as it does in CI: a
+ * file too large to read, a scan that timed out, a suite that did not finish, a check that crashed,
+ * a control the project's configuration names, a configuration that could not be read. The work
+ * under check can bring each of those about. CI runs without --pre-commit, so the same tree is exit
+ * 3 there whatever the reason.
  */
 export function localWarningFor({ preCommit, factory, incomplete, configError, projectChosen = [], couldNotRun = [], failures = [] }) {
-  const crashed = couldNotRun.some((c) => classifyAdvisory(c).id === "check-crashed");
-  return Boolean(preCommit && !factory && incomplete && !configError && projectChosen.length === 0 && !crashed && failures.length === 0);
+  const machineOnly = couldNotRun.every((c) => machineClassOf(c) !== null);
+  return Boolean(preCommit && !factory && incomplete && !configError && projectChosen.length === 0 && machineOnly && failures.length === 0);
 }
 
+/** Whether the environment says it is CI: CI or GITHUB_ACTIONS set, to anything but false or 0. */
 export function runningInCi(env) {
   return ["CI", "GITHUB_ACTIONS"].some((k) => env[k] !== undefined && env[k] !== "" && !/^(false|0)$/i.test(env[k]));
 }
@@ -691,10 +703,10 @@ export const CI_PRE_COMMIT_WARNING =
 
 // What the local hook prints when it lets a commit through that part of the gate could not check.
 export const LOCAL_WARNING =
-  "WARNING         : part of the gate could not run (above), and nothing that ran blocks, so the\n" +
-  "                  pre-commit hook lets this commit through. It carries work those checks have not\n" +
-  "                  judged. CI runs the gate without --pre-commit and exits 3 on the same tree until\n" +
-  "                  they can run there.\n";
+  "WARNING         : part of the gate is not on this machine (above), and nothing that ran blocks,\n" +
+  "                  so the pre-commit hook lets this commit through. It carries work those checks\n" +
+  "                  have not judged. CI runs the gate without --pre-commit and exits 3 on the same\n" +
+  "                  tree until they can run there.\n";
 
 function human(result) {
   const out = [];
