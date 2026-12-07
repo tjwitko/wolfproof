@@ -836,6 +836,15 @@ module of the build, and Go files there are not named, since `go build ./...` do
 no `go.mod` above them, are not built, and are named as a check that could not run. The build writes no
 binary (`-o /dev/null`).
 
+A Jinja or Django template named `.js` is not JavaScript, and `node --check` fails on its tags. A file
+is set aside when both hold: it is under a `templates/` directory, and `node --check` fails on it at a
+statement tag (`{% if %}`, `{% autoescape true %}`, `{%- endfor -%}`), the column node points at being
+inside the tag. A file that fails anywhere else is a syntax error, whatever tags it holds, in a comment,
+a string or later in the file. It is named in an
+advisory (`build-check-js-templates` in factory mode, information) and not reported as a syntax error.
+The same file anywhere else, or one under `templates/` with no tag, is a syntax error as before, and a
+file that parses is checked as JavaScript whatever it holds.
+
 **Left out:** modules a tool downloaded into the project: a file under `.external_modules/` that git
 does not track, and, for the undefined-names pass, under `.terraform/`. A file git tracks there is
 the project's own and is read, in a submodule too. Outside a git repository both directories are left out. In a
