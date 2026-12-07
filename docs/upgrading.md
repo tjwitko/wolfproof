@@ -1704,12 +1704,12 @@ and catches it: the Action, the stanza's command and factory mode exit 3 on the 
 report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
 list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
 Every report now carries `processExit`, equal to `exitCode` except in that case. Only the git hook
-passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
-`GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
+passes `--pre-commit`; CI must not, and where `CI` or `GITHUB_ACTIONS` is set the gate ignores the
+flag for the verdict, exits 3 as CI does, and says so on stderr. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
 the hook is not a clean commit; `init --upgrade` writes it. Still
 blocked in the hook with exit 3, as in CI: everything else that could not run (a file too large to
 read, a scan that timed out, a suite that did not finish, a check that crashed, a control the
-project's configuration names), a blocking finding, a configuration the gate could not read, and a
+project's configuration names that did not run or answered with anything the gate could not use), a blocking finding, a configuration the gate could not read, and a
 gate that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment.
 

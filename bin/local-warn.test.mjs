@@ -75,12 +75,25 @@ test("could-not-run with nothing blocking: exit 3, and under --pre-commit the pr
     assert.deepEqual(doc.couldNotRun, ciDoc.couldNotRun);
     assert.doesNotMatch(hook.stderr, /--pre-commit is for the local pre-commit hook/);
 
-    // --pre-commit where the environment says CI: warned on stderr, and the exit is not changed by it.
-    const human = cli({ CI: "true" }, "--pre-commit");
-    assert.equal(human.code, 0);
-    assert.match(human.stdout, /^WARNING {9}: part of the gate is not on this machine \(above\), and nothing that ran blocks,\n {18}so the pre-commit hook lets this commit through\./m);
-    assert.match(human.stderr, /^wolfproof: WARNING: --pre-commit is for the local pre-commit hook, and this looks like CI\./m);
+    // The hook's human report.
+    const local = cli("--pre-commit");
+    assert.equal(local.code, 0);
+    assert.match(local.stdout, /^WARNING {9}: part of the gate is not on this machine \(above\), and nothing that ran blocks,\n {18}so the pre-commit hook lets this commit through\./m);
     assert.doesNotMatch(cli().stdout, /^WARNING/m);
+
+    // --pre-commit where the environment says CI: ignored for the verdict, which is CI's, and said so.
+    for (const env of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+      const inCi = cli(env, "--pre-commit", "--json");
+      assert.equal(inCi.code, 3, JSON.stringify(env));
+      const ciHook = JSON.parse(inCi.stdout);
+      assert.equal(ciHook.localWarning, false);
+      assert.equal(ciHook.exitCode, 3);
+      assert.equal(ciHook.processExit, 3);
+      assert.match(inCi.stderr, /^wolfproof: WARNING: --pre-commit is for the local pre-commit hook, and this looks like CI, so it is\n {11}ignored for the verdict: a check that could not run exits 3, as in CI\./m);
+      const human = cli(env, "--pre-commit");
+      assert.equal(human.code, 3);
+      assert.doesNotMatch(human.stdout, /^WARNING {9}:/m);
+    }
   });
 });
 
@@ -149,6 +162,12 @@ process.stdin.on("data", (d) => {
 });
 `;
 
+// An MCP server offering scan_path whose result does not say what it scanned.
+const NO_TARGET_SERVER = SILENT_SERVER.replace(
+  'm.method === "tools/list" ? { tools: [] } : {};',
+  'm.method === "tools/list" ? { tools: [{ name: "scan_path", description: "scan", inputSchema: { type: "object" } }] }\n      : m.method === "tools/call" ? { content: [{ type: "text", text: JSON.stringify({ clean: true, findings: [] }) }] } : {};'
+);
+
 // The project's config can name where a control is (controls.<name>), and the work being committed
 // can edit it: pointing a control at a file that does not exist, or at one that never answers, is
 // the project switching a check off, so the hook stops the commit. The same control missing from an
@@ -176,6 +195,36 @@ test("under --pre-commit, a control the project's config names that did not run 
     assert.equal(doc.localWarning, true);
     assert.equal(doc.controls.find((c) => c.name === "secret-guard").status, "could-not-run");
   });
+});
+
+// A control the config names that runs, and answers with a result the gate cannot use: a result that
+// does not say what it scanned is a line of a class a machine can cause (an old control version), and
+// from a control the project chose it is the project's doing all the same. The same answer from a
+// control an environment variable names gets the warning.
+test("under --pre-commit, anything a control the project's config names answered that could not be used stops the commit", () => {
+  const NO_TARGET = /^scan_path: secret-guard's result does not say what it scanned/;
+  project({ ...CLEAN_CODE, ".wolfproof.json": JSON.stringify({ controls: { "secret-guard": "guard.mjs" } }), "guard.mjs": NO_TARGET_SERVER }, (cli) => {
+    const hook = cli("--pre-commit", "--json");
+    assert.equal(hook.code, 3, hook.stderr.slice(0, 300));
+    const doc = JSON.parse(hook.stdout);
+    assert.equal(doc.controls.find((c) => c.name === "secret-guard").status, "ran");
+    assert.ok(doc.couldNotRun.some((c) => NO_TARGET.test(c)), doc.couldNotRun.join("\n"));
+    assert.equal(doc.localWarning, false);
+    assert.equal(doc.processExit, 3);
+  });
+  const elsewhere = mkdtempSync(path.join(tmpdir(), "localwarn-guard-"));
+  try {
+    writeFileSync(path.join(elsewhere, "guard.mjs"), NO_TARGET_SERVER);
+    project(CLEAN_CODE, (cli) => {
+      const hook = cli({ SECRETGUARD_SERVER: path.join(elsewhere, "guard.mjs") }, "--pre-commit", "--json");
+      assert.equal(hook.code, 0, hook.stderr.slice(0, 300));
+      const doc = JSON.parse(hook.stdout);
+      assert.ok(doc.couldNotRun.some((c) => NO_TARGET.test(c)), doc.couldNotRun.join("\n"));
+      assert.equal(doc.localWarning, true);
+    });
+  } finally {
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
 });
 
 test("--pre-commit with --factory is a usage error: factory mode has no hook", () => {
@@ -219,9 +268,32 @@ test("under --pre-commit, only parts of the gate this machine lacks get the warn
   }
   // Each of the other conditions, one at a time.
   assert.equal(localWarningFor({ ...run, preCommit: false }), false, "without --pre-commit");
+  assert.equal(localWarningFor({ ...run, ci: true }), false, "where the environment says CI");
   assert.equal(localWarningFor({ ...run, factory: {} }), false, "factory mode");
   assert.equal(localWarningFor({ ...run, incomplete: false }), false, "a complete run");
   assert.equal(localWarningFor({ ...run, configError: "bad JSON" }), false, "a configuration that could not be read");
   assert.equal(localWarningFor({ ...run, projectChosen: [{ name: "secret-guard" }] }), false, "a control the configuration names");
   assert.equal(localWarningFor({ ...run, failures: ["authentication: open"] }), false, "a blocking finding");
+});
+
+test("what a control the project's config names leaves undone is the project's, by the tools it provides", async () => {
+  const { chosenByConfig } = await import("./validate.mjs");
+  const controls = [
+    { name: "terraform-guard", provides: ["terraform_plan"], source: ".wolfproof.json controls.terraform-guard" },
+    { name: "secret-guard", provides: ["scan_path"], source: "env SECRETGUARD_SERVER" },
+    { name: "dep-audit", provides: ["check_dependencies"], source: ".wolfproof.json controls.dep-audit" },
+    { name: "identity-guard", provides: ["check_auth_posture"], source: "node_modules @tjwitko/identity-guard-mcp" },
+  ];
+  const tf = "terraform_plan(infra): terraform-guard's answer is not the report of a scan (terraform is not installed or not on PATH. Install it with `brew install hashicorp/tap/terraform` and retry.), so no Terraform rule is known to have run against this configuration.";
+  const deps = "check_dependencies: dep-audit's result does not say which directory it scanned, so it is not evidence about this project. No dependency was checked.";
+  const secrets = "scan_path: secret-guard's result does not say what it scanned, so it is not evidence about this project. No file was checked for credentials.";
+  const ident = "check_auth_posture: identity-guard's result does not say which directory it scanned, so it is not evidence about this project. No workload identity was checked.";
+  const chosen = chosenByConfig({ controls, configFile: ".wolfproof.json", couldNotRun: [tf, deps, secrets, ident, "sast: semgrep is not installed"] });
+  assert.deepEqual(chosen, [{ line: tf }, { line: deps }]);
+  assert.deepEqual(
+    chosenByConfig({ controls, configFile: ".wolfproof.json", unreachable: [{ name: "dep-audit" }, { name: "secret-guard" }], silent: [{ name: "terraform-guard" }] }),
+    [{ name: "dep-audit" }, { name: "terraform-guard" }]
+  );
+  // A tool whose name another starts with is not that tool.
+  assert.deepEqual(chosenByConfig({ controls, configFile: ".wolfproof.json", couldNotRun: ["terraform_plan_extra: x", "check_dependencies_x: y"] }), []);
 });

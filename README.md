@@ -214,9 +214,9 @@ blocks, the gate run by the hook prints a `WARNING` and exits 0, so the commit g
 carry work those checks never judged.** CI runs the same gate without `--pre-commit` and exits 3 on
 the same tree, so it is caught at the pull request, not at the commit. The JSON report's verdict does not
 move: `exitCode` is still 3, beside `processExit: 0` and `localWarning: true`. CI must not pass
-`--pre-commit`; the gate warns when it sees `CI` or `GITHUB_ACTIONS` set. Everything else that could not run blocks in the hook as it does in CI, with exit 3: a
+`--pre-commit`; where `CI` or `GITHUB_ACTIONS` is set, the gate ignores the flag for the verdict and says so. Everything else that could not run blocks in the hook as it does in CI, with exit 3: a
 file too large to read, a scan that timed out, a suite that did not finish, a check that crashed, a
-control the project's configuration names, a configuration the gate cannot read, a gate that fails
+control the project's configuration names that did not run or answered with anything the gate could not use, a configuration the gate cannot read, a gate that fails
 itself and, as before, a gate that is not installed. Factory mode refuses `--pre-commit`.
 
 `git commit --no-verify` is the deliberate way past, and unlike deleting the hook it leaves a trace.
