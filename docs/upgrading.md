@@ -1687,6 +1687,14 @@ after another, so the longest a `tests` check can take grows with the number of 
 twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
 most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
 
+**After v1.21.1: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
+ran `node --check` on every `.js` file, and a template's `{% … %}` tags fail it. pyload's themes keep
+ten such files under `templates/js/`, and the project blocked on them on every commit; the only way
+past was a fixture marker, which takes the directory out of every check. A file under a `templates/`
+directory that `node --check` fails at a template statement tag is now named in an advisory as not
+syntax-checked, and does not block; one that fails anywhere else is still a syntax error. On pyload the ten are named and its other nine `.js` files are
+checked and pass.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
