@@ -1654,6 +1654,39 @@ One finding can go: a helper that overwrites its parameter before the sink (`cmd
 `os.system(cmd)`) was summarised as one that injects it, and a call to it with request data blocked. It
 no longer does. None of the 34 projects had one.
 
+### After v1.21.1
+
+**After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
+check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
+and `Gemfile` only at the root, so a project that keeps its services in directories of their own was
+exit 3 on every run: "the tests are Go and there is no go.mod", "there is no pom.xml or build.gradle".
+Each suite now runs in the directory of the build file above its tests (the nearest `go.mod`; the
+outermost build file for Maven, Gradle, Cargo, Composer and Bundler; for JavaScript the outermost
+`package.json` that declares a runner), named with its directory. A Go module nested in the root module
+is a suite of its own, where `./...` at the root never reached it. The `build_check` Go build did the
+same: with no `go.mod` or `go.work` at the root it ran `go build ./...` there and failed, "directory
+prefix . does not contain main module", which blocked as build errors. Each module below the root is now
+built in its own directory, and Go files in no module are named as not built. Neither reads Go under
+`testdata/`, `vendor/`, or a directory whose name starts with `.` or `_`, which the go command skips.
+
+| The project | v1.21.1 | now |
+|---|---|---|
+| Go tests in `services/community`, with its `go.mod` there | **exit 3**, "there is no go.mod" | `go test in services/community` runs |
+| Go code in modules below a root with none | **exit 1**, build errors | each module built |
+| a `package.json` declaring vitest in a subdirectory of a Go project | **exit 3**, "there is no package.json" | `vitest in agent-runner` runs; not installed there, it blocks, as at the root |
+| karma specs in a subdirectory | **exit 3**, "there is no package.json" | **exit 3**, the suite named as one that runs in a browser |
+
+A project that was exit 3 can now block, on a suite that runs and fails. Two more lines can appear: a
+Gradle build that fails in Gradle itself before any test (a plugin or class that would not load) under
+a major version other than the wrapper's is exit 3 and names both versions, where at the root it blocked
+as tests that failed, while a compile error in the project's code still blocks; and a `package.json` declaring
+karma says so, where it said the `package.json` declares no runner.
+
+The time limit (`WOLFPROOF_TEST_TIMEOUT`, 120 seconds by default) is per suite, and the suites run one
+after another, so the longest a `tests` check can take grows with the number of suites: a project with
+twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
+most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
