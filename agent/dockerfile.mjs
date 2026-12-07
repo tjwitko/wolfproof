@@ -232,6 +232,7 @@ export function dockerfileFailures(projectDir, { env = process.env, checkov = tr
       text = readFileSync(path.join(projectDir, f), "utf8");
     } catch (e) {
       unreadable.push(f);
+      // could-not-run: dockerfile-unreadable
       couldNotRun.push(`${f} could not be read (${e?.code || e?.message}), so its base images were not checked for end of life`);
       continue;
     }

@@ -207,14 +207,17 @@ git commit  ->  wolfproof . task.txt --pre-commit  ->  0  commit proceeds (with 
                                                        3  see below         /
 ```
 
-**Locally, a check that could not run warns; in CI it blocks.** When part of the gate could not run
-here (a scanner not installed, a suite that needs a browser) and nothing that did run blocks, the
-gate run by the hook prints a `WARNING` and exits 0, so the commit goes through. **That commit can
+**Locally, a part of the gate this machine lacks warns; in CI it blocks.** When the only parts of
+the gate that could not run are ones this machine does not have (a scanner, toolchain or test runner
+not installed, a control the gate could not resolve from its own install) and nothing that did run
+blocks, the gate run by the hook prints a `WARNING` and exits 0, so the commit goes through. **That commit can
 carry work those checks never judged.** CI runs the same gate without `--pre-commit` and exits 3 on
 the same tree, so it is caught at the pull request, not at the commit. The JSON report's verdict does not
 move: `exitCode` is still 3, beside `processExit: 0` and `localWarning: true`. CI must not pass
-`--pre-commit`; the gate warns when it sees `CI` or `GITHUB_ACTIONS` set. The hook still blocks with exit 3 when the gate cannot read its own configuration, when a control
-that configuration names did not run, when it fails itself, and, as before, when wolfproof is not installed. Factory mode refuses `--pre-commit`.
+`--pre-commit`; the gate warns when it sees `CI` or `GITHUB_ACTIONS` set. Everything else that could not run blocks in the hook as it does in CI, with exit 3: a
+file too large to read, a scan that timed out, a suite that did not finish, a check that crashed, a
+control the project's configuration names, a configuration the gate cannot read, a gate that fails
+itself and, as before, a gate that is not installed. Factory mode refuses `--pre-commit`.
 
 `git commit --no-verify` is the deliberate way past, and unlike deleting the hook it leaves a trace.
 `--pre-commit` turns off one check, `uncommitted_work` — work being committed is uncommitted by

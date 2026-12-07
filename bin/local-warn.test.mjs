@@ -78,7 +78,7 @@ test("could-not-run with nothing blocking: exit 3, and under --pre-commit the pr
     // --pre-commit where the environment says CI: warned on stderr, and the exit is not changed by it.
     const human = cli({ CI: "true" }, "--pre-commit");
     assert.equal(human.code, 0);
-    assert.match(human.stdout, /^WARNING {9}: part of the gate could not run \(above\), and nothing that ran blocks, so the\n {18}pre-commit hook lets this commit through\./m);
+    assert.match(human.stdout, /^WARNING {9}: part of the gate is not on this machine \(above\), and nothing that ran blocks,\n {18}so the pre-commit hook lets this commit through\./m);
     assert.match(human.stderr, /^wolfproof: WARNING: --pre-commit is for the local pre-commit hook, and this looks like CI\./m);
     assert.doesNotMatch(cli().stdout, /^WARNING/m);
   });
@@ -94,6 +94,30 @@ test("under --pre-commit, a blocking finding beside a check that could not run s
     assert.equal(doc.exitCode, 3);
     assert.equal(doc.processExit, 3);
     assert.doesNotMatch(cli("--pre-commit").stdout, /^WARNING/m);
+  });
+});
+
+// A file too large for the checks to read is the project's doing: a change can make one, and the
+// route in it is never judged. So the hook stops the commit, as CI does, even with nothing that ran
+// blocking and the only other parts that could not run being tools this machine lacks.
+test("under --pre-commit, a source file too large to read still stops the commit, beside tools this machine lacks", () => {
+  const route = 'const express = require("express");\nconst app = express();\napp.delete("/admin/users/:id", (req, res) => res.send("gone"));\napp.listen(3000);\n';
+  const big = route + `// ${"x".repeat(600 * 1024)}\n`;
+  project({ ...CLEAN_CODE, "server.js": big }, (cli) => {
+    const hook = cli("--pre-commit", "--json");
+    assert.equal(hook.code, 3, hook.stderr.slice(0, 300));
+    const doc = JSON.parse(hook.stdout);
+    assert.equal(doc.blocking, 0, "nothing that ran blocks: the route was never read");
+    assert.ok(doc.couldNotRun.some((c) => /^source_files: .*server\.js/.test(c)), doc.couldNotRun.join("\n"));
+    assert.ok(doc.couldNotRun.some((c) => c.startsWith("sast: semgrep is not installed")), "a tool this machine lacks, beside it");
+    assert.equal(doc.localWarning, false);
+    assert.equal(doc.processExit, 3);
+    assert.doesNotMatch(cli("--pre-commit").stdout, /^WARNING/m);
+  });
+  // The same route at a size the checks read: blocked on the route itself.
+  project({ ...CLEAN_CODE, "server.js": route }, (cli) => {
+    const doc = JSON.parse(cli("--pre-commit", "--json").stdout);
+    assert.ok(doc.blocking > 0, "the open route is read and blocks");
   });
 });
 
@@ -170,4 +194,34 @@ test("what counts as CI for the --pre-commit warning: CI or GITHUB_ACTIONS set, 
   for (const env of [{}, { CI: "false" }, { CI: "0" }, { CI: "" }, { GITHUB_ACTIONS: "FALSE" }, { CONTINUOUS: "true" }]) {
     assert.equal(runningInCi(env), false, JSON.stringify(env));
   }
+});
+
+// The warning is for parts of the gate this machine lacks (lib/could-not-run-classes.mjs). Anything
+// else that could not run stops the commit: a crash, which project content can cause (a
+// 70,000-character credential name crashed the authentication check and left an open admin route
+// unjudged), a file too large to read, a scan that timed out, and any reason the table does not
+// name, which is what a new source of could-not-run is until it is classed.
+test("under --pre-commit, only parts of the gate this machine lacks get the warning", async () => {
+  const { localWarningFor } = await import("./validate.mjs");
+  const missingTool = "sast: semgrep is not installed, so 1 JavaScript/TypeScript file(s) were not checked for injection. Install it — `brew install semgrep` or `pipx install semgrep` — and re-run.";
+  const noGitleaks = "scan_path: secret-guard could not scan — gitleaks is not installed or not on PATH. Install it with `brew install gitleaks` and retry. No file was checked for credentials.";
+  const crash = "authentication: the check itself crashed and did not run — Invalid regular expression: /x/: Regular expression too large";
+  const tooLarge = "source_files: 1 code file was not read by any check, because it is larger than 512 KB: server.js";
+  const timedOut = "sast: semgrep timed out on 1 file(s), so injection in them was not checked, nor injection through the helpers they define: big.js";
+  const unclassed = "new_check: something this table has never seen";
+  const run = { preCommit: true, factory: null, incomplete: true, configError: null, projectChosen: [], couldNotRun: [missingTool], failures: [] };
+  assert.equal(localWarningFor(run), true, "a tool this machine lacks gets the warning");
+  assert.equal(localWarningFor({ ...run, couldNotRun: [missingTool, noGitleaks] }), true, "two tools this machine lacks");
+  assert.equal(localWarningFor({ ...run, couldNotRun: [] }), true, "a control that did not resolve from the gate's own install, and no line");
+  for (const [line, why] of [[crash, "a crash"], [tooLarge, "a file too large to read"], [timedOut, "a scan that timed out"], [unclassed, "a reason with no class"]]) {
+    assert.equal(localWarningFor({ ...run, couldNotRun: [line] }), false, `${why} alone`);
+    assert.equal(localWarningFor({ ...run, couldNotRun: [missingTool, line] }), false, `${why} beside a missing tool`);
+  }
+  // Each of the other conditions, one at a time.
+  assert.equal(localWarningFor({ ...run, preCommit: false }), false, "without --pre-commit");
+  assert.equal(localWarningFor({ ...run, factory: {} }), false, "factory mode");
+  assert.equal(localWarningFor({ ...run, incomplete: false }), false, "a complete run");
+  assert.equal(localWarningFor({ ...run, configError: "bad JSON" }), false, "a configuration that could not be read");
+  assert.equal(localWarningFor({ ...run, projectChosen: [{ name: "secret-guard" }] }), false, "a control the configuration names");
+  assert.equal(localWarningFor({ ...run, failures: ["authentication: open"] }), false, "a blocking finding");
 });

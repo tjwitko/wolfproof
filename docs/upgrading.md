@@ -1695,10 +1695,11 @@ directory that `node --check` fails at a template statement tag is now named in 
 syntax-checked, and does not block; one that fails anywhere else is still a syntax error. On pyload the ten are named and its other nine `.js` files are
 checked and pass.
 
-**After v1.21.1: the pre-commit hook lets through a commit that part of the gate could not check,
-with a warning.** Under `--pre-commit`, which only the hook passes, a run where part of the gate
-could not run and nothing that ran blocks exits 0 and prints a `WARNING`, where it exited 3 and
-blocked the commit. **Local commits can now carry work those checks never judged.** CI is unchanged
+**After v1.21.1: the pre-commit hook lets through, with a warning, a commit that part of the gate
+this machine lacks could not check.** Under `--pre-commit`, which only the hook passes, a run where
+the only parts that could not run are ones this machine does not have (a scanner, toolchain or test
+runner not installed; the list is in [configuration.md](configuration.md#the-pre-commit-hook)) and
+nothing that ran blocks exits 0 and prints a `WARNING`, where it exited 3 and blocked the commit. **Local commits can now carry work those checks never judged.** CI is unchanged
 and catches it: the Action, the stanza's command and factory mode exit 3 on the same tree. The JSON
 report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
 list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
@@ -1706,13 +1707,11 @@ Every report now carries `processExit`, equal to `exitCode` except in that case.
 passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
 `GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
 the hook is not a clean commit; `init --upgrade` writes it. Still
-blocked in the hook: a blocking finding, a configuration the gate could not read, a control the
-project's configuration names (`controls.<name>`) that did not run, and a gate that failed or is not
-installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
-the gate decides, and `init --upgrade` only refreshes the hook's comment. One case to know: a change
-that moves `gradle/wrapper/gradle-wrapper.properties` to another major version than the `gradle` on
-`PATH` turns a Gradle build that fails in Gradle itself from a block into could-not-run, so in the
-hook into a warning; CI still exits 3.
+blocked in the hook with exit 3, as in CI: everything else that could not run (a file too large to
+read, a scan that timed out, a suite that did not finish, a check that crashed, a control the
+project's configuration names), a blocking finding, a configuration the gate could not read, and a
+gate that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
+the gate decides, and `init --upgrade` only refreshes the hook's comment.
 
 **After v1.21.1: a blocking finding says how to fix it in the project's own language and
 framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
