@@ -787,8 +787,10 @@ without one, the root module's `./...` is, after `go mod tidy`. The build writes
 (`-o /dev/null`).
 
 A Jinja or Django template named `.js` is not JavaScript, and `node --check` fails on its tags. A file
-is set aside when all three hold: `node --check` fails on it, it is under a `templates/` directory, and
-it holds a statement tag (`{% if %}`, `{% autoescape true %}`, `{%- endfor -%}`). It is named in an
+is set aside when both hold: it is under a `templates/` directory, and `node --check` fails on it at a
+statement tag (`{% if %}`, `{% autoescape true %}`, `{%- endfor -%}`), the column node points at being
+inside the tag. A file that fails anywhere else is a syntax error, whatever tags it holds, in a comment,
+a string or later in the file. It is named in an
 advisory (`build-check-js-templates` in factory mode, information) and not reported as a syntax error.
 The same file anywhere else, or one under `templates/` with no tag, is a syntax error as before, and a
 file that parses is checked as JavaScript whatever it holds.

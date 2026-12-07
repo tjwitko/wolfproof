@@ -244,7 +244,7 @@ test("a Jinja template named .js under templates/ is named as not syntax-checked
   });
 });
 
-test("only a file that fails, under templates/, holding a template tag is set aside", () => {
+test("only a file that fails at a template tag, under templates/, is set aside", () => {
   // The same template anywhere else is a syntax error, as before.
   project({ "static/js/base.js": JINJA_JS }, (dir) => assert.match(buildCheck(dir), /javascript SYNTAX ERRORS:\nstatic\/js\/base\.js/));
   // Under templates/, a file with no template tag that does not parse is a syntax error.
@@ -256,6 +256,22 @@ test("only a file that fails, under templates/, holding a template tag is set as
     assert.doesNotMatch(out.split("build check:")[0], /base\.js/);
     assert.match(out, /^build check: 1 file\(s\) named \.js under a templates\/ directory hold template tags .*: templates\/js\/base\.js\.$/m);
   });
+  // A file that fails somewhere other than at a tag is a syntax error, whatever tags it holds: one in a
+  // comment above, one in a comment on the failing line after or before the error, one in a string,
+  // one after the error.
+  for (const [name, text] of Object.entries({
+    "above.js": "// {% if debug %}\nvar a = ;\n",
+    "same-line.js": "var a = ; // {% if debug %}\n",
+    "before-on-line.js": "/* {% if debug %} */ var a = ;\n",
+    "string.js": 'var t = "{% if debug %}";\nvar a = ;\n',
+    "after.js": "var a = ;\n{% if debug %}\n",
+  })) {
+    project({ [`templates/js/${name}`]: text }, (dir) => {
+      const out = buildCheck(dir);
+      assert.match(out, new RegExp(`javascript SYNTAX ERRORS:\\ntemplates/js/${name.replace(".", "\\.")}`), `${name}\n${out}`);
+      assert.doesNotMatch(out, /build check:/, name);
+    });
+  }
   // A tag in a comment of a file that parses: checked, and passed, as JavaScript.
   project({ "templates/js/ok.js": "// {% if debug %}\nexport const x = 1;\n" }, (dir) => {
     const out = buildCheck(dir);

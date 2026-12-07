@@ -1659,9 +1659,9 @@ no longer does. None of the 34 projects had one.
 **After v1.21.1: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
 ran `node --check` on every `.js` file, and a template's `{% … %}` tags fail it. pyload's themes keep
 ten such files under `templates/js/`, and the project blocked on them on every commit; the only way
-past was a fixture marker, which takes the directory out of every check. A file `node --check` fails,
-under a `templates/` directory, that holds a template statement tag is now named in an advisory as not
-syntax-checked, and does not block. On pyload the ten are named and its other nine `.js` files are
+past was a fixture marker, which takes the directory out of every check. A file under a `templates/`
+directory that `node --check` fails at a template statement tag is now named in an advisory as not
+syntax-checked, and does not block; one that fails anywhere else is still a syntax error. On pyload the ten are named and its other nine `.js` files are
 checked and pass.
 
 ## Keeping current
