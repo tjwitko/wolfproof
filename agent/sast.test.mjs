@@ -424,7 +424,7 @@ test("timeouts and retries stop at their time allowance, and the files never sca
       assert.equal(r.couldNotRun.length, 1);
       assert.equal(
         r.couldNotRun[0],
-        "semgrep was not run on 10 file(s): batches that timed out used the 6s allowed for timeouts and retries, so injection in them " +
+        "semgrep was not run on 10 file(s): batches that timed out or were stopped used the 6s allowed for timeouts and retries, so injection in them " +
           "was not checked, nor injection through the helpers they define: m12.py, m13.py, m14.py, m15.py, m16.py, m17.py, m18.py, m19.py, m20.py, m21.py."
       );
       assert.deepEqual(calls(), [4, 2, 2]);

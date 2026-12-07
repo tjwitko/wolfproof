@@ -195,7 +195,7 @@ function leftOutLines(projectDir, { timedOut, killed, notReached }, limits, what
   }
   if (notReached.length) {
     out.push(
-      `semgrep was not run on ${notReached.length} file(s): batches that timed out used the ${span(limits.retryBudgetMs)} allowed ` +
+      `semgrep was not run on ${notReached.length} file(s): batches that timed out or were stopped used the ${span(limits.retryBudgetMs)} allowed ` +
         `for timeouts and retries, so ${what}: ${names(notReached)}.`
     );
   }
