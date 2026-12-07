@@ -19,10 +19,18 @@
 // Express, Koa and Hono routes are placed; see jsAdapter in authentication.mjs for the others.
 import path from "path";
 
-// The names taken for authentication middleware: the list this check has always used, with Hono's
-// `basicAuth` and `bearerAuth` (and express-basic-auth's `basicAuth`), which it read before only when
-// the path they were registered under said "auth".
-export const AUTH_USE_ARG = /(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport|verifyToken|authMiddleware|basicAuth|bearerAuth|\bauth\b)/i;
+// The names taken for authentication middleware, with Hono's `basicAuth` and `bearerAuth` (and
+// express-basic-auth's `basicAuth`). Passport authenticates in `passport.authenticate(...)`;
+// `passport.initialize()` and `passport.session()` set it up and turn no one away.
+export const AUTH_USE_ARG = /(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport\s*\.\s*authenticate|verifyToken|authMiddleware|basicAuth|bearerAuth|\bauth\b)/i;
+
+// A name imported from where this cannot follow (a package, a path alias) is middleware only when it
+// says so in more than one word: `requireAuth`, `authMiddleware`. A bare `auth` or `jwt` is as often a
+// router of sign-in routes, and one whose name ends in "router" or "routes" is a router.
+const unresolvedMiddleware = (name) =>
+  AUTH_USE_ARG.test(name) &&
+  !/^(?:auth|jwt|authentication|authorization)$/i.test(name) &&
+  !/(?:router|routes?|controller|api|app)$/i.test(name);
 
 const IDENT = "[A-Za-z_$][\\w$]*";
 const EXTS = [".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx"];
@@ -85,7 +93,10 @@ export function splitArgs(s) {
   return out;
 }
 
-const PATH_ARG = /^(['"`])(\/[^'"`]*)\1$/;
+// A path the call names but this cannot read: a regex, a computed string, a variable. Registered
+// under it, middleware covers no route and a router's routes are under no path a scoped middleware
+// covers; middleware registered with no path still covers them.
+const UNREAD = "\0unread";
 
 /** `/api/*`, `/api/` and `/api` are one prefix; `/`, `*` and `/*` are everything. */
 export function normalPrefix(p) {
@@ -102,6 +113,7 @@ export function prefixCovers(prefix, route) {
 function joinPath(prefix, route) {
   const p = normalPrefix(prefix);
   if (!p) return route;
+  if (route.startsWith("\0")) return route;
   return route === "/" ? p : `${p}${route}`;
 }
 
@@ -125,13 +137,23 @@ function importsOf(text) {
       if (orig) add(alias || orig, m[3], orig);
     }
   }
-  const imp = /import\s+([\w$]+)?\s*,?\s*(?:\{([^}]*)\})?\s*(?:\*\s*as\s+([\w$]+))?\s*from\s*(['"])([^'"]+)\4/g;
-  while ((m = imp.exec(text))) {
-    if (m[1]) add(m[1], m[5], "default");
-    if (m[3]) add(m[3], m[5], "*");
-    for (const part of (m[2] || "").split(",")) {
-      const [orig, alias] = part.split(/\s+as\s+/).map((x) => x.trim());
-      if (orig) add(alias || orig, m[5], orig);
+  // `import <clause> from "spec"`, read from a bounded window after each `import` and split in code:
+  // one pattern for the whole clause, with its optional parts side by side, backtracked
+  // polynomially over a run of whitespace.
+  const head = /\bimport\s/g;
+  while ((m = head.exec(text))) {
+    const f = /^([^'"`;()]{0,300}?)\bfrom\s*(['"])([^'"\n]{1,300})\2/.exec(text.slice(m.index + 6, m.index + 700));
+    if (!f) continue;
+    const clause = f[1].trim().replace(/^type\s+/, "");
+    const spec = f[3];
+    const def = /^([A-Za-z_$][\w$]*)/.exec(clause);
+    if (def) add(def[1], spec, "default");
+    const ns = /\*\s*as\s+([A-Za-z_$][\w$]*)/.exec(clause);
+    if (ns) add(ns[1], spec, "*");
+    const named = /\{([^}]*)\}/.exec(clause);
+    for (const part of (named ? named[1] : "").split(",")) {
+      const [orig, alias] = part.replace(/^\s*type\s+/, "").split(/\s+as\s+/).map((x) => x.trim());
+      if (orig) add(alias || orig, spec, orig);
     }
   }
   return out;
@@ -142,16 +164,18 @@ function exportsOf(text) {
   const objects = new Map(); // export name -> object name in this file
   const functions = new Map(); // export name -> its first parameter
   let m;
-  const fnParam = `(?:async\\s+)?(?:function\\s*(?:${IDENT})?\\s*\\(\\s*(${IDENT})|\\(\\s*(${IDENT})\\s*(?:[:,)][^)]*)?\\)\\s*(?::[^=]*)?=>|(${IDENT})\\s*=>)`;
-  const fnDefault = new RegExp(`(?:module\\.exports|export\\s+default)\\s*=?\\s*${fnParam}`, "g");
+  // Bounded, and with no two optional whitespace runs side by side, so no run of spaces is split many
+  // ways (agent/js-middleware-order.test.mjs times each against one).
+  const fnParam = `(?:async\\s+)?(?:function\\b\\s*(?:${IDENT}\\s*)?\\(\\s*(${IDENT})|\\(\\s*(${IDENT})\\b[^)]{0,200}\\)\\s*(?::[^=;{]{0,100})?=>|(${IDENT})\\s*=>)`;
+  const fnDefault = new RegExp(`(?:module\\.exports\\s*=|export\\s+default)\\s*${fnParam}`, "g");
   while ((m = fnDefault.exec(text))) functions.set("default", m[1] || m[2] || m[3]);
-  const fnNamed = new RegExp(`(?:(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*|export\\s+(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=]*)?=\\s*)${fnParam}`, "g");
+  const fnNamed = new RegExp(`(?:(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*|export\\s+(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=;]{0,100})?=\\s*)${fnParam}`, "g");
   while ((m = fnNamed.exec(text))) functions.set(m[1] || m[2], m[3] || m[4] || m[5]);
-  const fnDecl = new RegExp(`export\\s+(default\\s+)?(?:async\\s+)?function\\s*(${IDENT})?\\s*\\(\\s*(${IDENT})`, "g");
+  const fnDecl = new RegExp(`export\\s+(default\\s+)?(?:async\\s+)?function\\b\\s*(?:(${IDENT})\\s*)?\\(\\s*(${IDENT})`, "g");
   while ((m = fnDecl.exec(text))) functions.set(m[1] ? "default" : m[2], m[3]);
-  const objDefault = new RegExp(`(?:module\\.exports\\s*=|export\\s+default)\\s*(${IDENT})\\s*;?\\s*(?:\\n|$)`, "g");
+  const objDefault = new RegExp(`(?:module\\.exports\\s*=|export\\s+default)\\s*(${IDENT})[ \\t]*;?[ \\t]*(?:\\n|$)`, "g");
   while ((m = objDefault.exec(text))) objects.set("default", m[1]);
-  const objNamed = new RegExp(`(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*(${IDENT})\\s*;?\\s*(?:\\n|$)`, "g");
+  const objNamed = new RegExp(`(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*(${IDENT})[ \\t]*;?[ \\t]*(?:\\n|$)`, "g");
   while ((m = objNamed.exec(text))) objects.set(m[1], m[2]);
   const objConst = new RegExp(`export\\s+(?:const|let|var)\\s+(${IDENT})\\s*=`, "g");
   while ((m = objConst.exec(text))) if (!functions.has(m[1])) objects.set(m[1], m[1]);
@@ -230,6 +254,68 @@ export function middlewareIndex(files) {
     while ((m = USE_RE.exec(f.text))) registered.add(keyOf(f.rel, m[1]));
   }
 
+  // Where a file defines `name`: "function", { init } for a const, let or var, or null.
+  const definitionOf = (text, name) => {
+    const n = name.replace(/\$/g, "\\$");
+    if (new RegExp(`(?:^|[^\\w$.])(?:async\\s+)?function\\b\\s*\\*?\\s*${n}\\s*\\(`).test(text)) return "function";
+    const m = new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+${n}\\s*(?::[^=;]{0,100})?=\\s*([^;\\n]{1,300})`).exec(text);
+    if (!m) return null;
+    const init = m[1].trim();
+    if (/^(?:async\b|function\b|\([^)]{0,200}\)\s*(?::[^=;{]{0,100})?=>|[A-Za-z_$][\w$]*\s*=>)/.test(init)) return "function";
+    return { init };
+  };
+
+  // Whether a `.use` argument is authentication middleware. A call or a member is named by its text
+  // (`passport.authenticate('jwt'`, `auth.required`); a bare name by what it is bound to: a function
+  // of the project's by its own name, a value by its name or what made it (`const guard =
+  // jwt({...})`), a router or app by nothing, and a name this cannot follow by unresolvedMiddleware.
+  const isAuthMiddleware = (rel, arg, depth = 0) => {
+    const bare = new RegExp(`^(${IDENT})$`).exec(arg);
+    if (!bare) return AUTH_USE_ARG.test(calleeText(arg));
+    const name = bare[1];
+    const def = definitionOf(byRel.get(rel).text, name);
+    const fromValue = (d) => {
+      if (/^(?:new\s|(?:[\w$]+\s*\.\s*)*(?:Router|express|createRouter|Koa|Hono)\s*\()/.test(d.init)) return false;
+      return AUTH_USE_ARG.test(name) || AUTH_USE_ARG.test(calleeText(d.init));
+    };
+    if (def === "function") return AUTH_USE_ARG.test(name);
+    if (def) return fromValue(def);
+    const imp = infoOf(rel).imports.get(name);
+    const target = imp && resolve(rel, imp.spec);
+    if (target && imp.imported !== "*" && depth < 2) {
+      const ex = infoOf(target);
+      if (ex.functions.has(imp.imported)) return AUTH_USE_ARG.test(name);
+      const obj = ex.objects.get(imp.imported);
+      if (obj) return isAuthMiddleware(target, obj, depth + 1);
+    }
+    return unresolvedMiddleware(name);
+  };
+
+  // The first argument of `.use(...)`/`.route(...)` as the path it mounts under: the prefixes, or
+  // null when it is not a path (it is the middleware itself). Only a call of two or more arguments has
+  // one. Strings and arrays of strings are read; a regex, a computed string, or a variable named
+  // like a path (`API_PREFIX`, `config.basePath`) is a path this cannot read.
+  const PATHY = /(?:^[A-Z][A-Z0-9_]*$|path|prefix|base|url|root|route|mount)$/i;
+  const pathArg = (rel, arg, nargs, depth = 0) => {
+    if (nargs < 2 || !arg) return null;
+    let m;
+    if ((m = /^(['"])([^'"]*)\1$/.exec(arg)) || (m = /^(`)([^`$]*)`$/.exec(arg))) return [m[2].startsWith("/") ? m[2] : UNREAD];
+    if (arg.startsWith("`")) return [UNREAD];
+    if (arg.startsWith("[")) {
+      const items = splitArgs(arg.slice(1, -1));
+      return items.length ? items.flatMap((x) => pathArg(rel, x, 2, depth + 1) || [UNREAD]) : [UNREAD];
+    }
+    if (/^\/(?![/*])[\s\S]*\/[a-z]*$/.test(arg)) return [UNREAD];
+    if ((m = new RegExp(`^(${IDENT})$`).exec(arg))) {
+      const def = definitionOf(byRel.get(rel).text, m[1]);
+      if (def && def !== "function" && depth < 2 && /^['"`[]/.test(def.init)) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
+      if (def === "function") return null;
+      return PATHY.test(m[1]) ? [UNREAD] : null;
+    }
+    if ((m = new RegExp(`^${IDENT}(?:\\s*\\.\\s*${IDENT})+$`).exec(arg))) return PATHY.test(arg.split(".").pop().trim()) ? [UNREAD] : null;
+    return null;
+  };
+
   // A `.use`/`.route` argument as a router: `R`, `R.routes()`, `R.middleware()`, `R.router`,
   // `require("./r")`, `mount(path, R)`.
   const routerArg = (rel, arg) => {
@@ -264,23 +350,23 @@ export function middlewareIndex(files) {
       const args = splitArgs(body);
       const parent = keyOf(f.rel, m[1]);
       const at = `${f.rel}:${lineAt(f.text, m.index)}`;
-      const p = args[0] && PATH_ARG.exec(args[0]);
-      const prefix = p ? p[2] : "";
-      const handlers = p ? args.slice(1) : args;
+      const paths = pathArg(f.rel, args[0], args.length);
+      const prefixes = paths || [""];
+      const handlers = paths ? args.slice(1) : args;
       if (m[2] === "route") {
         // Hono: `app.route(path, sub)`. Express's `.route(path)` takes no second argument.
-        const target = p && handlers[0] && routerArg(f.rel, handlers[0]);
-        if (target) push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: null, at });
+        const target = paths && handlers[0] && routerArg(f.rel, handlers[0]);
+        if (target) for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: null, at });
         continue;
       }
       let authSoFar = null;
       for (const h of handlers) {
         const target = routerArg(f.rel, h);
         if (target) {
-          push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: authSoFar, at });
-        } else if (AUTH_USE_ARG.test(calleeText(h))) {
+          for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: authSoFar, at });
+        } else if (isAuthMiddleware(f.rel, h)) {
           authSoFar = authSoFar || at;
-          push(uses, parent, { rel: f.rel, offset: m.index, prefix, at });
+          for (const prefix of prefixes) if (prefix !== UNREAD) push(uses, parent, { rel: f.rel, offset: m.index, prefix, at });
         }
       }
     }

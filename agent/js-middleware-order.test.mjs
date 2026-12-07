@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { checkAuthentication } from "./authentication.mjs";
-import { normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
+import { middlewareIndex, normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
 
 /** Each route as "METHOD /path" -> what protects it, or null. */
 function credits(files) {
@@ -250,10 +250,88 @@ test("an inline middleware whose body mentions authentication is not authenticat
   assert.deepEqual(credits({ "server.js": text }), { "GET /user/:id": null });
 });
 
+test("passport.initialize() and passport.session() turn no one away; passport.authenticate(...) does", () => {
+  const E = "const express = require('express');\nconst app = express();\n";
+  assert.deepEqual(
+    credits({ "server.js": E + "app.use(passport.initialize());\napp.use(passport.session());\napp.get('/open', (req, res) => res.json([]));\n" }),
+    { "GET /open": null }
+  );
+  assert.deepEqual(
+    credits({ "server.js": E + "app.use(passport.authenticate('jwt', { session: false }));\napp.get('/closed', (req, res) => res.json([]));\n" }),
+    { "GET /closed": before("server.js:3") }
+  );
+});
+
+test("a path this cannot read covers no route; one it can read covers its own", () => {
+  const E = "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH;
+  const routes = "app.get('/admin/x', (req, res) => res.json([]));\napp.get('/public', (req, res) => res.json([]));\n";
+  for (const use of [
+    "app.use(/^\\/admin/, requireAuth);",
+    "app.use('admin', requireAuth);",
+    "app.use(`${base}/admin`, requireAuth);",
+    "app.use(ADMIN_PATH, requireAuth);",
+    "app.use(config.adminPrefix, requireAuth);",
+  ]) {
+    assert.deepEqual(credits({ "server.js": E + "const base = process.env.BASE;\n" + use + "\n" + routes }), { "GET /admin/x": null, "GET /public": null }, use);
+  }
+  assert.deepEqual(credits({ "server.js": E + "app.use(['/admin', '/billing'], requireAuth);\n" + routes }), {
+    "GET /admin/x": before("server.js:4"),
+    "GET /public": null,
+  });
+  assert.deepEqual(credits({ "server.js": E + "const ADMIN = '/admin';\napp.use(ADMIN, requireAuth);\n" + routes }), {
+    "GET /admin/x": before("server.js:5"),
+    "GET /public": null,
+  });
+  // A router mounted under a path this cannot read is reached by middleware with no path, and by no
+  // scoped middleware.
+  const a = "const express = require('express');\nconst router = express.Router();\nrouter.get('/x', (req, res) => res.json([]));\nmodule.exports = router;\n";
+  assert.deepEqual(credits({ "server.js": E + "const a = require('./a');\napp.use(requireAuth);\napp.use(API_PREFIX, a);\n", "a.js": a }), { "GET /x": before("server.js:5") });
+  assert.deepEqual(credits({ "server.js": E + "const a = require('./a');\napp.use('/api', requireAuth);\napp.use(API_PREFIX, a);\n", "a.js": a }), { "GET /x": null });
+});
+
+test("a bare name is middleware by what it is bound to", () => {
+  const app = (head, use) => "import express from 'express';\n" + head + "const app = express();\n" + use + "\napp.get('/auth/me', (req, res) => res.json({}));\napp.get('/data', (req, res) => res.json([]));\n";
+  // Routers by an alias this cannot follow: not middleware, whatever their name says.
+  for (const [head, use] of [
+    ["import auth from '@/routes/auth';\n", "app.use('/auth', auth);"],
+    ["import jwt from '@/routes/jwt';\n", "app.use(jwt);"],
+    ["import authenticationRoutes from '@/routes/auth';\n", "app.use(authenticationRoutes);"],
+    ["", "const auth = express.Router();\napp.use(auth);"],
+  ]) {
+    assert.deepEqual(credits({ "server.ts": app(head, use) }), { "GET /auth/me": null, "GET /data": null }, use);
+  }
+  // Middleware: a name that says so, a function of the project's, a value made by a middleware call.
+  for (const [head, use] of [
+    ["import { requireAuth } from '@/middleware/auth';\n", "app.use(requireAuth);"],
+    ["function auth(req, res, next) { if (!req.user) return res.sendStatus(401); next(); }\n", "app.use(auth);"],
+    ["import { expressjwt } from 'express-jwt';\nconst guard = expressjwt({ secret: process.env.KEY, algorithms: ['HS256'] });\n", "app.use(guard);"],
+  ]) {
+    const got = credits({ "server.ts": app(head, use) });
+    assert.ok(got["GET /data"] && got["GET /auth/me"], `${use}: ${JSON.stringify(got)}`);
+  }
+});
+
+// Every file of a project is read, minified and generated ones included, so no reading may backtrack
+// over a long run of whitespace. Each input is read through a file that requires it, which is what
+// makes its imports and exports read at all.
+test("a long run of whitespace after import, export or a call is read in linear time", () => {
+  const sp = " ".repeat(20000);
+  const nl = "\n".repeat(20000);
+  for (const text of [
+    "import" + sp, "import a" + sp, "import a," + sp, "import a" + sp + "," + sp + "{b}" + sp, "import" + nl,
+    "export default" + sp + "(" + sp, "module.exports =" + sp + "function" + sp, "export const a" + sp + ":" + sp,
+    "exports.a =" + sp + "(" + sp, "module.exports = a" + sp, "app.use(" + sp, "x(" + sp + "y" + sp,
+  ]) {
+    const started = Date.now();
+    middlewareIndex([{ rel: "a.js", text }, { rel: "b.js", text: "const a = require('./a');\na(app);\napp.use(a);\n" }]);
+    assert.ok(Date.now() - started < 1000, `${JSON.stringify(text.slice(0, 30))}: ${Date.now() - started} ms`);
+  }
+});
+
 // NestJS applies `app.use` middleware in main.ts before every route its controllers map.
 test("NestJS: app.use in main.ts covers the controllers' routes", () => {
   const nest = credits({
-    "src/main.ts": "import { NestFactory } from '@nestjs/core';\nconst app = await NestFactory.create(AppModule);\napp.use(passport.initialize());\n",
+    "src/main.ts": "import { NestFactory } from '@nestjs/core';\nconst app = await NestFactory.create(AppModule);\napp.use(passport.authenticate('jwt', { session: false }));\n",
     "src/items.controller.ts": "import { Controller, Get } from '@nestjs/common';\n@Controller('items')\nexport class ItemsController {\n  @Get()\n  list() { return []; }\n}\n",
   });
   assert.deepEqual(Object.values(nest), ["app-wide authentication middleware"]);
