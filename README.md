@@ -212,7 +212,7 @@ carry work those checks never judged.** CI runs the same gate without `--pre-com
 the same tree, so it is caught at the pull request, not at the commit. The JSON report's verdict does not
 move: `exitCode` is still 3, beside `processExit: 0` and `localWarning: true`. CI must not pass
 `--pre-commit`; the gate warns when it sees `CI` or `GITHUB_ACTIONS` set. The hook still blocks with exit 3 when the gate cannot read its own configuration, when a control
-that configuration names did not run, when it fails itself, and, as before, when wolfproof is not installed. Factory mode refuses `--pre-commit`.
+that configuration names did not run, when a check crashes, when it fails itself, and, as before, when wolfproof is not installed. Factory mode refuses `--pre-commit`.
 
 `git commit --no-verify` is the deliberate way past, and unlike deleting the hook it leaves a trace.
 `--pre-commit` turns off one check, `uncommitted_work` — work being committed is uncommitted by

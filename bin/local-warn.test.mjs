@@ -171,3 +171,24 @@ test("what counts as CI for the --pre-commit warning: CI or GITHUB_ACTIONS set, 
     assert.equal(runningInCi(env), false, JSON.stringify(env));
   }
 });
+
+// A crash is a defect in the gate, or project content that makes a check fail, which the work under
+// check can write: a 70,000-character credential name crashed the authentication check and left an
+// open admin route unjudged. Any crash project content can cause today is a defect due to be fixed,
+// so the decision is tested here with the text a crashed check leaves, rather than through one.
+test("under --pre-commit, a check that crashed stops the commit, as a tool this machine lacks does not", async () => {
+  const { localWarningFor } = await import("./validate.mjs");
+  const missingTool = "sast: semgrep is not installed, so nothing was checked for injection.";
+  const crash = "authentication: the check itself crashed and did not run — Invalid regular expression: /x/: Regular expression too large";
+  const run = { preCommit: true, factory: null, incomplete: true, configError: null, projectChosen: [], couldNotRun: [missingTool], failures: [] };
+  assert.equal(localWarningFor(run), true, "a tool this machine lacks gets the warning");
+  assert.equal(localWarningFor({ ...run, couldNotRun: [crash] }), false, "a crash alone");
+  assert.equal(localWarningFor({ ...run, couldNotRun: [missingTool, crash] }), false, "a crash beside a missing tool");
+  // Each of the other conditions, one at a time.
+  assert.equal(localWarningFor({ ...run, preCommit: false }), false, "without --pre-commit");
+  assert.equal(localWarningFor({ ...run, factory: {} }), false, "factory mode");
+  assert.equal(localWarningFor({ ...run, incomplete: false }), false, "a complete run");
+  assert.equal(localWarningFor({ ...run, configError: "bad JSON" }), false, "a configuration that could not be read");
+  assert.equal(localWarningFor({ ...run, projectChosen: [{ name: "secret-guard" }] }), false, "a control the configuration names");
+  assert.equal(localWarningFor({ ...run, failures: ["authentication: open"] }), false, "a blocking finding");
+});

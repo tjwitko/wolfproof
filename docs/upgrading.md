@@ -1707,8 +1707,8 @@ passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs wi
 `GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
 the hook is not a clean commit; `init --upgrade` writes it. Still
 blocked in the hook: a blocking finding, a configuration the gate could not read, a control the
-project's configuration names (`controls.<name>`) that did not run, and a gate that failed or is not
-installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
+project's configuration names (`controls.<name>`) that did not run, a check that crashed, and a gate
+that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment. One case to know: a change
 that moves `gradle/wrapper/gradle-wrapper.properties` to another major version than the `gradle` on
 `PATH` turns a Gradle build that fails in Gradle itself from a block into could-not-run, so in the

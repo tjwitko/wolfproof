@@ -615,15 +615,7 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
     const projectChosen = [...unreachable, ...silent].filter((u) =>
       controls.find((c) => c.name === u.name)?.source?.startsWith(`${configFile} controls.`)
     );
-    // The local hook only: part of the gate could not run and nothing that ran blocks, so the commit
-    // goes through with a warning. Decided by how the gate was run (--pre-commit, which the hook
-    // passes and factory mode refuses), never by anything in the project, which the work under check
-    // could edit. Not when the gate's own configuration could not be read, and not when a control the
-    // configuration names did not run: either can switch off a check. CI runs without --pre-commit,
-    // so the same tree is exit 3 there.
-    const localWarning = Boolean(
-      preCommit && !factory && incomplete && !configError && projectChosen.length === 0 && r.failures.length === 0
-    );
+    const localWarning = localWarningFor({ preCommit, factory, incomplete, configError, projectChosen, couldNotRun, failures: r.failures });
     const verdict = incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN;
     return {
       factory: factoryReport,
@@ -675,6 +667,20 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
 }
 
 /** Whether the environment says it is CI: CI or GITHUB_ACTIONS set, to anything but false or 0. */
+/**
+ * The local hook only: part of the gate could not run and nothing that ran blocks, so the commit goes
+ * through with a warning. Decided by how the gate was run (--pre-commit, which the hook passes and
+ * factory mode refuses). Not when the gate's own configuration could not be read, not when a control
+ * the configuration names did not run (`projectChosen`), and not when a check crashed: a crash is a
+ * defect in the gate or project content that makes a check fail, which the work under check can
+ * write, as a 70,000-character credential name did. Each of those can switch a check off. CI runs
+ * without --pre-commit, so the same tree is exit 3 there.
+ */
+export function localWarningFor({ preCommit, factory, incomplete, configError, projectChosen = [], couldNotRun = [], failures = [] }) {
+  const crashed = couldNotRun.some((c) => classifyAdvisory(c).id === "check-crashed");
+  return Boolean(preCommit && !factory && incomplete && !configError && projectChosen.length === 0 && !crashed && failures.length === 0);
+}
+
 export function runningInCi(env) {
   return ["CI", "GITHUB_ACTIONS"].some((k) => env[k] !== undefined && env[k] !== "" && !/^(false|0)$/i.test(env[k]));
 }
