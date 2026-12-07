@@ -30,6 +30,24 @@ phpunit/phpunit nor pestphp/pest", "package.json declares no test runner", "ther
 says how to run them. Add the build file, or declare the runner as a dev dependency, so that anyone —
 the gate included — can run the suite as delivered.
 
+A suite below the root is found from the build file above its tests, so these name the directory
+when the tests are in one: "in services/identity, there is no pom.xml or build.gradle".
+
+**`exit 3` and "gradle test failed before any test ran …, and this project's Gradle wrapper names
+Gradle 8.1, and the Gradle on PATH here is 9.8.2"** — the `tests` check runs the `gradle` on `PATH`,
+never `./gradlew`, which downloads Gradle. Under another major version the build's plugins can fail to
+load before any test runs. Only such a failure is read this way: a compile error in the project's code
+blocks under any Gradle. Put the major version the wrapper names on `PATH` in the job, for example
+with `gradle/actions/setup-gradle` and its `gradle-version` input.
+
+**`exit 3` and "the suite is written for karma, which runs the tests in a browser"** — karma starts a
+browser, which the `tests` check does not. The suite is reported as not run, beside the verdicts of the
+suites that did run.
+
+**`exit 3` and "N Go file(s) are in no module"** — the root has no `go.mod` or `go.work`, the modules
+below it were built, and these Go files are in none of them. Add a `go.mod` above them, or move them
+into a module.
+
 **`exit 3` and "… exited 0 and reported no test summary"** — the runner ran and named no test, so
 nothing is known to have run. For `dotnet test` the usual cause is packages that were never restored:
 without them a test project is not recognised as one. Run `dotnet restore` first.

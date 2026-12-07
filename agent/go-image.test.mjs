@@ -233,6 +233,7 @@ case "$1" in
       [ "$built" = 1 ] || [ -f go.mod ] || { echo "no packages to build" >&2; exit 1; }
       exit 0
     fi
+    [ -n "$FAKE_GO_LOG" ] && printf 'in %s\\n' "$PWD" >> "$FAKE_GO_LOG"
     [ -f go.mod ] || { echo "go: directory prefix . does not contain main module or its selected dependencies" >&2; exit 1; }
     collides . && exit 1
     [ -f broken.go ] && { echo "./broken.go:3:1: syntax error: unexpected }" >&2; exit 1; }
@@ -427,4 +428,110 @@ test("a module that is one main package builds beside a directory of its own nam
     assert.match(out, /go BUILD ERRORS:\n.*broken\.go:3:1: syntax error/);
     assert.doesNotMatch(out, /already exists/);
   }));
+});
+
+// No go.mod and no go.work at the root, and modules below it: crAPI's Go service is
+// services/community, beside a Java one, and `go build ./...` at the top failed with "directory prefix .
+// does not contain main module". Each module is built in its own directory.
+function builtIn(dir) {
+  const logDir = mkdtempSync(path.join(tmpdir(), "gocwd-"));
+  const log = path.join(logDir, "args");
+  try {
+    return withRunningDocker({ FAKE_GO_LOG: log }, () => {
+      const out = buildCheck(dir);
+      const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n") : [];
+      const dirs = lines.map((l) => l.match(/^in .*\/work(?:\/(.+))?$/)).filter(Boolean).map((m) => m[1] || ".").sort();
+      return { out, dirs };
+    });
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
+}
+
+const COMMUNITY = {
+  "services/community/go.mod": "module example.com/community\n\ngo 1.27\n",
+  "services/community/main.go": MAIN,
+  "services/community/api/api.go": "package api\n",
+  "services/identity/src/main/java/App.java": "class App {}\n",
+};
+
+test("modules below a root with no go.mod are each built in their own directory", () => {
+  project(COMMUNITY, (dir) => {
+    const { out, dirs } = builtIn(dir);
+    assert.match(out, /^go build: OK$/m, out);
+    assert.ok(!out.includes(UNAVAILABLE), out);
+    assert.deepEqual(dirs, ["services/community"]);
+  });
+  // Two modules, the first broken: both are built, and the errors say whose they are.
+  project({ ...COMMUNITY, "lib/go.mod": "module example.com/lib\n\ngo 1.27\n", "lib/broken.go": "package main\n\n}\n" }, (dir) => {
+    const { out, dirs } = builtIn(dir);
+    assert.deepEqual(dirs, ["lib", "services/community"]);
+    assert.match(out, /go BUILD ERRORS:\nin lib:\n\.\/broken\.go:3:1: syntax error/);
+    assert.doesNotMatch(out, /in services\/community:/);
+  });
+});
+
+test("Go files in no module are named and not built, and a go.mod under vendor/ is no module", () => {
+  project({ ...COMMUNITY, "scripts/gen.go": MAIN, "services/community/vendor/example.com/dep/go.mod": "module example.com/dep\n", "services/community/vendor/example.com/dep/d.go": "package dep\n" }, (dir) => {
+    const { out, dirs } = builtIn(dir);
+    assert.deepEqual(dirs, ["services/community"]);
+    assert.match(out, /^go build: OK$/m);
+    assert.deepEqual(unavailableCheckers(out).filter((l) => /in no module/.test(l)).length, 1, out);
+    assert.match(out, /1 Go file\(s\) are in no module, with no go\.mod in their directory or above it, so they were not built: scripts\/gen\.go\./);
+  });
+});
+
+test("a go.mod, or Go files, under _examples/, .cache/ or testdata/ are neither built nor named: go build ./... does not enter them", () => {
+  for (const at of ["_examples/demo", ".cache/mod", "services/community/testdata/golden"]) {
+    project({ ...COMMUNITY, [`${at}/go.mod`]: "module example.com/x\n", [`${at}/broken.go`]: "package main\n\n}\n", [`${at}/loose/gen.go`]: MAIN }, (dir) => {
+      const { out, dirs } = builtIn(dir);
+      assert.deepEqual(dirs, ["services/community"], at);
+      assert.match(out, /^go build: OK$/m, `${at}\n${out}`);
+      assert.ok(!/in no module/.test(out), `${at}\n${out}`);
+    });
+  }
+  // A Go file whose own name starts with _ is not read by go either.
+  project({ ...COMMUNITY, "scripts/_gen.go": MAIN }, (dir) => assert.ok(!/in no module/.test(builtIn(dir).out)));
+});
+
+test("a module directory whose name starts with - is a directory to the build, and each module's errors are its own", () => {
+  // -svc builds; lib after it is broken; ok after that builds. Only lib's errors are shown, under lib.
+  project(
+    {
+      "-svc/go.mod": "module example.com/svc\n\ngo 1.27\n",
+      "-svc/main.go": MAIN,
+      "lib/go.mod": "module example.com/lib\n\ngo 1.27\n",
+      "lib/broken.go": "package main\n\n}\n",
+      "ok/go.mod": "module example.com/ok\n\ngo 1.27\n",
+      "ok/main.go": MAIN,
+    },
+    (dir) => {
+      const { out, dirs } = builtIn(dir);
+      assert.deepEqual(dirs, ["-svc", "lib", "ok"], out);
+      assert.match(out, /go BUILD ERRORS:\nin lib:\n\.\/broken\.go:3:1: syntax error/);
+      assert.doesNotMatch(out, /in -svc:|in ok:/, out);
+    }
+  );
+});
+
+test("a module directory with a space or a quote in its name is one directory to the build", () => {
+  project({ "it's my app/go.mod": "module example.com/a\n\ngo 1.27\n", "it's my app/main.go": MAIN }, (dir) => {
+    const { out, dirs } = builtIn(dir);
+    assert.match(out, /^go build: OK$/m, out);
+    assert.deepEqual(dirs, ["it's my app"]);
+  });
+});
+
+test("a module below the root asks for its own Go", () => {
+  project({ ...COMMUNITY, "services/community/go.mod": "module example.com/community\n\ngo 9.1.2\n" }, (dir) =>
+    withRecordingDocker((calls) => {
+      buildCheck(dir);
+      assert.equal(calls()[0], "pull -q golang:9.1.2");
+    })
+  );
+  const LINES2 = { golang: [{ cycle: "1.27" }] };
+  project({ "svc/go.mod": "module x\n\ngo 1.28.1\n" }, (dir) => {
+    assert.equal(goBuildImage(dir, { eol: LINES2 }).image, "golang:1.27");
+    assert.equal(goBuildImage(dir, { eol: LINES2, modules: ["svc"] }).image, "golang:1.28.1");
+  });
 });

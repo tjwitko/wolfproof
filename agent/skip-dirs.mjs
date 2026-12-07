@@ -26,3 +26,11 @@ export const SKIP_DIRS = new Set([
   "dist",
   "build",
 ]);
+
+// A directory `go build ./...` and `go test ./...` do not enter, or a file they do not read:
+// testdata, vendor, and a name that starts with . or _. gopls and analysis tools keep whole modules
+// of golden fixtures under testdata, some meant to fail. The build check and the tests check both
+// judge Go by this.
+export function outsideGoTree(name) {
+  return name === "testdata" || name === "vendor" || name.startsWith(".") || name.startsWith("_");
+}

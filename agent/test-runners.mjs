@@ -66,9 +66,11 @@ export function jvmSuites(projectDir, files, language) {
     ];
   }
   if (has(projectDir, "build.gradle") || has(projectDir, "build.gradle.kts")) {
-    if (!installed("gradle", ["--version"])) {
+    const here = spawnSync("gradle", ["--version"], { encoding: "utf8", timeout: 60_000 });
+    if (here.error || here.status !== 0) {
       return [{ environmental: true, unavailable: `the tests are ${language} and Gradle is not installed here (gradle is not on PATH)` }];
     }
+    const mismatch = gradleMismatch(projectDir, here.stdout || "");
     return [
       {
         label: "gradle test",
@@ -82,10 +84,33 @@ export function jvmSuites(projectDir, files, language) {
           re: /No cached version of \S+ available for offline mode|was not found in any of the following sources|Could not resolve (all|plugin)/i,
           fix: "install them before the gate, for example with `gradle --no-daemon testClasses` in the same job",
         },
+        ...(mismatch ? { failedBeforeTests: mismatch } : {}),
       },
     ];
   }
   return [{ noRunner: true, unavailable: `the tests are ${language} (${list(files)}) and there is no pom.xml or build.gradle, so nothing says how to build them` }];
+}
+
+/**
+ * When the Gradle here is another major version than the one the project's wrapper names, a sentence
+ * saying so; else null. This check runs the Gradle on PATH and never ./gradlew, which downloads the
+ * version the wrapper names. Across a major version a build's plugins can fail to load at all: crAPI's
+ * wrapper names Gradle 8.1, and under Gradle 9 its dependency-management plugin stopped the build
+ * before any test, which read as the project's tests failing.
+ */
+function gradleMismatch(projectDir, versionOutput) {
+  const here = /^Gradle (\d+)\.(\d+)(?:\.(\d+))?/m.exec(versionOutput);
+  let props;
+  try {
+    props = readFileSync(path.join(projectDir, "gradle", "wrapper", "gradle-wrapper.properties"), "utf8");
+  } catch {
+    return null;
+  }
+  const wanted = /^\s*distributionUrl\s*[=:].*gradle-(\d+)\.(\d+)(?:\.(\d+))?(?:-[\w.]+)?-(?:bin|all)\.zip\s*$/m.exec(props);
+  if (!here || !wanted || here[1] === wanted[1]) return null;
+  const v = (m) => m.slice(1).filter((x) => x !== undefined).join(".");
+  return `this project's Gradle wrapper names Gradle ${v(wanted)}, and the Gradle on PATH here is ${v(here)}; ` +
+    `this check never runs ./gradlew, which downloads Gradle, so run the gate where Gradle ${wanted[1]} is the gradle on PATH`;
 }
 
 /** Sums the JUnit XML reports Gradle writes, which carry counts when the console does not. */
