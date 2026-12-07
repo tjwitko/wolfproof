@@ -48,6 +48,7 @@ const list = (files) => `${files.slice(0, 3).map((f) => f.rel).join(", ")}${file
 export function jvmSuites(projectDir, files, language) {
   if (has(projectDir, "pom.xml")) {
     if (!installed("mvn", ["-v"])) {
+      // could-not-run: test-runner-absent
       return [{ environmental: true, unavailable: `the tests are ${language} and Maven is not installed here (mvn is not on PATH)` }];
     }
     return [
@@ -68,6 +69,7 @@ export function jvmSuites(projectDir, files, language) {
   if (has(projectDir, "build.gradle") || has(projectDir, "build.gradle.kts")) {
     const here = spawnSync("gradle", ["--version"], { encoding: "utf8", timeout: 60_000 });
     if (here.error || here.status !== 0) {
+      // could-not-run: test-runner-absent
       return [{ environmental: true, unavailable: `the tests are ${language} and Gradle is not installed here (gradle is not on PATH)` }];
     }
     const mismatch = gradleMismatch(projectDir, here.stdout || "");
@@ -88,6 +90,7 @@ export function jvmSuites(projectDir, files, language) {
       },
     ];
   }
+  // could-not-run: tests-not-run
   return [{ noRunner: true, unavailable: `the tests are ${language} (${list(files)}) and there is no pom.xml or build.gradle, so nothing says how to build them` }];
 }
 
@@ -163,9 +166,11 @@ function gradleReports(projectDir) {
 export function dotnetSuites(projectDir, files) {
   const targets = dotnetTargets(projectDir, files);
   if (!targets.length) {
+    // could-not-run: tests-not-run
     return [{ noRunner: true, unavailable: `the tests are C# (${list(files)}) and there is no .sln, .slnx or .csproj to build them with` }];
   }
   if (!installed("dotnet", ["--version"], { ...process.env, ...DOTNET_ENV })) {
+    // could-not-run: test-runner-absent
     return [{ environmental: true, unavailable: "the tests are C# and the .NET SDK is not installed here (dotnet is not on PATH)" }];
   }
   const suite = (target) => ({
@@ -230,9 +235,11 @@ function unrestored(projectDir) {
 /** Rust: cargo at the root, every test binary run (--no-fail-fast) even after one fails. */
 export function cargoSuites(projectDir, files) {
   if (!has(projectDir, "Cargo.toml")) {
+    // could-not-run: tests-not-run
     return [{ noRunner: true, unavailable: `the tests are Rust (${list(files)}) and there is no Cargo.toml, so cargo test cannot run them` }];
   }
   if (!installed("cargo", ["--version"])) {
+    // could-not-run: test-runner-absent
     return [{ environmental: true, unavailable: "the tests are Rust and cargo is not installed here" }];
   }
   return [
@@ -254,18 +261,22 @@ export function cargoSuites(projectDir, files) {
 /** PHP: the runner composer.json declares, as installed in vendor/. */
 export function phpSuites(projectDir, files) {
   if (!has(projectDir, "composer.json")) {
+    // could-not-run: tests-not-run
     return [{ noRunner: true, unavailable: `the tests are PHP (${list(files)}) and there is no composer.json, so nothing says which runner they need` }];
   }
   let composer = {};
   try {
     composer = JSON.parse(readFileSync(path.join(projectDir, "composer.json"), "utf8"));
   } catch {
+    // could-not-run: tests-not-run
     return [{ noRunner: true, unavailable: "composer.json could not be parsed, so no runner could be identified" }];
   }
   const deps = { ...(composer.require || {}), ...(composer["require-dev"] || {}) };
   const runner = deps["pestphp/pest"] ? "pest" : deps["phpunit/phpunit"] ? "phpunit" : null;
+  // could-not-run: tests-not-run
   if (!runner) return [{ noRunner: true, unavailable: "composer.json declares neither phpunit/phpunit nor pestphp/pest, so no runner could be identified" }];
   if (!installed("php", ["--version"])) {
+    // could-not-run: test-runner-absent
     return [{ environmental: true, unavailable: "the tests are PHP and php is not installed here" }];
   }
   const bin = path.join("vendor", "bin", runner);
@@ -275,6 +286,7 @@ export function phpSuites(projectDir, files) {
     return [
       {
         declaredRunnerMissing: true,
+        // could-not-run: tests-not-run
         unavailable:
           `the suite is written for ${runner}, which this project declares in composer.json and which is not installed -- ` +
           `${bin} does not exist. Run \`composer install\` before the gate (dependencies are deliberately not installed by ` +
@@ -289,10 +301,12 @@ export function phpSuites(projectDir, files) {
 export function rubySuites(projectDir, files) {
   const specs = files.filter((f) => /_spec\.rb$/.test(f.rel));
   const tests = files.filter((f) => !/_spec\.rb$/.test(f.rel) && /(^|\/)(test_[^/]*|[^/]*_test)\.rb$/.test(f.rel));
+  // could-not-run: tests-not-run
   if (!specs.length && !tests.length) return [{ noRunner: true, unavailable: `the tests are Ruby (${list(files)}) and none is named for RSpec or Minitest` }];
   const bundled = has(projectDir, "Gemfile");
   const tool = bundled ? "bundle" : specs.length ? "rspec" : "ruby";
   if (!installed(tool, ["--version"])) {
+    // could-not-run: test-runner-absent
     return [{ environmental: true, unavailable: `the tests are Ruby and ${tool} is not installed here` }];
   }
   const missingDeps = {

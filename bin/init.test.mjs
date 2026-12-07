@@ -419,6 +419,8 @@ test("upgrade moves a v1.1.16 stanza and hook off npx, keeping the task file", (
     const hook = readFileSync(path.join(dir, ".git", "hooks", "pre-commit"), "utf8");
     assert.match(stanza, /^    \.\/node_modules\/\.bin\/wolfproof \. task\.txt$/m);
     assert.match(stanza, /prints no `BLOCKING` line did not run the gate/);
+    // The hook's WARNING lets a commit through that CI will stop: the agent is told so.
+    assert.match(stanza, /A `WARNING` from the pre-commit hook is not a clean commit\.[\s\S]*exits 3 on the same tree/);
     assert.match(hook, /^\.\/node_modules\/\.bin\/wolfproof \. task\.txt --pre-commit$/m);
     for (const body of [stanza, hook]) assert.doesNotMatch(body, /\bnpx\b/);
     assert.deepEqual(seen.updated.map((m) => m.replace(/ → .*/, "")), ["AGENTS.md: stanza v1.1.16", "pre-commit hook: v1.1.16"]);
