@@ -1656,24 +1656,6 @@ no longer does. None of the 34 projects had one.
 
 ### After v1.21.1
 
-**After v1.21.1: the pre-commit hook lets through a commit that part of the gate could not check,
-with a warning.** Under `--pre-commit`, which only the hook passes, a run where part of the gate
-could not run and nothing that ran blocks exits 0 and prints a `WARNING`, where it exited 3 and
-blocked the commit. **Local commits can now carry work those checks never judged.** CI is unchanged
-and catches it: the Action, the stanza's command and factory mode exit 3 on the same tree. The JSON
-report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
-list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
-Every report now carries `processExit`, equal to `exitCode` except in that case. Only the git hook
-passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
-`GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
-the hook is not a clean commit; `init --upgrade` writes it. Still
-blocked in the hook: a blocking finding, a configuration the gate could not read, and a gate that
-failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
-the gate decides, and `init --upgrade` only refreshes the hook's comment. One case to know: a change
-that moves `gradle/wrapper/gradle-wrapper.properties` to another major version than the `gradle` on
-`PATH` turns a Gradle build that fails in Gradle itself from a block into could-not-run, so in the
-hook into a warning; CI still exits 3.
-
 **After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
 check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
 and `Gemfile` only at the root, so a project that keeps its services in directories of their own was
@@ -1704,6 +1686,32 @@ The time limit (`WOLFPROOF_TEST_TIMEOUT`, 120 seconds by default) is per suite, 
 after another, so the longest a `tests` check can take grows with the number of suites: a project with
 twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
 most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
+
+**After v1.21.1: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
+ran `node --check` on every `.js` file, and a template's `{% … %}` tags fail it. pyload's themes keep
+ten such files under `templates/js/`, and the project blocked on them on every commit; the only way
+past was a fixture marker, which takes the directory out of every check. A file under a `templates/`
+directory that `node --check` fails at a template statement tag is now named in an advisory as not
+syntax-checked, and does not block; one that fails anywhere else is still a syntax error. On pyload the ten are named and its other nine `.js` files are
+checked and pass.
+
+**After v1.21.1: the pre-commit hook lets through a commit that part of the gate could not check,
+with a warning.** Under `--pre-commit`, which only the hook passes, a run where part of the gate
+could not run and nothing that ran blocks exits 0 and prints a `WARNING`, where it exited 3 and
+blocked the commit. **Local commits can now carry work those checks never judged.** CI is unchanged
+and catches it: the Action, the stanza's command and factory mode exit 3 on the same tree. The JSON
+report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
+list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
+Every report now carries `processExit`, equal to `exitCode` except in that case. Only the git hook
+passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
+`GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
+the hook is not a clean commit; `init --upgrade` writes it. Still
+blocked in the hook: a blocking finding, a configuration the gate could not read, and a gate that
+failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
+the gate decides, and `init --upgrade` only refreshes the hook's comment. One case to know: a change
+that moves `gradle/wrapper/gradle-wrapper.properties` to another major version than the `gradle` on
+`PATH` turns a Gradle build that fails in Gradle itself from a block into could-not-run, so in the
+hook into a warning; CI still exits 3.
 
 ## Keeping current
 
