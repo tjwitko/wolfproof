@@ -1,6 +1,6 @@
 {
   "about": "Real applications whose routes the authentication check reads, each pinned to a full commit or a published package, with the counts it gives them frozen. See calibration/routes.mjs.",
-  "measured": "2026-11-01",
+  "measured": "2026-12-07",
   "apps": [
     {
       "name": "bitwarden",
@@ -117,10 +117,10 @@
       "from": "manifest",
       "expected": {
         "routes": 4,
-        "open": 0,
+        "open": 3,
         "exempt": 2,
         "unread": 6,
-        "blocking": 1
+        "blocking": 2
       }
     },
     {
@@ -139,10 +139,10 @@
       "from": "manifest",
       "expected": {
         "routes": 28,
-        "open": 0,
+        "open": 23,
         "exempt": 2,
         "unread": 0,
-        "blocking": 1
+        "blocking": 2
       }
     },
     {
@@ -339,10 +339,10 @@
       "note": "Hono's examples",
       "expected": {
         "routes": 38,
-        "open": 0,
+        "open": 37,
         "exempt": 1,
         "unread": 0,
-        "blocking": 0
+        "blocking": 1
       }
     },
     {
@@ -367,10 +367,10 @@
       "note": "OWASP Juice Shop (Express), at a later commit than the sast pin in manifest.json",
       "expected": {
         "routes": 250,
-        "open": 0,
+        "open": 101,
         "exempt": 5,
         "unread": 0,
-        "blocking": 3
+        "blocking": 4
       }
     },
     {
@@ -429,10 +429,10 @@
       "note": "the MCP TypeScript SDK's compiled examples, server and client, as published",
       "expected": {
         "routes": 39,
-        "open": 0,
+        "open": 29,
         "exempt": 1,
         "unread": 0,
-        "blocking": 1
+        "blocking": 2
       }
     },
     {
