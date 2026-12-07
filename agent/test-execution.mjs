@@ -80,6 +80,7 @@ const CODE_FAILURE = /Compilation failed|Compilation error|Script compilation er
 export function detectSuites(projectDir) {
   const files = walk(projectDir, [], projectDir, TEST_EXT);
   const testFiles = files.filter((f) => isTestFile(f.rel, f.text));
+  // could-not-run: tests-not-run
   if (testFiles.length === 0) return [{ unavailable: "no test files were found" }];
 
   const lang = (f) => TEST_LANGUAGE[path.extname(f.rel)];
@@ -108,6 +109,7 @@ export function detectSuites(projectDir) {
         return [
           nodeTests.length
             ? { label: "node --test", cmd: process.execPath, args: ["--test", ...nodeTests.map((f) => f.rel)], cwd: dir }
+            // could-not-run: tests-not-run
             : { noRunner: true, unavailable: "there is no package.json and no test file node --test can run" },
         ];
       })
@@ -122,6 +124,7 @@ export function detectSuites(projectDir) {
     const probe = spawnSync("python3", ["-m", "pytest", "--version"], { cwd: projectDir, encoding: "utf8", env: { ...process.env, ...NO_BYTECODE } });
     suites.push(
       probe.status !== 0
+        // could-not-run: test-runner-absent
         ? { environmental: true, unavailable: "the tests are Python and pytest is not installed here" }
         : // -rfE: a line per failure and error with its message, which is what says a test failed
           // on a package this Python does not have (agent/python-missing.mjs).
@@ -135,6 +138,7 @@ export function detectSuites(projectDir) {
     // The nearest go.mod: ./... stops at a nested module, so each module is a suite of its own.
     suites.push(
       ...byManifest(go, nearest(["go.mod"]), (dir) =>
+        // could-not-run: tests-not-run
         existsSync(path.join(dir, "go.mod")) ? [goTest(dir)] : [{ noRunner: true, unavailable: "the tests are Go and there is no go.mod, so go test cannot run them" }]
       )
     );
@@ -156,6 +160,7 @@ export function detectSuites(projectDir) {
   if (of("Ruby").length) suites.push(...byManifest(of("Ruby"), outermost(["Gemfile"]), rubySuites));
 
   // Test-named files that are not code -- YAML fixtures under tests/, Terraform tests.
+  // could-not-run: tests-not-run
   if (!suites.length) suites.push({ unavailable: "no runner could be identified for the test files present" });
   return suites;
 }
@@ -217,6 +222,7 @@ function inDirectory(projectDir, dir, suites) {
   return suites.map((s) => ({
     ...s,
     ...(s.label ? { label: `${s.label} in ${where}` } : {}),
+    // could-not-run: forwarded
     ...(s.unavailable ? { unavailable: `in ${where}, ${s.unavailable}` } : {}),
   }));
 }
@@ -241,6 +247,7 @@ function javascriptSuite(projectDir, testFiles, top = projectDir) {
   try {
     pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   } catch {
+    // could-not-run: tests-not-run
     return { noRunner: true, unavailable: "package.json could not be parsed, so no runner could be identified" };
   }
   const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
@@ -248,6 +255,7 @@ function javascriptSuite(projectDir, testFiles, top = projectDir) {
   if (!declared && deps.karma) {
     // Karma starts a browser and runs the tests in it, which this check does not do. Said as what it
     // is, rather than as a package.json that declares no runner.
+    // could-not-run: tests-not-run
     return { environmental: true, unavailable: "the suite is written for karma, which runs the tests in a browser, and this check does not start one" };
   }
 
@@ -259,6 +267,7 @@ function javascriptSuite(projectDir, testFiles, top = projectDir) {
       // blocks rather than advises.
       return {
         declaredRunnerMissing: true,
+        // could-not-run: tests-not-run
         unavailable:
           `the suite is written for ${declared}, which this project declares in package.json and ` +
           `which is not installed — node_modules/.bin/${declared} does not exist. Nobody can run ` +
@@ -286,6 +295,7 @@ function javascriptSuite(projectDir, testFiles, top = projectDir) {
       cwd: projectDir,
     };
   }
+  // could-not-run: tests-not-run
   return { noRunner: true, unavailable: "package.json declares no test runner and no runnable JavaScript tests were found" };
 }
 
@@ -389,6 +399,7 @@ export function runSuites(projectDir, { timeoutMs, env = process.env } = {}) {
   let limitNote = "";
   if (timeoutMs === undefined) {
     const t = testTimeout(env);
+    // could-not-run: test-timeout-unreadable
     if (t.error) return [{ ran: false, environmental: true, unavailable: `${t.error}, so the suite was not run` }];
     timeoutMs = t.ms;
     limitNote = t.set ? ", the limit WOLFPROOF_TEST_TIMEOUT sets" : "; WOLFPROOF_TEST_TIMEOUT raises the limit, in seconds";
@@ -405,6 +416,7 @@ function runSuite(suite, timeoutMs, limitNote) {
   if (suite.unavailable) {
     return {
       ran: false,
+      // could-not-run: forwarded
       unavailable: suite.unavailable,
       declaredRunnerMissing: !!suite.declaredRunnerMissing,
       environmental: !!suite.environmental,
@@ -434,9 +446,11 @@ function runSuite(suite, timeoutMs, limitNote) {
 
   const output = `${r.stdout || ""}\n${r.stderr || ""}`;
   if (r.error && r.error.code === "ENOENT") {
+    // could-not-run: test-runner-absent, tests-not-run
     return { ran: false, environmental: true, unavailable: `${suite.label} could not be started (${r.error.message})` };
   }
   if (r.signal || (r.error && /timed? ?out/i.test(r.error.message || ""))) {
+    // could-not-run: tests-not-run
     return { ran: false, timedOut: true, environmental: true, label: suite.label, unavailable: `${suite.label} did not finish within ${timeoutMs / 1000}s and was killed${limitNote}` };
   }
 
@@ -446,6 +460,7 @@ function runSuite(suite, timeoutMs, limitNote) {
       ran: false,
       environmental: true,
       label: suite.label,
+      // could-not-run: tests-not-run
       unavailable: `${suite.label} could not resolve this project's dependencies, which this check never downloads -- ${suite.missingDeps.fix}`,
     };
   }
@@ -463,6 +478,7 @@ function runSuite(suite, timeoutMs, limitNote) {
       ran: false,
       environmental: true,
       label: suite.label,
+      // could-not-run: tests-not-run
       unavailable: `${suite.label} failed before any test ran${why ? ` (${why[1].trim().replace(/\s+/g, " ").slice(0, 300)})` : ""}, and ${suite.failedBeforeTests}`,
     };
   }
@@ -481,6 +497,7 @@ function runSuite(suite, timeoutMs, limitNote) {
       ran: false,
       environmental: true,
       label: suite.label,
+      // could-not-run: tests-not-run
       unavailable: `${suite.label} exited 0 and reported ${counts ? "0 tests" : "no test summary"}${suite.noSummaryHint || ""}, so no test is known to have run`,
     };
   }
@@ -578,6 +595,7 @@ export function testExecutionReport(projectDir, { wanted = false } = {}) {
   // One verdict per suite: a JavaScript suite that passed says nothing about a PHP one beside it.
   const verdicts = runSuites(projectDir).map(verdictFor);
   const all = (k) => verdicts.flatMap((v) => v[k] || []);
+  // could-not-run: forwarded
   const couldNotRun = all("couldNotRun");
   return { failures: all("failures"), advisories: all("advisories"), ...(couldNotRun.length ? { couldNotRun } : {}) };
 }
@@ -612,6 +630,7 @@ export function verdictFor(r) {
     // runner. The fix is in the project, but no test ran, and a suite that did not run does not pass:
     // decided 2026-10-22, after a Laravel-shaped project with a failing test and no runner declared
     // exited 0 on an advisory.
+    // could-not-run: forwarded
     if (r.environmental || r.noRunner) return { failures: [], advisories: [line], couldNotRun: [r.unavailable] };
 
     // Everything left: no test files at all, which code quality blocks on, and test-named files that
@@ -634,6 +653,7 @@ export function verdictFor(r) {
     return {
       failures: [],
       advisories: [`tests: NOT EXECUTED — ${unavailable} Test files existing is not evidence that they pass, and the task asks for tests someone else can run.`],
+      // could-not-run: tests-not-run
       couldNotRun: [unavailable],
     };
   }

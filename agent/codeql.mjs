@@ -160,6 +160,7 @@ export function judgeCodeqlRuns({ runs, lineOf = () => "", reviews = [] }) {
   for (const { language, sarif } of runs) {
     const run = sarif?.runs?.[0];
     if (!run || !Array.isArray(run.results)) {
+      // could-not-run: codeql-incomplete
       couldNotRun.push(`codeql (${language}): the SARIF has no results list, so ${LANGUAGE_NAMES[language] || language} was not checked.`);
       continue;
     }
@@ -331,6 +332,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
 
   const version = spawnSync(command, ["version", "--format=json"], { encoding: "utf8", env: runEnv, timeout: 60_000 });
   if (version.error?.code === "ENOENT") {
+    // could-not-run: codeql-absent
     out.couldNotRun.push(`codeql: ${command === "codeql" ? "codeql is not installed" : `${command} does not exist`}, so the source was not analysed.`);
     return out;
   }
@@ -338,6 +340,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
   try {
     info = JSON.parse(version.stdout);
   } catch {
+    // could-not-run: codeql-absent
     out.couldNotRun.push(`codeql: ${command} did not report its version (${lastLines(version.stderr) || `exit ${version.status}`}), so the source was not analysed.`);
     return out;
   }
@@ -364,6 +367,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
       const label = `codeql (${language})`;
       const name = LANGUAGE_NAMES[language];
       if (language === "swift" && platform !== "darwin") {
+        // could-not-run: codeql-swift-off-macos
         out.couldNotRun.push(`${label}: CodeQL analyses Swift only on macOS, so the Swift source was not analysed.`);
         continue;
       }
@@ -376,6 +380,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
         /* reported below */
       }
       if (!suiteFile || !existsSync(suiteFile)) {
+        // could-not-run: codeql-suite-absent
         out.couldNotRun.push(`${label}: the ${SUITE} suite for ${language} is not in ${dist}, so ${name} was not analysed. Install the CodeQL bundle, not the CLI alone.`);
         continue;
       }
@@ -388,6 +393,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
       if (created.error || created.status !== 0) {
         const why = created.error ? created.error.code || created.error.message : createFailure(`${created.stdout || ""}\n${created.stderr || ""}`, src) || `exit ${created.status}`;
         const build = mode === "autobuild" ? "build and " : "";
+        // could-not-run: codeql-incomplete
         out.couldNotRun.push(`${label}: CodeQL could not ${build}extract the ${name} source, so it was not analysed — ${why}`);
         continue;
       }
@@ -399,6 +405,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
       );
       if (analysed.error || analysed.status !== 0) {
         const why = analysed.error ? analysed.error.code || analysed.error.message : lastLines(analysed.stderr) || `exit ${analysed.status}`;
+        // could-not-run: codeql-incomplete
         out.couldNotRun.push(`${label}: the analysis failed, so ${name} was not checked — ${why}`);
         continue;
       }
@@ -406,6 +413,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
       try {
         sarif = JSON.parse(readFileSync(sarifFile, "utf8"));
       } catch (err) {
+        // could-not-run: codeql-incomplete
         out.couldNotRun.push(`${label}: the analysis finished without readable SARIF (${err.message}), so ${name} was not checked.`);
         continue;
       }
@@ -429,6 +437,7 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
     const judged = judgeCodeqlRuns({ runs, lineOf, reviews });
     out.failures.push(...judged.failures);
     out.advisories.push(...judged.advisories);
+    // could-not-run: forwarded
     out.couldNotRun.push(...judged.couldNotRun);
     out.reviewed = judged.reviewed;
     // Stale reviews are judged only when every language ran: one that did not could hold the finding.
