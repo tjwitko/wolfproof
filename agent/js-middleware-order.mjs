@@ -16,7 +16,15 @@
 // is not read -- a router loaded by a computed path, a loop over a directory -- is not covered by
 // middleware anywhere else, and is judged by its own route's middleware and handler.
 //
-// Express, Koa and Hono routes are placed; see jsAdapter in authentication.mjs for the others.
+// Express, Koa and Hono routes are placed. The others are credited by `.use` in two ways only:
+// - NestJS applies the `.use` of the app `NestFactory.create(...)` makes to every route it maps, so an
+//   authentication `.use` with no path on that app covers every NestJS route (nestWide).
+// - Fastify runs a `.use` (through @fastify/middie) for the routes of the instance it is called on and
+//   of the plugins below it. Plugins are not followed: an authentication `.use` with no path covers a
+//   route declared on the same instance after it -- in one file by position, across files when the
+//   `.use` is in the file that creates the instance (sameInstance). Routes in a file that imports
+//   NestJS or Fastify as well as express are read the same way.
+// A `.use` on any other object, in a file nothing loads, or on an app of another framework covers none.
 import path from "path";
 
 // The names taken for authentication middleware, with Hono's `basicAuth` and `bearerAuth` (and
@@ -438,10 +446,34 @@ export function middlewareIndex(files) {
     return first;
   };
 
+  // The apps `NestFactory.create(...)` makes, as keys.
+  const NEST_APP_RE = new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=;]{0,100})?=\\s*(?:await\\s+)?NestFactory\\s*\\.\\s*create\\b`, "g");
+  const nestApps = [];
+  for (const f of files) {
+    NEST_APP_RE.lastIndex = 0;
+    let m;
+    while ((m = NEST_APP_RE.exec(f.text))) nestApps.push(`${f.rel}\0${m[1]}`);
+  }
+  const everywhere = (u) => normalPrefix(u.prefix) === "";
+
   return {
     /** For a route on `object` in `rel` at `offset`, where the authentication reaching it was registered. */
     creditFor(rel, object, offset, route) {
       return creditAt(keyOf(rel, object), rel, offset, route);
+    },
+    /** Where authentication with no path is registered on an app NestFactory.create makes, or null. */
+    nestWide() {
+      for (const key of nestApps) {
+        const u = (uses.get(key) || []).find(everywhere);
+        if (u) return u.at;
+      }
+      return null;
+    },
+    /** Where authentication with no path is registered on `object` before `offset` in `rel`, or null. */
+    sameInstance(rel, object, offset) {
+      const key = keyOf(rel, object);
+      const u = (uses.get(key) || []).find((x) => runsBefore(x, key, rel, offset) && everywhere(x));
+      return u ? u.at : null;
     },
     uses,
     mounts,

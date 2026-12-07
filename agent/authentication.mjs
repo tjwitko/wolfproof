@@ -1113,16 +1113,23 @@ function nodeHttpRoutes(text, lineAt) {
 
 // `.use(...)` authentication middleware, for one route. A route placed on an object (`app.get`,
 // `router.post`) is reached only by middleware registered before it, on its object or on every mount
-// of its router (agent/js-middleware-order.mjs). NestJS runs `app.use` middleware before every route it
-// maps, so its routes are not placed.
-const LEGACY_USE = /\.\s*use\s*\(\s*[^)]{0,160}?(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport\s*\.\s*authenticate|verifyToken|authMiddleware|\bauth\b)/i;
+// of its router. A NestJS route by the `.use` of the app NestFactory.create makes, which Nest runs
+// before every route it maps; any other route not placed (Fastify's, or one in a file that imports
+// Fastify or NestJS) by the `.use` of its own instance before it (agent/js-middleware-order.mjs).
 const useIndexes = new WeakMap();
 function useCredit(r, all, texts, ctx) {
-  if (!r.object) return LEGACY_USE.test(all) ? "app-wide authentication middleware" : null;
+  if (!r.object && !r.unplaced) return null;
   if (!useIndexes.has(texts)) {
     useIndexes.set(texts, middlewareIndex(texts.map((text, i) => ({ rel: ctx.rels?.[i] ?? String(i), text }))));
   }
-  const at = useIndexes.get(texts).creditFor(r.rel, r.object, r.offset, r.route);
+  const index = useIndexes.get(texts);
+  if (r.unplaced) {
+    const { nest, object, offset, rel } = r.unplaced;
+    if (nest) return index.nestWide() ? "app-wide authentication middleware" : null;
+    const at = object ? index.sameInstance(rel, object, offset) : null;
+    return at ? `authentication middleware registered before it (${at})` : null;
+  }
+  const at = index.creditFor(r.rel, r.object, r.offset, r.route);
   return at ? `authentication middleware registered before it (${at})` : null;
 }
 
@@ -1150,6 +1157,8 @@ const jsAdapter = {
     const fw = own.length ? null : frameworkIn(text, texts, JS_FRAMEWORKS);
     const unplaced = own.some((n) => n !== "Express") || fw === "NestJS" || fw === "Fastify";
     const placed = (object, offset) => (object && ctx.rel && !unplaced ? { object, offset, rel: ctx.rel } : {});
+    // Not placed: a NestJS route by Nest's own `.use`, any other by its instance's (useCredit).
+    const notPlaced = (object, offset, nest = false) => (ctx.rel ? { unplaced: { nest, object, offset, rel: ctx.rel } } : {});
     const lines = text.split("\n");
     const lineAt = (index) => text.slice(0, index).split("\n").length;
     const out = [];
@@ -1176,6 +1185,7 @@ const jsAdapter = {
         line: lineAt(m.index),
         // Where it is registered, for the middleware registered before it (js-middleware-order.mjs).
         ...placed(m[1], m.index),
+        ...(unplaced ? notPlaced(m[1], m.index) : {}),
       });
     }
 
@@ -1194,6 +1204,7 @@ const jsAdapter = {
         context: body,
         line: lineAt(m.index),
         framework: "Fastify",
+        ...notPlaced(/([A-Za-z_$][\w$]*)\s*\.\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index + 1))?.[1], m.index),
       });
     }
 
@@ -1220,6 +1231,7 @@ const jsAdapter = {
           inlineBodies: inlineHandlerBodies(text, chainStart + v.index),
           line,
           ...placed(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index),
+          ...(unplaced ? notPlaced(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index) : {}),
         });
       }
     }
@@ -1240,6 +1252,7 @@ const jsAdapter = {
         context: [...before, ...after].join("\n"),
         line,
         framework: "NestJS",
+        ...notPlaced(null, m.index, true),
       });
     }
 

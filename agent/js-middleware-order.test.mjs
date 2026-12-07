@@ -392,7 +392,8 @@ test("NestJS: passport.initialize() and passport.session() in main.ts do not cov
 });
 
 test("a file that imports express as well as Fastify or NestJS is read as the Fastify or NestJS file it is", () => {
-  const body = "function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\nserver.get('/x', (req, res) => res.send('ok'));\nserver.use(requireAuth);\n";
+  // A .use limited to the route's path, before it: Express credits it; Fastify and NestJS read only a .use with no path.
+  const body = "function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\nserver.use('/x', requireAuth);\nserver.get('/x', (req, res) => res.send('ok'));\n";
   for (const head of [
     "const server = require('fastify')();\n",
     "import { NestFactory } from '@nestjs/core';\nconst server = await NestFactory.create(AppModule);\n",
@@ -415,4 +416,66 @@ test("app.use('*', requireAuth) covers every route after it, as app.use(requireA
   }
   const hono = "import { Hono } from 'hono';\nimport { bearerAuth } from 'hono/bearer-auth';\nconst app = new Hono();\napp.use('*', bearerAuth({ token: process.env.API_TOKEN }));\napp.get('/items', (c) => c.json([]));\n";
   assert.deepEqual(credits({ "src/index.ts": hono }), { "GET /items": before("src/index.ts:4") });
+});
+
+// NestJS and Fastify routes are credited by a `.use` only where that framework runs it: NestJS the
+// `.use` of the app NestFactory.create makes, for every route; Fastify the `.use` of the route's own
+// instance, in its own file, before it.
+const FASTIFY_ROUTE = "const fastify = require('fastify')();\n";
+const DELETE_ROUTE = "fastify.post('/admin/users/:id/delete', async (req, reply) => { await db.users.delete(req.params.id); });\n";
+const NEST_CONTROLLER = "import { Controller, Post } from '@nestjs/common';\n@Controller('admin')\nexport class AdminController {\n  @Post('users/:id/delete')\n  remove() { return db.users.delete(); }\n}\n";
+const nestMain = (use, create = "NestFactory.create(AppModule)") =>
+  `import { NestFactory } from '@nestjs/core';\nasync function bootstrap() {\n  const app = await ${create};\n  ${use}\n  await app.listen(3000);\n}\nbootstrap();\n`;
+const JWT = "passport.authenticate('jwt', { session: false })";
+
+test("a .use on another app, another instance or another object does not cover a NestJS or Fastify route", () => {
+  const cases = {
+    "fastify, and an express file nothing loads": { "server.js": FASTIFY_ROUTE + DELETE_ROUTE, "scripts/old-express.js": "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + "app.use(requireAuth);\n" },
+    "fastify, and another instance": { "server.js": FASTIFY_ROUTE + DELETE_ROUTE, "other.js": "const other = require('fastify')();\n" + REQUIRE_AUTH + "other.use(requireAuth);\n" },
+    "fastify, another object in the route's file": { "server.js": FASTIFY_ROUTE + REQUIRE_AUTH + "const helper = makeHelper();\nhelper.use(requireAuth);\n" + DELETE_ROUTE },
+    "fastify, the route's instance, after it": { "server.js": FASTIFY_ROUTE + REQUIRE_AUTH + DELETE_ROUTE + "fastify.use(requireAuth);\n" },
+    "fastify, the route's instance, limited to a path": { "server.js": FASTIFY_ROUTE + REQUIRE_AUTH + "fastify.use('/admin', requireAuth);\n" + DELETE_ROUTE },
+    "nest, and an express file nothing loads": { "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": nestMain("app.enableCors();"), "scripts/old-express.js": `const express = require('express');\nconst app = express();\napp.use(${JWT});\n` },
+    "nest, a .use limited to a path": { "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": nestMain(`app.use('/health', ${JWT});`) },
+    "nest file, a route on the express server before the .use": { "src/main.ts": "import { NestFactory } from '@nestjs/core';\nconst express = require('express');\nconst server = express();\nserver.post('/admin/users/:id/delete', (req, res) => res.end());\nconst app = await NestFactory.create(AppModule, new ExpressAdapter(server));\napp.use(" + JWT + ");\n" },
+    "nest, a .use on another object": { "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": nestMain(`const legacy = express();\n  legacy.use(${JWT});`) },
+  };
+  for (const [name, files] of Object.entries(cases)) {
+    assert.deepEqual(Object.values(credits(files)), [null], name);
+  }
+});
+
+test("NestJS: an authentication .use with no path on the app NestFactory.create makes covers every route", () => {
+  for (const [name, main] of [
+    ["in bootstrap()", nestMain(`app.use(${JWT});`)],
+    ["a typed create", nestMain(`app.use(${JWT});`, "NestFactory.create<NestExpressApplication>(AppModule)")],
+    ["a declared type", nestMain(`app.use(${JWT});`).replace("const app = await", "const app: INestApplication = await")],
+    ["'*'", nestMain(`app.use('*', ${JWT});`)],
+  ]) {
+    assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": main })), ["app-wide authentication middleware"], name);
+  }
+});
+
+test("Fastify: an authentication .use with no path on the route's own instance, before it, covers it", () => {
+  assert.deepEqual(credits({ "server.js": FASTIFY_ROUTE + REQUIRE_AUTH + "fastify.use(requireAuth);\n" + DELETE_ROUTE }), {
+    "POST /admin/users/:id/delete": before("server.js:3"),
+  });
+  // The instance created in one file and its routes declared in another that imports it.
+  assert.deepEqual(
+    credits({
+      "app.js": FASTIFY_ROUTE + REQUIRE_AUTH + "fastify.use(requireAuth);\nmodule.exports = fastify;\n",
+      "routes.js": "const fastify = require('./app');\n" + DELETE_ROUTE,
+    }),
+    { "POST /admin/users/:id/delete": before("app.js:3") }
+  );
+  // A plugin's own instance is its parameter, and is not followed to where it is registered.
+  assert.deepEqual(
+    credits({
+      "server.js": FASTIFY_ROUTE + REQUIRE_AUTH + "fastify.use(requireAuth);\nfastify.register(require('./admin'));\n",
+      "admin.js": "module.exports = async function (fastify) {\n  " + DELETE_ROUTE + "};\n",
+    }),
+    { "POST /admin/users/:id/delete": null }
+  );
+  const object = "const fastify = require('fastify')();\n" + REQUIRE_AUTH + "fastify.use(requireAuth);\nfastify.route({ method: 'POST', url: '/admin/users/:id/delete', handler: async () => db.users.delete() });\n";
+  assert.deepEqual(credits({ "server.js": object }), { "POST /admin/users/:id/delete": before("server.js:3") });
 });
