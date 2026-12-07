@@ -1113,9 +1113,8 @@ function nodeHttpRoutes(text, lineAt) {
 
 // `.use(...)` authentication middleware, for one route. A route placed on an object (`app.get`,
 // `router.post`) is reached only by middleware registered before it, on its object or on every mount
-// of its router (agent/js-middleware-order.mjs). A route not placed -- NestJS, whose middleware runs
-// before every route it maps, Fastify, and routes with no object -- is credited by authentication
-// middleware anywhere in the project, as every route was before.
+// of its router (agent/js-middleware-order.mjs). NestJS runs `app.use` middleware before every route it
+// maps, so its routes are not placed.
 const LEGACY_USE = /\.\s*use\s*\(\s*[^)]{0,160}?(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport|verifyToken|authMiddleware|\bauth\b)/i;
 const useIndexes = new WeakMap();
 function useCredit(r, all, texts, ctx) {

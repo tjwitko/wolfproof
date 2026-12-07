@@ -16,8 +16,7 @@
 // is not read -- a router loaded by a computed path, a loop over a directory -- is not covered by
 // middleware anywhere else, and is judged by its own route's middleware and handler.
 //
-// Not read here, and judged as before: NestJS and Fastify routes, and routes with no object to place
-// them on (a hand-rolled `http.createServer` dispatch). See jsAdapter in authentication.mjs.
+// Express, Koa and Hono routes are placed; see jsAdapter in authentication.mjs for the others.
 import path from "path";
 
 // The names taken for authentication middleware: the list this check has always used, with Hono's

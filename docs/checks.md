@@ -91,8 +91,7 @@ the app's own file declares. A router whose mount is not read, such as one loade
 path or in a loop, gets no credit from `.use` anywhere else. The middleware is named by its argument
 as far as its parameter list (`passport.authenticate(...)`, `requireAuth`, `jwt(...)`, Hono's
 `basicAuth` and `bearerAuth`), so an inline function's body is not read for the name. A router mounted
-at `/auth` is a router, not middleware. NestJS and Fastify routes are not placed, and count as
-protected by such a `.use` anywhere in the project. A route's own middleware is read between its path
+at `/auth` is a router, not middleware. A route's own middleware is read between its path
 and the end of its call, never from the line after it.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an

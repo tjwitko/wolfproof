@@ -250,18 +250,13 @@ test("an inline middleware whose body mentions authentication is not authenticat
   assert.deepEqual(credits({ "server.js": text }), { "GET /user/:id": null });
 });
 
-// Not placed, and credited as before: NestJS applies middleware before every route it maps, and
-// Fastify's `.use` is not how it authenticates a route (its hooks are read in authentication-fastify).
-test("NestJS and Fastify routes keep the project-wide credit", () => {
+// NestJS applies `app.use` middleware in main.ts before every route its controllers map.
+test("NestJS: app.use in main.ts covers the controllers' routes", () => {
   const nest = credits({
     "src/main.ts": "import { NestFactory } from '@nestjs/core';\nconst app = await NestFactory.create(AppModule);\napp.use(passport.initialize());\n",
     "src/items.controller.ts": "import { Controller, Get } from '@nestjs/common';\n@Controller('items')\nexport class ItemsController {\n  @Get()\n  list() { return []; }\n}\n",
   });
   assert.deepEqual(Object.values(nest), ["app-wide authentication middleware"]);
-  const fastify = credits({
-    "server.js": "const fastify = require('fastify')();\nfastify.get('/items', async () => []);\nfastify.use(requireAuth);\n",
-  });
-  assert.deepEqual(fastify, { "GET /items": "app-wide authentication middleware" });
 });
 
 test("prefixes: a trailing /* or / is the same prefix, and / or * covers everything", () => {

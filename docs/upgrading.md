@@ -1698,7 +1698,6 @@ Hono's `basicAuth` and `bearerAuth` are read as authentication. Two readings nar
 `.use` argument is named as far as its parameter list, so an inline function that only mentions
 authentication in its body is not authentication middleware, and a route's own middleware is read up
 to the end of its call, so an `app.use(requireAuth)` on the line after a route is not that route's.
-NestJS and Fastify routes are judged as before.
 
 A project whose routes are declared or mounted before its authentication middleware can now block.
 On the calibration projects, 193 routes are now reported open, in five projects, and one verdict
