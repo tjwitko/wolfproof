@@ -198,14 +198,21 @@ nothing is blocking, not that everything was checked**.
 `wolfproof init --hook` installs a hook that runs the gate on every commit:
 
 ```
-git commit  ->  wolfproof . task.txt --pre-commit  ->  0  commit proceeds
-                                                       1  findings        \
-                                                       2  usage error      > commit blocked
-                                                       3  could not run   /
+git commit  ->  wolfproof . task.txt --pre-commit  ->  0  commit proceeds (with a WARNING if part
+                                                          of the gate could not run)
+                                                       1  findings          \
+                                                       2  usage error        > commit blocked
+                                                       3  see below         /
 ```
 
-**Exit 3 blocks.** A commit that nothing checked must not be easier to land than one that failed a
-check. For the same reason the hook fails closed: if wolfproof is not installed, it blocks.
+**Locally, a check that could not run warns; in CI it blocks.** When part of the gate could not run
+here (a scanner not installed, a suite that needs a browser) and nothing that did run blocks, the
+gate run by the hook prints a `WARNING` and exits 0, so the commit goes through. **That commit can
+carry work those checks never judged.** CI runs the same gate without `--pre-commit` and exits 3 on
+the same tree, so it is caught at the pull request, not at the commit. The JSON report still says
+`incomplete: true` and lists what could not run; `localWarning: true` marks the run the hook let
+through. The hook still blocks with exit 3 when the gate cannot read its own configuration, when it
+fails itself, and, as before, when wolfproof is not installed. Factory mode refuses `--pre-commit`.
 
 `git commit --no-verify` is the deliberate way past, and unlike deleting the hook it leaves a trace.
 `--pre-commit` turns off one check, `uncommitted_work` — work being committed is uncommitted by

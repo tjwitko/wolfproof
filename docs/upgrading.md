@@ -1656,6 +1656,19 @@ no longer does. None of the 34 projects had one.
 
 ### After v1.21.1
 
+**After v1.21.1: the pre-commit hook lets through a commit that part of the gate could not check,
+with a warning.** Under `--pre-commit`, which only the hook passes, a run where part of the gate
+could not run and nothing that ran blocks exits 0 and prints a `WARNING`, where it exited 3 and
+blocked the commit. **Local commits can now carry work those checks never judged.** CI is unchanged
+and catches it: the Action, the stanza's command and factory mode exit 3 on the same tree. The JSON
+report keeps `incomplete: true` and its could-not-run list, and adds `localWarning: true`. Still
+blocked in the hook: a blocking finding, a configuration the gate could not read, and a gate that
+failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
+the gate decides, and `init --upgrade` only refreshes the hook's comment. One case to know: a change
+that moves `gradle/wrapper/gradle-wrapper.properties` to another major version than the `gradle` on
+`PATH` turns a Gradle build that fails in Gradle itself from a block into could-not-run, so in the
+hook into a warning; CI still exits 3.
+
 **After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
 check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
 and `Gemfile` only at the root, so a project that keeps its services in directories of their own was

@@ -609,6 +609,12 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
 
     const incomplete =
       unreachable.length > 0 || silent.length > 0 || couldNotRun.length > 0 || Boolean(configError);
+    // The local hook only: part of the gate could not run and nothing that ran blocks, so the commit
+    // goes through with a warning. Decided by how the gate was run (--pre-commit, which the hook
+    // passes and factory mode refuses), never by anything in the project, which the work under check
+    // could edit. Not when the gate's own configuration could not be read: that can switch off every
+    // check. CI runs without --pre-commit, so the same tree is exit 3 there.
+    const localWarning = Boolean(preCommit && !factory && incomplete && !configError && r.failures.length === 0);
     return {
       factory: factoryReport,
       projectDir,
@@ -648,10 +654,18 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       records: r.records || [],
       relocked: r.relocked || [],
       incomplete,
-      exitCode: incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN,
+      localWarning,
+      exitCode: localWarning ? EXIT.CLEAN : incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN,
     };
   }
 }
+
+// What the local hook prints when it lets a commit through that part of the gate could not check.
+export const LOCAL_WARNING =
+  "WARNING         : part of the gate could not run (above), and nothing that ran blocks, so the\n" +
+  "                  pre-commit hook lets this commit through. It carries work those checks have not\n" +
+  "                  judged. CI runs the gate without --pre-commit and exits 3 on the same tree until\n" +
+  "                  they can run there.\n";
 
 function human(result) {
   const out = [];
@@ -763,6 +777,7 @@ function human(result) {
   if (reviewable) out.push(`reviewable      : ${reviewableLine(reviewable, result.projectArg ?? result.projectDir, viaCodeql)}\n`);
   out.push(`advisory        : ${result.advisories.length || "none"}\n`);
   for (const a of result.advisories) out.push(`  · ${a}\n`);
+  if (result.localWarning) out.push(LOCAL_WARNING);
   return out.join("\n");
 }
 
@@ -804,6 +819,8 @@ function machine(result) {
       coverage: coverageLine(result.coverage),
       exitCode: result.exitCode,
       incomplete: result.incomplete,
+      // True only under --pre-commit, where an incomplete run with nothing blocking exits 0.
+      localWarning: Boolean(result.localWarning),
       // A configuration that could not be read makes the run incomplete on its own, and is said here
       // as the human report says it: a reader of this document could not otherwise tell why.
       configError: result.configError || null,
@@ -956,6 +973,9 @@ async function main() {
   for (const [name, v] of Object.entries(factoryOptions)) {
     if (v === null) usageExit(`--${name} takes a value: --${name}=<${name === "base" ? "ref" : "file"}>`);
     if (v !== undefined && !factoryFlag) usageExit(`--${name} is a factory-mode option and means nothing without --factory`);
+  }
+  if (factoryFlag && preCommit) {
+    usageExit("--pre-commit is the local hook's, and factory mode has no hook: a check that could not run is exit 3 there, as in CI");
   }
   if (factoryFlag && !factoryOptions.base) {
     usageExit("--factory needs --base=<ref>, the commit the change under test is compared with: a pull request's base, or the commit before a push");
