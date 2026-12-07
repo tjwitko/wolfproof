@@ -304,7 +304,7 @@ export function middlewareIndex(files) {
   const pathArg = (rel, arg, nargs, depth = 0) => {
     if (nargs < 2 || !arg) return null;
     let m;
-    if ((m = /^(['"])([^'"]*)\1$/.exec(arg)) || (m = /^(`)([^`$]*)`$/.exec(arg))) return [m[2].startsWith("/") ? m[2] : UNREAD];
+    if ((m = /^(['"])([^'"]*)\1$/.exec(arg)) || (m = /^(`)([^`$]*)`$/.exec(arg))) return [m[2] === "*" || m[2].startsWith("/") ? m[2] : UNREAD];
     if (arg.startsWith("`")) return [UNREAD];
     if (arg.startsWith("[")) {
       const items = splitArgs(arg.slice(1, -1));

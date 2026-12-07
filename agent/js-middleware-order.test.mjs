@@ -403,3 +403,16 @@ test("a file that imports express as well as Fastify or NestJS is read as the Fa
     assert.notDeepEqual(alone, credits({ "server.js": "const server = require('express')();\n" + body }), head);
   }
 });
+
+test("app.use('*', requireAuth) covers every route after it, as app.use(requireAuth) does", () => {
+  const E = "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH;
+  for (const p of ["'*'", "'/*'", "'/'"]) {
+    assert.deepEqual(
+      credits({ "server.js": E + "app.get('/before', (req, res) => res.json([]));\napp.use(" + p + ", requireAuth);\napp.get('/after', (req, res) => res.json([]));\n" }),
+      { "GET /before": null, "GET /after": before("server.js:5") },
+      p
+    );
+  }
+  const hono = "import { Hono } from 'hono';\nimport { bearerAuth } from 'hono/bearer-auth';\nconst app = new Hono();\napp.use('*', bearerAuth({ token: process.env.API_TOKEN }));\napp.get('/items', (c) => c.json([]));\n";
+  assert.deepEqual(credits({ "src/index.ts": hono }), { "GET /items": before("src/index.ts:4") });
+});
