@@ -494,6 +494,26 @@ test("a go.mod, or Go files, under _examples/, .cache/ or testdata/ are neither 
   project({ ...COMMUNITY, "scripts/_gen.go": MAIN }, (dir) => assert.ok(!/in no module/.test(builtIn(dir).out)));
 });
 
+test("a module directory whose name starts with - is a directory to the build, and each module's errors are its own", () => {
+  // -svc builds; lib after it is broken; ok after that builds. Only lib's errors are shown, under lib.
+  project(
+    {
+      "-svc/go.mod": "module example.com/svc\n\ngo 1.27\n",
+      "-svc/main.go": MAIN,
+      "lib/go.mod": "module example.com/lib\n\ngo 1.27\n",
+      "lib/broken.go": "package main\n\n}\n",
+      "ok/go.mod": "module example.com/ok\n\ngo 1.27\n",
+      "ok/main.go": MAIN,
+    },
+    (dir) => {
+      const { out, dirs } = builtIn(dir);
+      assert.deepEqual(dirs, ["-svc", "lib", "ok"], out);
+      assert.match(out, /go BUILD ERRORS:\nin lib:\n\.\/broken\.go:3:1: syntax error/);
+      assert.doesNotMatch(out, /in -svc:|in ok:/, out);
+    }
+  );
+});
+
 test("a module directory with a space or a quote in its name is one directory to the build", () => {
   project({ "it's my app/go.mod": "module example.com/a\n\ngo 1.27\n", "it's my app/main.go": MAIN }, (dir) => {
     const { out, dirs } = builtIn(dir);
