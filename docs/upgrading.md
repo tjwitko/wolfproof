@@ -1713,6 +1713,27 @@ project's configuration names that did not run or answered with anything the gat
 gate that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment.
 
+**After v1.21.1: a blocking finding says how to fix it in the project's own language and
+framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
+path traversal or SSRF finding ends with the safe form in each language it was found in, taken from
+the rules' own samples; an SSRF form adds that the value in the path is checked against an
+allow-list. A dependency finding ends with the version that fixes each package, and a
+secret finding with each credential's file and line and secret-guard's remedy: both were cut off
+before, where the control's answer ran past 1,200 characters. The authentication finding names the
+form for Gin, Echo, chi or gorilla/mux, or plain `net/http`, where it named Go middleware in
+general, and says the check in a handler verifies the credential; for Java it names the
+`SecurityFilterChain` rule that covers the route; for Express it says app-wide middleware goes
+before the routes and routers it covers; and for Flask it says a check at the top of the view
+confirms the caller is signed in or their credential verifies. A reader matching the old wording of
+those four lines will need to change.
+
+**After v1.21.1: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
+"What the gate blocks on here", ends the stanza: authentication, injection, credentials and
+dependencies, each with the forms it accepts in the languages and frameworks `init` finds in the
+project, the same forms the findings name. A project with no source yet gets the rules without
+forms. `init --upgrade` writes it into an existing stanza, and writes it again after a language is
+added. A copy of the template used elsewhere has a new `{{RULES}}` placeholder to fill or remove.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

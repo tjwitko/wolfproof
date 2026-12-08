@@ -35,6 +35,7 @@ import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
+import { sastFixLine } from "./sast-fixes.mjs";
 import { MAX_HOPS, LANG_OF_EXT, loadTaintRules, summaryRules, hopRules, toSummary, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
@@ -194,7 +195,7 @@ function leftOutLines(projectDir, { timedOut, killed, notReached }, limits, what
   }
   if (notReached.length) {
     out.push(
-      `semgrep was not run on ${notReached.length} file(s): batches that timed out used the ${span(limits.retryBudgetMs)} allowed ` +
+      `semgrep was not run on ${notReached.length} file(s): batches that timed out or were stopped used the ${span(limits.retryBudgetMs)} allowed ` +
         `for timeouts and retries, so ${what}: ${names(notReached)}.`
     );
   }
@@ -540,15 +541,17 @@ export function sastFailures(projectDir, { taskText = "", reviews = [], limits }
     const target = f.blocking ? blocking : advisory;
     // A helper advisory is unsure of something else -- which function the call reaches -- and says so.
     const key = !f.blocking && f.via ? `${f.category}${VIA}` : f.category;
-    if (!target.has(key)) target.set(key, { message: f.message, at: [] });
+    if (!target.has(key)) target.set(key, { message: f.message, at: [], rules: [] });
     target.get(key).at.push(f.via ? `${f.at} (via ${f.via})` : f.at);
+    target.get(key).rules.push(f.rule);
   }
   const order = (m) => [...m].sort(([a], [b]) => CATEGORY_ORDER.indexOf(a.replace(VIA, "")) - CATEGORY_ORDER.indexOf(b.replace(VIA, "")));
   const list = (a) => [...new Set(a)].slice(0, 10).join(", ") + (new Set(a).size > 10 ? `, +${new Set(a).size - 10} more` : "");
 
+  // The remedy, then the form it takes in each language the category was found in.
   const failures = order(blocking).map(
-    ([category, { message, at }]) =>
-      `sast: ${category} — ${message}: ${list(at)}. ${REMEDY[category] || ""}`.trimEnd()
+    ([category, { message, at, rules }]) =>
+      `sast: ${category} — ${message}: ${list(at)}. ${[REMEDY[category] || "", sastFixLine(category, rules)].filter(Boolean).join(" ")}`.trimEnd()
   );
   const advisories = order(advisory).map(([key, { message, at }]) => {
     const category = key.replace(VIA, "");
