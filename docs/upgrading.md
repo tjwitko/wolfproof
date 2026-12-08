@@ -1734,6 +1734,26 @@ project, the same forms the findings name. A project with no source yet gets the
 forms. `init --upgrade` writes it into an existing stanza, and writes it again after a language is
 added. A copy of the template used elsewhere has a new `{{RULES}}` placeholder to fill or remove.
 
+**After v1.21.1: a symbolic link no longer stops the injection check.** The gate gives Semgrep each
+file by name, and Semgrep refuses a target that is itself a symbolic link ("Invalid scanning root …
+is a symbolic link"). One such file failed the whole call, so a project with a single symlinked
+source file was exit 3, "nothing was checked for injection", with no finding from any file. A file
+deleted while the gate ran did the same. Now a link to a file in the project, named as code, is
+scanned as that file, once, and a finding is reported there. A link into `node_modules`, `vendor` or a
+declared fixture counts the same way, so the linked file can block. A link to a file outside the
+project, or to one not named as code, is named on its own line as not checked, and the run still
+exits 3 on it alone. A file Semgrep refuses for any other reason is named the same way, and the rest
+of the project is scanned. A symbolic link to a directory is still not walked.
+
+| The project | v1.21.1 | now |
+|---|---|---|
+| `link.py -> app.py` beside `app.py` | **exit 3**, nothing checked for injection | `app.py` scanned once; its findings block |
+| `lib.py -> node_modules/x/lib.py` | **exit 3** | the linked file is scanned and reported at `node_modules/x/lib.py` |
+| `shared.py -> /elsewhere/shared.py` | **exit 3**, nothing checked | **exit 3**, `shared.py` named; the rest scanned and reported |
+| `public/sw.js -> packs/sw.js`, with `packs/` not built (mastodon) | skipped | skipped |
+
+A project that was exit 3 here can now pass, or block on what the scan finds.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

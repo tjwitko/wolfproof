@@ -25,7 +25,7 @@
 // project's .semgrepignore and a probe with `src/` in one scanned nothing; and `--disable-nosem`,
 // because an inline `# nosemgrep` is a suppression the code's author writes -- the .gitleaksignore
 // defect in another form.
-import { readdirSync, readFileSync, statSync } from "fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "fs";
 import { spawnSync } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -59,7 +59,18 @@ export const MAX_FILE_BYTES = 1024 * 1024;
 const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000 };
 
 export function sastTargets(projectDir) {
-  const out = [];
+  return targetsOf(projectDir).files;
+}
+
+// The files to give semgrep, and the symbolic links among them it cannot be given. Semgrep refuses a
+// target that is itself a symbolic link ("Invalid scanning root ... is a symbolic link"), and one
+// refused target fails the whole call. So a link is given as the file it points to, once, when that
+// file is in the project and named as code (`link.py -> app.py` scans app.py); a link to a file
+// outside the project, or to one whose name is not code, is named as not checked.
+function targetsOf(projectDir) {
+  const out = new Set();
+  const links = [];
+  let realRoot;
   const walk = (dir) => {
     let entries;
     try {
@@ -73,15 +84,26 @@ export function sastTargets(projectDir) {
         if (!SKIP_DIRS.has(e.name) && !isDeclaredFixture(full)) walk(full);
       } else if (SAST_EXT.has(path.extname(e.name))) {
         try {
-          if (statSync(full).size <= MAX_FILE_BYTES) out.push(full);
+          let target = full;
+          if (e.isSymbolicLink()) {
+            realRoot ??= realpathSync(projectDir);
+            const rel = path.relative(realRoot, realpathSync(full));
+            if (rel.startsWith(".." + path.sep) || path.isAbsolute(rel) || !SAST_EXT.has(path.extname(rel))) {
+              if (statSync(full).isFile()) links.push(full);
+              continue;
+            }
+            target = path.join(projectDir, rel);
+          }
+          const st = statSync(target);
+          if (st.isFile() && st.size <= MAX_FILE_BYTES) out.add(target);
         } catch {
-          /* vanished mid-walk */
+          /* vanished mid-walk, or a link to nothing */
         }
       }
     }
   };
   walk(projectDir);
-  return out.sort();
+  return { files: [...out].sort(), links: links.sort() };
 }
 
 function semgrepEnv() {
@@ -116,15 +138,29 @@ function run(files, configs, timeoutMs) {
   // A fatal error (bad rules, a crash) reports results it never produced. Per-file problems are
   // level "warn" and are reported separately below.
   const fatal = (doc.errors || []).filter((e) => e.level === "error");
+  // A target semgrep will not scan -- a file gone since the walk, a path it refuses -- fails the whole
+  // call, and it names only the first. It is returned to be left out, and the rest run again.
+  const refused = r.status !== 0 && fatal.length ? refusedRoot(fatal[0].message || "", files) : null;
+  if (refused) return { refused };
   if (r.status !== 0 && fatal.length) return { error: `semgrep failed: ${fatal[0].message?.slice(0, 300)}` };
   return { doc };
+}
+
+// Which of `files` an "Invalid scanning root: <path>" error names, or null: the longest one the
+// message names whole, so `a.py` is not taken for `a.py.py`.
+export function refusedRoot(message, files) {
+  const PREFIX = "Invalid scanning root: ";
+  if (!message.startsWith(PREFIX)) return null;
+  const rest = message.slice(PREFIX.length);
+  const named = files.filter((f) => rest.startsWith(f) && (rest.length === f.length || /^[\s.]/.test(rest.slice(f.length))));
+  return named.sort((a, b) => b.length - a.length)[0] || null;
 }
 
 /**
  * Run `call` over `files` in batches, splitting a batch that times out (see LIMITS). `spent.ms` is
  * the time gone to timeouts and retries, shared by every pass of one scan.
  *
- * @returns {{ docs: object[], timedOut: string[], killed: { signal: string, files: string[] }[], notReached: string[] }
+ * @returns {{ docs: object[], timedOut: string[], killed: { signal: string, files: string[] }[], notReached: string[], refused: string[] }
  *           | { missing: true } | { error: string }}
  */
 function inBatches(files, call, limits, spent) {
@@ -140,6 +176,7 @@ function inBatches(files, call, limits, spent) {
   const timedOut = [];
   const killed = new Map();
   const notReached = [];
+  const refused = [];
   while (retries.length || next < files.length) {
     const b = retries.length ? retries.shift() : { files: files.slice(next, (next += size)), retry: false };
     const left = limits.retryBudgetMs - spent.ms;
@@ -154,6 +191,12 @@ function inBatches(files, call, limits, spent) {
     const r = call(b.files, timeoutMs);
     if (b.retry || r.stopped) spent.ms += Date.now() - started;
     if (r.missing || r.error) return r;
+    if (r.refused) {
+      refused.push(r.refused);
+      const rest = b.files.filter((f) => f !== r.refused);
+      if (rest.length) retries.unshift({ files: rest, retry: b.retry });
+      continue;
+    }
     if (!r.stopped) {
       docs.push(r.doc);
       continue;
@@ -169,13 +212,13 @@ function inBatches(files, call, limits, spent) {
       retries.unshift({ files: b.files.slice(0, half), retry: true }, { files: b.files.slice(half), retry: true });
     }
   }
-  return { docs, timedOut, killed: [...killed].map(([signal, fs]) => ({ signal, files: fs })), notReached };
+  return { docs, timedOut, killed: [...killed].map(([signal, fs]) => ({ signal, files: fs })), notReached, refused };
 }
 
 const span = (ms) => (ms === 60_000 ? "1 minute" : ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${ms / 1000}s`);
 
 // What a pass left out, as could-not-run lines that name the files.
-function leftOutLines(projectDir, { timedOut, killed, notReached }, limits, what) {
+function leftOutLines(projectDir, { timedOut, killed, notReached, refused = [] }, limits, what) {
   const names = (fs) => {
     const rel = fs.map((f) => path.relative(projectDir, f)).sort();
     return rel.slice(0, 10).join(", ") + (rel.length > 10 ? `, +${rel.length - 10} more` : "");
@@ -198,6 +241,9 @@ function leftOutLines(projectDir, { timedOut, killed, notReached }, limits, what
       `semgrep was not run on ${notReached.length} file(s): batches that timed out or were stopped used the ${span(limits.retryBudgetMs)} allowed ` +
         `for timeouts and retries, so ${what}: ${names(notReached)}.`
     );
+  }
+  if (refused.length) {
+    out.push(`semgrep would not take ${refused.length} file(s) as targets -- gone since the walk, or a path it will not scan -- so ${what}: ${names(refused)}.`);
   }
   return out;
 }
@@ -255,8 +301,15 @@ function blocks(category, taskText) {
  *             findings: { rule: string, category: string, blocking: boolean, at: string }[], unparsed: string[] }}
  */
 export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
-  const files = sastTargets(projectDir);
-  if (files.length === 0) return { files: 0, version: null, findings: [], unparsed: [] };
+  const { files, links } = targetsOf(projectDir);
+  const linkLines = links.length
+    ? [
+        `${links.length} file(s) are symbolic links to a file outside the project or not named as code, which semgrep cannot be given, ` +
+          `so injection in them was not checked: ${links.map((f) => path.relative(projectDir, f)).slice(0, 10).join(", ")}${links.length > 10 ? `, +${links.length - 10} more` : ""}.`,
+      ]
+    : [];
+  // could-not-run: sast-incomplete
+  if (files.length === 0) return { files: 0, version: null, findings: [], unparsed: [], ...(linkLines.length ? { couldNotRun: linkLines } : {}) };
 
   const notInstalled = () => {
     const langs = [...new Set(files.map((f) => LANGUAGE[path.extname(f)] || "JavaScript/TypeScript"))].join(", ");
@@ -298,8 +351,8 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   // A file the first pass did not scan defined no helper anyone knows of, so calls to its helpers go
   // unchecked as well; it is not scanned again for calls of its own, which would only time out again.
   // could-not-run: sast-incomplete
-  const couldNotRun = leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define");
-  const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached]);
+  const couldNotRun = [...linkLines, ...leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define")];
+  const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached, ...first.refused]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
   // first pass's findings and what it left out are reported as they are.
   const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned });
@@ -456,6 +509,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const timedOut = new Set();
   const killed = new Map();
   const notReached = new Set();
+  const refused = new Set();
   for (let hop = 1; hop <= MAX_HOPS && fresh.length; hop++) {
     const current = fresh;
     fresh = [];
@@ -464,7 +518,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const names = [...new Set(current.map((s) => s.name))];
     const mention = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*\\(`);
     const targets = files.filter((f) => {
-      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
+      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
       const text = readText(f);
       return text != null && mention.test(text);
     });
@@ -499,6 +553,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
     for (const f of pass.timedOut) timedOut.add(f);
     for (const f of pass.notReached) notReached.add(f);
+    for (const f of pass.refused) refused.add(f);
     for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
     for (const doc of pass.docs) {
       for (const x of doc.results || []) {
@@ -526,7 +581,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       }
     }
   }
-  return { findings, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached] };
+  return { findings, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
 }
 
 export function sastFailures(projectDir, { taskText = "", reviews = [], limits } = {}) {
