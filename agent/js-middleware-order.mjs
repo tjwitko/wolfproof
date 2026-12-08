@@ -37,13 +37,23 @@ const ROUTER_NAME = /(?:router|routes?|controller|api|app)$/i;
 const unresolvedMiddleware = (name) =>
   authName(name) && !/^(?:auth|jwt|authentication|authorization)$/i.test(name) && !ROUTER_NAME.test(name);
 
-// A bare name is authentication middleware by name only when an authentication word starts one of
-// its words: `requireAuth`, `authenticate`, `ensureAuthenticated`, `JWTAuth`, `AUTH_GUARD`. Not
-// `handleUnauthorized`, whose word is "unauthorized", and not an error handler or a logger that
-// mentions authentication: `jwtErrorHandler`, `logAuthenticationAttempts` turn no one away, and
-// `extractJwt`, `decodeToken` read a token without checking it, and `optionalAuth`, `auth.optional`
-// let a request without one through.
-const AUTH_WORD = /^(?:auth|authn|authz|authenticat\w*|authoriz\w*|jwt|passport)$/;
+// A bare name is authentication middleware by name when it says it checks a request, and says
+// nothing else: an authentication word, with at most a verb asking for it before it (`requireAuth`,
+// `ensureAuthenticated`, `isAuthenticated`, `checkJwt`), a kind of credential beside it (`basicAuth`,
+// `bearerAuth`, `jwtAuth`, `apiKeyAuth`) and a word for middleware after it (`authMiddleware`,
+// `authRequired`, `AUTH_GUARD`, `jwtCheck`); a name starting with authenticate or authorize, which is
+// the check itself (`authenticate`, `authenticateToken`, `authorizeRoles`); or a token or session
+// verified (`verifyToken`). Any other word says it does something else with authentication:
+// `authLimiter` and `authRateLimit` limit sign-in attempts, and `attachAuthUser`, `loadAuthUser` and
+// `populateAuthContext` read who is signed in and turn no one away. So does `handleUnauthorized`. And
+// an error handler or a logger that mentions authentication never is one, whatever else it says:
+// `jwtErrorHandler`, `logAuthenticationAttempts` turn no one away, `extractJwt`, `decodeToken` read a
+// token without checking it, and `optionalAuth`, `auth.optional` let a request without one through.
+const AUTH_WORD = /^(?:auth|authn|authz|authenticated|authentication|authorized|authorization|jwt|passport)$/;
+const AUTH_VERB = /^(?:authenticate|authorize)$/;
+const GUARD_VERB = /^(?:require|ensure|check|is|verify|validate|enforce)$/;
+const CREDENTIAL_WORD = /^(?:basic|bearer|api|key|apikey|token|session)$/;
+const MIDDLEWARE_WORD = /^(?:middleware|mw|guard|required|check)$/;
 const NOT_A_GUARD_WORD = /^(?:err|errors?|log|logs|logger|logging|audit|extract\w*|decode\w*|optional)$/;
 const wordsOf = (name) =>
   name
@@ -55,11 +65,15 @@ const wordsOf = (name) =>
 export function authName(name) {
   const words = wordsOf(name);
   if (words.some((w) => NOT_A_GUARD_WORD.test(w))) return false;
-  if (words.some((w) => AUTH_WORD.test(w))) return true;
-  // One lowercase word: an authentication word at its start, or after a verb that asks for one.
-  if (words.length === 1) return /^(?:require|ensure|check|is|verify)?(?:auth(?:n|z|enticat\w*|oriz\w*)?|jwt)(?:middleware|guard|required|check)?$/.test(words[0]);
-  // `verifyToken`, `checkToken`: a token checked.
-  return /^(?:verify|check|validate)(?:jwt|token|session)/i.test(name);
+  // One lowercase word: an authentication word, alone or between a verb and a word for middleware.
+  if (words.length === 1) return /^(?:require|ensure|check|is|verify)?(?:auth(?:n|z|enticat(?:e|ed|ion)|oriz(?:e|ed|ation))?|jwt)(?:middleware|guard|required|check)?$/.test(words[0]);
+  if (AUTH_VERB.test(words[0])) return true;
+  const verb = GUARD_VERB.test(words[0]) ? words[0] : null;
+  let end = words.length;
+  while (end > 1 && MIDDLEWARE_WORD.test(words[end - 1])) end--;
+  const core = words.slice(verb ? 1 : 0, end);
+  if (!core.length || !core.every((w) => AUTH_WORD.test(w) || CREDENTIAL_WORD.test(w))) return false;
+  return core.some((w) => AUTH_WORD.test(w)) || /^(?:verify|check|validate)$/.test(verb || "");
 }
 
 // A call or member, by what it calls (`passport.authenticate`, `auth.required`, `requireAuth`): its
@@ -557,14 +571,55 @@ export function middlewareIndex(files) {
   }
   for (const list of uses.values()) list.sort((a, b) => a.offset - b.offset);
 
+  // The project files a file loads, each at the offset where it is loaded: a `require` of a literal
+  // path where it is called, and a static `import` or `export ... from`, which runs before any of the
+  // file's own code, at 0. A dynamic `import()` runs later, and is not one.
+  const REQUIRE_RE = /\brequire\s*\(\s*(['"])(\.[^'"\n]*)\1\s*\)/g;
+  const STATIC_RE = /\b(?:import|export)\b[^;'"`]{0,300}?\bfrom\s*(['"])(\.[^'"\n]*)\1|\bimport\s*(['"])(\.[^'"\n]*)\3/g;
+  const loaded = new Map();
+  const loadsOf = (rel) => {
+    if (!loaded.has(rel)) {
+      const text = byRel.get(rel).text;
+      const out = [];
+      let m;
+      REQUIRE_RE.lastIndex = 0;
+      while ((m = REQUIRE_RE.exec(text))) {
+        const target = resolve(rel, m[2]);
+        if (target) out.push({ offset: m.index, target });
+      }
+      STATIC_RE.lastIndex = 0;
+      while ((m = STATIC_RE.exec(text))) {
+        const target = resolve(rel, m[2] || m[4]);
+        if (target) out.push({ offset: 0, target });
+      }
+      loaded.set(rel, out);
+    }
+    return loaded.get(rel);
+  };
+  // Every project file that loading `rel` runs, `rel` included.
+  const reach = new Map();
+  const reachableFrom = (rel) => {
+    if (!reach.has(rel)) {
+      const seen = new Set([rel]);
+      const todo = [rel];
+      while (todo.length) for (const l of loadsOf(todo.pop())) if (!seen.has(l.target)) seen.add(l.target), todo.push(l.target);
+      reach.set(rel, seen);
+    }
+    return reach.get(rel);
+  };
+
   // Whether a `.use` in file u.rel runs before a registration at `offset` in `rel`, both on `key`. In
   // one file, by position. Across files, by require order: the file that creates the object runs
   // when it is first required, before anything a file importing it does with it. Between two files
   // that both import it, the order is not read, and the `.use` is not taken to come first.
+  // Unless the creating file loads the importing one before its `.use`: `module.exports = app;
+  // require('./routes'); app.use(requireAuth)` runs routes.js, and registers its routes, first. So does
+  // a file it loads that loads that file in turn.
   const home = (key) => key.slice(0, key.indexOf("\0"));
   const runsBefore = (u, key, rel, offset) => {
     if (u.rel === rel) return u.offset < offset;
-    return u.rel === home(key);
+    if (u.rel !== home(key)) return false;
+    return !loadsOf(u.rel).some((l) => l.offset < u.offset && reachableFrom(l.target).has(rel));
   };
   const authBefore = (key, rel, offset, route) =>
     (uses.get(key) || []).find((u) => runsBefore(u, key, rel, offset) && prefixCovers(u.prefix, route)) || null;

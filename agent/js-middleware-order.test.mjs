@@ -222,6 +222,26 @@ test("an app exported by one file: its own routes run before an importer's app.u
   );
 });
 
+// Unless the creating file loads the importing one before its app.use: then the importer's routes
+// are registered first. A file it loads that loads the importer counts too; a static import runs
+// before the file's own code; a dynamic import() runs after it.
+test("an app's creating file that loads an importer before its app.use leaves that importer's routes open", () => {
+  const APP = "const express = require('express');\nconst app = express();\nmodule.exports = app;\n" + REQUIRE_AUTH;
+  const routes = { "routes.js": "const app = require('./app');\napp.delete('/users/:id', (req, res) => res.end());\n" };
+  const cases = [
+    ["required before", "require('./routes');\napp.use(requireAuth);\n", {}, null],
+    ["required after", "app.use(requireAuth);\nrequire('./routes');\n", {}, before("app.js:5")],
+    ["required through another file before", "require('./setup');\napp.use(requireAuth);\n", { "setup.js": "require('./routes');\n" }, null],
+    ["another file required before, which does not load it", "require('./setup');\napp.use(requireAuth);\nrequire('./routes');\n", { "setup.js": "module.exports = 1;\n" }, before("app.js:6")],
+    ["imported", "app.use(requireAuth);\nimport './routes';\n", {}, null],
+    ["imported by name", "app.use(requireAuth);\nimport { x } from './routes';\n", {}, null],
+    ["imported by import(), which runs later", "app.use(requireAuth);\nimport('./routes');\n", {}, before("app.js:5")],
+  ];
+  for (const [name, tail, more, want] of cases) {
+    assert.deepEqual(credits({ "app.js": APP + tail, ...routes, ...more }), { "DELETE /users/:id": want }, name);
+  }
+});
+
 test("a router whose mount is not read gets no credit from app.use elsewhere", () => {
   assert.deepEqual(
     credits({
@@ -586,13 +606,39 @@ test("a project function named for authentication is middleware; one named for i
   }
 });
 
-test("authName: an authentication word starting one of the name's words", async () => {
+test("authName: an authentication word, with only a verb asking for it, a kind of credential and a word for middleware", async () => {
   const { authName } = await import("./js-middleware-order.mjs");
-  for (const n of ["requireAuth", "authenticate", "ensureAuthenticated", "isAuthenticated", "checkAuth", "authMiddleware", "basicAuth", "bearerAuth", "JWTAuth", "verifyJWT", "jwtCheck", "AUTH_GUARD", "require_auth", "verifyToken", "requireauth", "authorize", "requireAuthorization"]) {
+  for (const n of [
+    "requireAuth", "authenticate", "ensureAuthenticated", "isAuthenticated", "checkAuth", "authMiddleware", "authRequired", "jwtAuth",
+    "basicAuth", "bearerAuth", "apiKeyAuth", "JWTAuth", "verifyJWT", "checkJwt", "jwtCheck", "AUTH_GUARD", "require_auth", "verifyToken",
+    "validateSession", "requireauth", "authorize", "requireAuthorization", "authenticateToken", "authorizeRoles", "authenticationMiddleware",
+  ]) {
     assert.equal(authName(n), true, n);
   }
-  for (const n of ["handleUnauthorized", "unauthorized", "jwtErrorHandler", "logAuthenticationAttempts", "authErrors", "author", "authorList", "coauthor", "oauthCallback", "auditAuth", "notFound"]) {
+  for (const n of [
+    "handleUnauthorized", "unauthorized", "jwtErrorHandler", "logAuthenticationAttempts", "authErrors", "author", "authorList", "coauthor",
+    "oauthCallback", "auditAuth", "notFound", "authLimiter", "authRateLimit", "attachAuthUser", "loadAuthUser", "populateAuthContext",
+    "jwtChallenges", "updateAuthenticatedUsers", "requireToken", "authenticatelimiter", "softAuth", "middlewareAuthLogger", "authenticateErrorHandler",
+  ]) {
     assert.equal(authName(n), false, n);
+  }
+});
+
+// A name that says it does something else with authentication is not authentication middleware:
+// rate limiters for the sign-in routes, and functions that read who is signed in and turn no one away.
+test("a .use whose name says it limits or reads authentication, and does not check it, leaves later routes open", () => {
+  const head = "const express = require('express');\nconst app = express();\n";
+  const tail = "app.delete('/users/:id', (req, res) => res.end());\n";
+  const pass = (name) => `function ${name}(req, res, next) { next(); }\napp.use(${name});\n`;
+  for (const use of [
+    "const rateLimit = require('express-rate-limit');\nconst authLimiter = rateLimit({ windowMs: 60000, max: 5 });\napp.use(authLimiter);\n",
+    pass("authRateLimit"), pass("attachAuthUser"), pass("loadAuthUser"), pass("populateAuthContext"),
+  ]) {
+    assert.deepEqual(credits({ "server.js": head + use + tail }), { "DELETE /users/:id": null }, use);
+  }
+  for (const name of ["authMiddleware", "authRequired", "jwtAuth"]) {
+    const lines = head + pass(name);
+    assert.deepEqual(credits({ "server.js": lines + tail }), { "DELETE /users/:id": before("server.js:4") }, name);
   }
 });
 

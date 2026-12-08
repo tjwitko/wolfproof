@@ -87,12 +87,22 @@ is. Mounts are followed across files through `require` and `import`, and a funct
 exports and is called with the app (`require('./routes')(app)`, `setupAuth(app)`) is placed where it
 is called. Between two files, the file that creates the app runs first: its `.use` comes before
 anything a file importing the app registers, and an importing file's `.use` comes after the routes
-the app's own file declares. A router whose mount is not read, such as one loaded from a computed
+the app's own file declares. That is so unless the creating file loads the importing file before its
+`.use`, by a `require` above it, by a static `import` (which runs before the file's own code), or by
+loading a file that loads it in turn: then the importing file's routes are registered first, and the
+`.use` does not count for them. A router whose mount is not read, such as one loaded from a computed
 path or in a loop, gets no credit from `.use` anywhere else. The middleware is named by its argument
 as far as its parameter list (`passport.authenticate(...)`, `requireAuth`, `jwt(...)`, Hono's
 `basicAuth` and `bearerAuth`), so an inline function's body is not read for the name. A name counts
-when one of its words is an authentication word (`requireAuth`, `ensureAuthenticated`, `jwt`); a call
-or member by the last name in it, or by the object for a member such as `auth.required`. A name with an
+when it says it checks a request and nothing else: an authentication word, with at most a verb asking
+for it before it (`requireAuth`, `ensureAuthenticated`, `isAuthenticated`, `checkJwt`), a kind of
+credential beside it (`basicAuth`, `jwtAuth`, `apiKeyAuth`) and a word for middleware after it
+(`authMiddleware`, `authRequired`, `jwtCheck`); a name starting with `authenticate` or `authorize`
+(`authenticateToken`, `authorizeRoles`); or a token or session verified (`verifyToken`). A name with
+any other word does something else with authentication and does not count: a rate limiter for the
+sign-in routes (`authLimiter`), or a function that reads who is signed in and turns no one away
+(`attachAuthUser`, `populateAuthContext`). A call or member is named by the last name in it, or by the
+object for a member such as `auth.required`. A name with an
 error, logging, audit, extraction or `optional` word (`jwtErrorHandler`, `logAuthenticationAttempts()`,
 `extractJwt()`, `auth.optional`) does not count, nor an Express error handler, nor any of passport but
 `passport.authenticate`. A router mounted at `/auth`, or a name ending like a router's, is a router,
