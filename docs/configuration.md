@@ -90,22 +90,24 @@ blocking finding still blocks, beside anything that could not run (exit 3, as be
 The parts this machine lacks are: python3, ruff, semgrep, gitleaks, osv-scanner, terraform, CodeQL
 (or its query suites, or Swift analysis off macOS), Trivy, Docker for the Go build, a test runner
 (pytest, go, Maven, Gradle, the .NET SDK, cargo, php, Ruby's), terraform-guard's resource census, a
-`WOLFPROOF_TEST_TIMEOUT` that is not a whole number of seconds, a control whose result does not say
-which directory it scanned, and a control the gate could not resolve or run from an environment
-variable, its own install or a sibling checkout. Everything else that could not run blocks in the
+`WOLFPROOF_TEST_TIMEOUT` that is not a whole number of seconds, a control the gate resolved itself
+whose result does not say which directory it scanned, and a control the gate could not resolve or
+run from an environment variable, its own install or a sibling checkout. Everything else that could not run blocks in the
 hook with exit 3, as it does in CI: a file the checks could not read (too large, unreadable, a
 directory that could not be listed), a scan that timed out or was killed, a suite that did not
 finish or failed before any test ran, a project's own runner that could not be started, a check that
-crashed, a control the project's configuration names (`controls.<name>`) that did not run, and a
-configuration the gate could not read. The project can bring each of those about. A reason the gate
+crashed, a control the project's configuration names (`controls.<name>`) that did not run or
+answered with anything the gate could not use, including a line about a part this machine lacks
+(gitleaks not installed), since the control that says so is one the project chose, and a configuration the gate could not read. The project can bring each of those about. A reason the gate
 has no class for blocks too. `--pre-commit` with `--factory` is a usage error.
 
 Only the git pre-commit hook that `wolfproof init --hook` writes passes `--pre-commit`. The command
 in the AGENTS.md stanza, which an agent runs, does not, and the stanza tells the agent that a
 `WARNING` from the hook means CI will exit 3. **`--pre-commit` is for that hook alone: a CI workflow
-must not pass it.** A workflow is the project's own file, so nothing stops one from doing so; the
-gate prints a warning on stderr when `--pre-commit` runs with `CI` or `GITHUB_ACTIONS` set, and does
-not change the exit for it, since those variables are the project's to set as well.
+must not pass it.** A workflow is the project's own file, so nothing stops one from passing it. Where
+`CI` or `GITHUB_ACTIONS` is set, the flag does not change the verdict: a check that could not run
+exits 3, as in CI, and the gate says on stderr that it ignored the flag. It is not a usage error, so
+a service that runs the pre-commit hook in CI gets CI's verdict.
 
 ## Reviewed findings
 
