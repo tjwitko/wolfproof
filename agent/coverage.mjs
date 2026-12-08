@@ -201,7 +201,9 @@ export function skippedCodeLine(cov) {
     `${code.length} code file(s) were not read by the checks that read their language: ${named(code)}. ` +
     `${SOURCE_CHECKS} stop at ${limitName(MAX_FILE_BYTES)}; injection reads up to ${limitName(SAST_MAX_BYTES)} and is the only check that reads C and C++. ` +
     `A check that skipped a file says nothing about its code, and says "no source files" when these were the only ones. ` +
-    `Split the file; or, if it is generated or vendored, move it under dist/ or build/, or declare its directory a fixture with a reason.`
+    `If it is build output, add the directory the build writes it to to .gitignore and take the file out of git (git rm --cached): ` +
+    `a fresh checkout, such as CI's, then does not hold it, though a working tree that has built it still does. ` +
+    `Otherwise split the file; or, if it is generated or vendored, move it under dist/ or build/, or declare its directory a fixture with a reason.`
   );
 }
 
