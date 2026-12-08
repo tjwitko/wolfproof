@@ -227,6 +227,43 @@ test("under --pre-commit, anything a control the project's config names answered
   }
 });
 
+// An MCP server offering scan_path that answers as secret-guard does on a machine without gitleaks.
+const NO_GITLEAKS_SERVER = NO_TARGET_SERVER.replace(
+  "JSON.stringify({ clean: true, findings: [] })",
+  JSON.stringify("ERROR: gitleaks is not installed or not on PATH. Install it with `brew install gitleaks` and retry.")
+);
+
+// A control the config names is the project's own program, and it can say anything, a part this
+// machine lacks included: "gitleaks is not installed" from it stops the commit, as anything else it
+// leaves undone does. The same line from the control an environment variable names gets the warning.
+test("under --pre-commit, a config-named control saying a part this machine lacks is missing still stops the commit", async () => {
+  const { machineClassOf } = await import("../lib/could-not-run-classes.mjs");
+  const NO_GITLEAKS = /^scan_path: secret-guard could not scan — gitleaks is not installed/;
+  project({ ...CLEAN_CODE, ".wolfproof.json": JSON.stringify({ controls: { "secret-guard": "guard.mjs" } }), "guard.mjs": NO_GITLEAKS_SERVER }, (cli) => {
+    const hook = cli("--pre-commit", "--json");
+    assert.equal(hook.code, 3, hook.stderr.slice(0, 300));
+    const doc = JSON.parse(hook.stdout);
+    const line = doc.couldNotRun.find((c) => NO_GITLEAKS.test(c));
+    assert.ok(line, doc.couldNotRun.join("\n"));
+    assert.equal(machineClassOf(line), "gitleaks-absent");
+    assert.equal(doc.localWarning, false);
+    assert.equal(doc.processExit, 3);
+  });
+  const elsewhere = mkdtempSync(path.join(tmpdir(), "localwarn-guard-"));
+  try {
+    writeFileSync(path.join(elsewhere, "guard.mjs"), NO_GITLEAKS_SERVER);
+    project(CLEAN_CODE, (cli) => {
+      const hook = cli({ SECRETGUARD_SERVER: path.join(elsewhere, "guard.mjs") }, "--pre-commit", "--json");
+      assert.equal(hook.code, 0, hook.stderr.slice(0, 300));
+      const doc = JSON.parse(hook.stdout);
+      assert.ok(doc.couldNotRun.some((c) => NO_GITLEAKS.test(c)), doc.couldNotRun.join("\n"));
+      assert.equal(doc.localWarning, true);
+    });
+  } finally {
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
 test("--pre-commit with --factory is a usage error: factory mode has no hook", () => {
   project(CLEAN_CODE, (cli) => {
     const r = cli("--pre-commit", "--factory", "--base=HEAD");
