@@ -40,7 +40,32 @@ const ROUTER_NAME = /(?:router|routes?|controller|api|app)$/i;
 // says so in more than one word: `requireAuth`, `authMiddleware`. A bare `auth` or `jwt` is as often a
 // router of sign-in routes.
 const unresolvedMiddleware = (name) =>
-  AUTH_USE_ARG.test(name) && !/^(?:auth|jwt|authentication|authorization)$/i.test(name) && !ROUTER_NAME.test(name);
+  authName(name) && !/^(?:auth|jwt|authentication|authorization)$/i.test(name) && !ROUTER_NAME.test(name);
+
+// A bare name is authentication middleware by name only when an authentication word starts one of
+// its words: `requireAuth`, `authenticate`, `ensureAuthenticated`, `JWTAuth`, `AUTH_GUARD`. Not
+// `handleUnauthorized`, whose word is "unauthorized", and not an error handler or a logger that
+// mentions authentication: `jwtErrorHandler`, `logAuthenticationAttempts` turn no one away.
+const AUTH_WORD = /^(?:auth|authn|authz|authenticat\w*|authoriz\w*|jwt|passport)$/;
+const NOT_A_GUARD_WORD = /^(?:err|errors?|log|logs|logger|logging|audit)$/;
+export function authName(name) {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .split(/[\s_$]+/)
+    .filter(Boolean)
+    .map((w) => w.toLowerCase());
+  if (words.some((w) => NOT_A_GUARD_WORD.test(w))) return false;
+  if (words.some((w) => AUTH_WORD.test(w))) return true;
+  // One lowercase word: an authentication word at its start, or after a verb that asks for one.
+  if (words.length === 1) return /^(?:require|ensure|check|is|verify)?(?:auth(?:n|z|enticat\w*|oriz\w*)?|jwt)(?:middleware|guard|required|check)?$/.test(words[0]);
+  // `verifyToken`, `checkToken`: a token checked, which AUTH_USE_ARG names.
+  return /^(?:verify|check|validate)(?:jwt|token|session)/i.test(name);
+}
+
+// A first parameter named for an error: `(err, req, res, next)` is Express's error handler, which runs
+// only after something failed and turns no one away.
+const ERROR_PARAM = /^(?:err|error|e|ex|exception)$/i;
 
 const IDENT = "[A-Za-z_$][\\w$]*";
 const EXTS = [".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx"];
@@ -268,6 +293,15 @@ export function middlewareIndex(files) {
     while ((m = USE_RE.exec(f.text))) registered.add(keyOf(f.rel, m[1]));
   }
 
+  // The first parameter of the function a file defines as `name`, or null.
+  const firstParamOf = (text, name) => {
+    const n = name.replace(/\$/g, "\\$");
+    const m =
+      new RegExp(`(?:^|[^\\w$.])(?:async\\s+)?function\\b\\s*(?:\\*\\s*)?${n}\\s*\\(\\s*(${IDENT})`).exec(text) ||
+      new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+${n}\\s*(?::[^=;]{0,100})?=\\s*(?:async\\s+)?(?:function\\b\\s*(?:${IDENT}\\s*)?\\(\\s*(${IDENT})|\\(\\s*(${IDENT})|(${IDENT})\\s*=>)`).exec(text);
+    return m ? m[1] || m[2] || m[3] || m[4] || null : null;
+  };
+
   // Where a file defines `name`: "function", { init } for a const, let or var, or null.
   const definitionOf = (text, name) => {
     const n = name.replace(/\$/g, "\\$");
@@ -291,16 +325,16 @@ export function middlewareIndex(files) {
     const fromValue = (d) => {
       if (ROUTER_NAME.test(name)) return false;
       if (/^(?:new\s|(?:[\w$]+\s*\.\s*)*(?:Router|express|createRouter|Koa|Hono)\s*\()/.test(d.init)) return false;
-      return AUTH_USE_ARG.test(name) || AUTH_USE_ARG.test(calleeText(d.init));
+      return authName(name) || AUTH_USE_ARG.test(calleeText(d.init));
     };
-    if (def === "function") return AUTH_USE_ARG.test(name);
+    if (def === "function") return authName(name) && !ERROR_PARAM.test(firstParamOf(byRel.get(rel).text, name) || "");
     // `const x = require(...)` is an import, followed below like one.
     if (def && !/^(?:await\s+)?(?:require|import)\s*\(/.test(def.init)) return fromValue(def);
     const imp = infoOf(rel).imports.get(name);
     const target = imp && resolve(rel, imp.spec);
     if (target && imp.imported !== "*" && depth < 2) {
       const ex = infoOf(target);
-      if (ex.functions.has(imp.imported)) return AUTH_USE_ARG.test(name);
+      if (ex.functions.has(imp.imported)) return authName(name) && !ERROR_PARAM.test(ex.functions.get(imp.imported) || "");
       const obj = ex.objects.get(imp.imported);
       if (obj) return isAuthMiddleware(target, obj, depth + 1);
     }
@@ -311,6 +345,9 @@ export function middlewareIndex(files) {
   // null when it is not a path (it is the middleware itself). Only a call of two or more arguments has
   // one. Strings and arrays of strings are read; a regex, a computed string, or a variable named
   // like a path (`API_PREFIX`, `config.basePath`) is a path this cannot read.
+  const FUNCTION_LITERAL = new RegExp(`^(?:async\\s+)?(?:function\\b|\\([^)]{0,200}\\)\\s*(?::[^=;{]{0,100})?=>|${IDENT}\\s*=>)`);
+  const COMMON_MIDDLEWARE =
+    /^(?:express\.(?:json|urlencoded|static|raw|text)|bodyParser(?:\.\w+)?|cors|helmet|morgan|cookieParser|compression|session|expressSession|cookieSession|csurf|csrf|rateLimit|slowDown|serveStatic|serveFavicon|favicon|methodOverride|responseTime|multer|fileUpload|hpp|xss|mongoSanitize|requestIp|nocache|express\.Router)$/;
   const PATHY = (name) => /^[A-Z][A-Z0-9_]*$/.test(name) || /(?:path|prefix|base|url|root|route|mount)$/i.test(name);
   const pathArg = (rel, arg, nargs, depth = 0) => {
     if (nargs < 2 || !arg) return null;
@@ -326,10 +363,18 @@ export function middlewareIndex(files) {
       const def = definitionOf(byRel.get(rel).text, m[1]);
       if (def && def !== "function" && depth < 2 && /^['"`[]/.test(def.init)) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
       if (def === "function") return null;
-      return PATHY(m[1]) ? [UNREAD] : null;
+      if (PATHY(m[1])) return [UNREAD];
+      // A value made here by something that is not middleware: `const p = path.join('/', 'admin')`.
+      if (def && depth < 2 && !isAuthMiddleware(rel, m[1]) && !routerArg(rel, m[1])) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
+      return null;
     }
-    if ((m = new RegExp(`^${IDENT}(?:\\s*\\.\\s*${IDENT})+$`).exec(arg))) return PATHY(arg.split(".").pop().trim()) ? [UNREAD] : null;
-    return null;
+    // Anything else first in a call of two or more arguments is middleware only when it is
+    // authentication middleware, a router, a function, or a call of middleware everyone uses. Otherwise
+    // it may be a path built at run time (`path.join('/', 'admin')`, `getPrefix()`,
+    // `config.get('prefix')`, `settings.adminPath`), and the middleware after it covers what that path
+    // covers, which this cannot read.
+    if (isAuthMiddleware(rel, arg) || routerArg(rel, arg) || FUNCTION_LITERAL.test(arg) || COMMON_MIDDLEWARE.test(calleeText(arg).replace(/\s+/g, ""))) return null;
+    return [UNREAD];
   };
 
   // A `.use`/`.route` argument as a router: `R`, `R.routes()`, `R.middleware()`, `R.router`,

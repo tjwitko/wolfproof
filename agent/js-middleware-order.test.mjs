@@ -520,3 +520,105 @@ test("Fastify: an authentication .use with no path on the route's own instance, 
   const object = "const fastify = require('fastify')();\n" + REQUIRE_AUTH + "fastify.use(requireAuth);\nfastify.route({ method: 'POST', url: '/admin/users/:id/delete', handler: async () => db.users.delete() });\n";
   assert.deepEqual(credits({ "server.js": object }), { "POST /admin/users/:id/delete": before("server.js:3") });
 });
+
+// The first of two or more `.use` arguments is a path or middleware. One this cannot read as either
+// is a path built at run time, and what follows it covers only what that path covers.
+test("a .use whose first argument may be a path built at run time covers no later route", () => {
+  const app = (use, extra = "") =>
+    "const express = require('express');\nconst path = require('path');\nconst config = require('config');\nconst settings = require('./settings');\nconst app = express();\n" +
+    REQUIRE_AUTH + extra + use + "\napp.delete('/users/:id', (req, res) => res.end());\n";
+  for (const use of [
+    "app.use(path.join('/', 'admin'), requireAuth);",
+    "app.use(getPrefix(), requireAuth);",
+    "app.use(config.get('adminPrefix'), requireAuth);",
+    "app.use(settings.admin, requireAuth);",
+  ]) {
+    assert.deepEqual(credits({ "server.js": app(use, "function getPrefix() { return '/admin'; }\n") }), { "DELETE /users/:id": null }, use);
+  }
+  assert.deepEqual(credits({ "server.js": app("app.use(p, requireAuth);", "const p = path.join('/', 'admin');\n") }), { "DELETE /users/:id": null }, "a variable holding one");
+  // Middleware first: the authentication after it covers every later route.
+  for (const [use, extra] of [
+    ["app.use(cors(), requireAuth);", "const cors = require('cors');\n"],
+    ["app.use(express.json(), requireAuth);", ""],
+    ["app.use((req, res, next) => next(), requireAuth);", ""],
+    ["app.use(logRequests, requireAuth);", "function logRequests(req, res, next) { next(); }\n"],
+    ["app.use(limiter, requireAuth);", "const rateLimit = require('express-rate-limit');\nconst limiter = rateLimit({ windowMs: 60000 });\n"],
+    ["app.use(requireAuth, express.json());", ""],
+  ]) {
+    assert.deepEqual(credits({ "server.js": app(use, extra) }), { "DELETE /users/:id": before("server.js:" + (7 + extra.split("\n").length - 1)) }, use);
+  }
+  // Two middlewares neither of which authenticates leave the route as it was.
+  assert.deepEqual(credits({ "server.js": app("app.use(cors(), helmet());", "const cors = require('cors');\nconst helmet = require('helmet');\n") }), { "DELETE /users/:id": null });
+});
+
+// A project function is authentication middleware by name only when an authentication word starts one
+// of its words, and it is not an error handler or a logger.
+test("a project function named for authentication is middleware; one named for its failure, its errors or its logging is not", () => {
+  const app = (fn) =>
+    "const express = require('express');\nconst app = express();\n" + fn + "\n" +
+    `app.use(${/function (\w+)/.exec(fn)[1]});\napp.delete('/users/:id', (req, res) => res.end());\n`;
+  for (const fn of [
+    "function handleUnauthorized(req, res, next) { if (!req.user) return res.status(401).end(); next(); }",
+    "function jwtErrorHandler(err, req, res, next) { res.status(401).end(); }",
+    "function logAuthenticationAttempts(req, res, next) { console.log(req.path); next(); }",
+    "function authGuard(err, req, res, next) { res.status(401).end(); }",
+  ]) {
+    assert.deepEqual(credits({ "server.js": app(fn) }), { "DELETE /users/:id": null }, fn);
+  }
+  for (const fn of [
+    "function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }",
+    "function authenticate(req, res, next) { if (!req.user) return res.status(401).end(); next(); }",
+    "function ensureAuthenticated(req, res, next) { if (!req.user) return res.status(401).end(); next(); }",
+  ]) {
+    assert.deepEqual(credits({ "server.js": app(fn) }), { "DELETE /users/:id": before("server.js:4") }, fn);
+  }
+});
+
+test("authName: an authentication word starting one of the name's words", async () => {
+  const { authName } = await import("./js-middleware-order.mjs");
+  for (const n of ["requireAuth", "authenticate", "ensureAuthenticated", "isAuthenticated", "checkAuth", "authMiddleware", "basicAuth", "bearerAuth", "JWTAuth", "verifyJWT", "jwtCheck", "AUTH_GUARD", "require_auth", "verifyToken", "requireauth", "authorize", "requireAuthorization"]) {
+    assert.equal(authName(n), true, n);
+  }
+  for (const n of ["handleUnauthorized", "unauthorized", "jwtErrorHandler", "logAuthenticationAttempts", "authErrors", "author", "authorList", "coauthor", "oauthCallback", "auditAuth", "notFound"]) {
+    assert.equal(authName(n), false, n);
+  }
+});
+
+test("authentication or a router first in a .use of two arguments is middleware, not a path", () => {
+  const tail = "\napp.delete('/users/:id', (req, res) => res.end());\n";
+  const passportFirst =
+    "const express = require('express');\nconst passport = require('passport');\nconst app = express();\n" +
+    "app.use(passport.authenticate('jwt', { session: false }), express.json());" + tail;
+  assert.deepEqual(credits({ "server.js": passportFirst }), { "DELETE /users/:id": before("server.js:4") });
+  const koa =
+    "const Koa = require('koa');\nconst Router = require('@koa/router');\nconst app = new Koa();\n" + REQUIRE_AUTH +
+    "const router = new Router();\nrouter.get('/items', (ctx) => { ctx.body = []; });\napp.use(router, requireAuth);" + tail.replace("app.delete('/users/:id', (req, res) => res.end())", "app.use((ctx) => { ctx.body = 'x'; })");
+  // The router's own route is mounted before requireAuth runs; nothing after it is a route of the app.
+  assert.deepEqual(credits({ "server.js": koa }), { "GET /items": null });
+  const koaAfter =
+    "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH +
+    "const router = new express.Router();\nrouter.get('/items', (req, res) => res.json([]));\napp.use(router, requireAuth);" + tail;
+  assert.deepEqual(credits({ "server.js": koaAfter }), { "GET /items": null, "DELETE /users/:id": before("server.js:6") });
+});
+
+test("a name for failure, errors or logging is not authentication middleware however it is bound", () => {
+  const tail = "\napp.delete('/users/:id', (req, res) => res.end());\n";
+  const head = "const express = require('express');\nconst morgan = require('morgan');\nconst app = express();\n";
+  // Imported from a package this cannot follow.
+  for (const n of ["handleUnauthorized", "jwtErrorHandler", "logAuthenticationAttempts"]) {
+    const s = head + `const { ${n} } = require('@acme/http');\napp.use(${n});` + tail;
+    assert.deepEqual(credits({ "server.js": s }), { "DELETE /users/:id": null }, `package: ${n}`);
+  }
+  // A value made here.
+  const value = head + "const logAuthenticationAttempts = morgan('combined');\napp.use(logAuthenticationAttempts);" + tail;
+  assert.deepEqual(credits({ "server.js": value }), { "DELETE /users/:id": null }, "value");
+  // A function another file of the project exports.
+  for (const [n, params] of [["handleUnauthorized", "req, res, next"], ["jwtErrorHandler", "err, req, res, next"], ["authGuard", "err, req, res, next"]]) {
+    const s = head + `const { ${n} } = require('./mw');\napp.use(${n});` + tail;
+    const mw = `exports.${n} = function (${params}) { res.status(401).end(); };\n`;
+    assert.deepEqual(credits({ "server.js": s, "mw.js": mw }), { "DELETE /users/:id": null }, `project export: ${n}`);
+  }
+  // The same, named for authentication, is.
+  const ok = head + "const { requireAuth } = require('./mw');\napp.use(requireAuth);" + tail;
+  assert.deepEqual(credits({ "server.js": ok, "mw.js": "exports.requireAuth = function (req, res, next) { next(); };\n" }), { "DELETE /users/:id": before("server.js:5") });
+});
