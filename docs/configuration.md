@@ -97,7 +97,8 @@ hook with exit 3, as it does in CI: a file the checks could not read (too large,
 directory that could not be listed), a scan that timed out or was killed, a suite that did not
 finish or failed before any test ran, a project's own runner that could not be started, a check that
 crashed, a control the project's configuration names (`controls.<name>`) that did not run or
-answered with anything the gate could not use, and a configuration the gate could not read. The project can bring each of those about. A reason the gate
+answered with anything the gate could not use, including a line about a part this machine lacks
+(gitleaks not installed), since the control that says so is one the project chose, and a configuration the gate could not read. The project can bring each of those about. A reason the gate
 has no class for blocks too. `--pre-commit` with `--factory` is a usage error.
 
 Only the git pre-commit hook that `wolfproof init --hook` writes passes `--pre-commit`. The command
