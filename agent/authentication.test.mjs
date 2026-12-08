@@ -2851,6 +2851,82 @@ const ADVICE_CASES = [
     says: /`authenticate \{ \}` around the routes/,
     not: /PreAuthorize/,
   },
+  {
+    name: "Express router",
+    framework: "Express",
+    open: {"server.js": "const express = require('express');\nconst router = require('./routes');\nconst app = express();\napp.use('/api', router);\n", "routes.js": "const express = require('express');\nconst router = express.Router();\nrouter.get('/reports', (req, res) => res.json([]));\nmodule.exports = router;\n"},
+    fixed: {"server.js": "const express = require('express');\nconst router = require('./routes');\nconst app = express();\nfunction requireAuth(req, res, next) {\n  if (!req.session.user) return res.status(401).end();\n  next();\n}\napp.use(requireAuth);\napp.use('/api', router);\n", "routes.js": "const express = require('express');\nconst router = express.Router();\nrouter.get('/reports', (req, res) => res.json([]));\nmodule.exports = router;\n"},
+    says: /an app-wide `app\.use\(requireAuth\)` registered before the routes and routers it covers \(`app\.use\(requireAuth\)`, then `app\.use\(prefix, router\)`\)/,
+    not: /preHandler|UseGuards/,
+  },
+  {
+    framework: "Gin",
+    open: {"main.go": "package main\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc main() {\n\tr := gin.Default()\n\tr.GET(\"/reports\", list)\n\tr.Run()\n}\n"},
+    fixed: {"main.go": "package main\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc main() {\n\tr := gin.Default()\n\tr.GET(\"/reports\", AuthRequired(), list)\n\tr.Run()\n}\n"},
+    says: /`r\.GET\(path, AuthRequired\(\), handler\)`/,
+    not: /e\.GET|http\.Handle\(/,
+  },
+  {
+    name: "Gin router-wide",
+    framework: "Gin",
+    open: {"main.go": "package main\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc main() {\n\tr := gin.Default()\n\tr.GET(\"/reports\", list)\n\tr.Run()\n}\n"},
+    fixed: {"main.go": "package main\n\nimport \"github.com/gin-gonic/gin\"\n\nfunc main() {\n\tr := gin.Default()\n\tr.Use(AuthRequired())\n\tr.GET(\"/reports\", list)\n\tr.Run()\n}\n"},
+    says: /a router-wide `r\.Use\(AuthRequired\(\)\)` registered before the routes/,
+    not: /e\.Use/,
+  },
+  {
+    framework: "Echo",
+    open: {"main.go": "package main\n\nimport \"github.com/labstack/echo/v4\"\n\nfunc main() {\n\te := echo.New()\n\te.GET(\"/reports\", list)\n\te.Start(\":8080\")\n}\n"},
+    fixed: {"main.go": "package main\n\nimport \"github.com/labstack/echo/v4\"\n\nfunc main() {\n\te := echo.New()\n\te.GET(\"/reports\", list, requireAuth)\n\te.Start(\":8080\")\n}\n"},
+    says: /`e\.GET\(path, handler, requireAuth\)`/,
+    not: /AuthRequired|http\.Handle\(/,
+  },
+  {
+    framework: "chi",
+    open: {"main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/go-chi/chi/v5\"\n)\n\nfunc main() {\n\tr := chi.NewRouter()\n\tr.Get(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", r)\n}\n"},
+    fixed: {"main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/go-chi/chi/v5\"\n)\n\nfunc main() {\n\tr := chi.NewRouter()\n\tr.Use(RequireAuth)\n\tr.Get(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", r)\n}\n"},
+    says: /a router-wide `r\.Use\(RequireAuth\)` before the routes/,
+    not: /AuthRequired|e\.GET/,
+  },
+  {
+    framework: "gorilla/mux",
+    open: {"main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/gorilla/mux\"\n)\n\nfunc main() {\n\tr := mux.NewRouter()\n\tr.HandleFunc(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", r)\n}\n"},
+    fixed: {"main.go": "package main\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/gorilla/mux\"\n)\n\nfunc main() {\n\tr := mux.NewRouter()\n\tr.HandleFunc(\"/reports\", list)\n\tr.Use(AuthMiddleware)\n\thttp.ListenAndServe(\":8080\", r)\n}\n"},
+    says: /a router-wide `r\.Use\(AuthMiddleware\)`/,
+    not: /AuthRequired|e\.GET/,
+  },
+  {
+    name: "Go net/http",
+    framework: undefined,
+    open: {"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.HandleFunc(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", nil)\n}\n"},
+    fixed: {"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.HandleFunc(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", nil)\n}\n\nfunc list(w http.ResponseWriter, r *http.Request) {\n\tif subtle.ConstantTimeCompare([]byte(r.Header.Get(\"Authorization\")), []byte(expected())) != 1 {\n\t\tw.WriteHeader(http.StatusUnauthorized)\n\t\treturn\n\t}\n\tw.Write([]byte(\"[]\"))\n}\n"},
+    says: /`http\.Handle\(path, requireAuth\(handler\)\)`.*answers `http\.StatusUnauthorized`/,
+    not: /AuthRequired|e\.GET/,
+  },
+  {
+    name: "Go net/http wrapped",
+    framework: undefined,
+    open: {"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.HandleFunc(\"/reports\", list)\n\thttp.ListenAndServe(\":8080\", nil)\n}\n"},
+    fixed: {"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.Handle(\"/reports\", requireAuth(http.HandlerFunc(list)))\n\thttp.ListenAndServe(\":8080\", nil)\n}\n"},
+    says: /`http\.Handle\(path, requireAuth\(handler\)\)`/,
+    not: /AuthRequired/,
+  },
+  {
+    name: "Java Spring",
+    framework: undefined,
+    open: {"src/main/java/R.java": "@RestController\npublic class R {\n    @GetMapping(\"/reports\")\n    public String list() { return \"[]\"; }\n}\n"},
+    fixed: {"src/main/java/R.java": "@RestController\npublic class R {\n    @GetMapping(\"/reports\")\n    public String list() { return \"[]\"; }\n}\n", "src/main/java/Sec.java": "@Configuration\npublic class Sec {\n    @Bean\n    SecurityFilterChain chain(HttpSecurity http) throws Exception {\n        http.authorizeHttpRequests(a -> a.anyRequest().authenticated());\n        return http.build();\n    }\n}\n"},
+    says: /a `SecurityFilterChain` whose `authorizeHttpRequests` covers the route's path with `\.authenticated\(\)`/,
+    not: /authenticate \{|UseGuards/,
+  },
+  {
+    name: "Java Spring class",
+    framework: undefined,
+    open: {"src/main/java/R.java": "@RestController\npublic class R {\n    @GetMapping(\"/reports\")\n    public String list() { return \"[]\"; }\n}\n"},
+    fixed: {"src/main/java/R.java": "@RestController\n@PreAuthorize(\"isAuthenticated()\")\npublic class R {\n    @GetMapping(\"/reports\")\n    public String list() { return \"[]\"; }\n}\n"},
+    says: /`@PreAuthorize`\/`@Secured` on the handler or its class/,
+    not: /authenticate \{/,
+  },
 ];
 
 for (const c of ADVICE_CASES) {
@@ -2913,7 +2989,7 @@ test("a Flask function route and a class route each get their own fix", () => {
   );
   const open = failures.find((f) => OPEN_ROUTE.test(f));
   assert.match(open, /2 of 2 endpoint/);
-  assert.match(open, /under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view/);
+  assert.match(open, /under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view that the caller is signed in or that their credential verifies, answering `abort\(401\)` otherwise/);
   assert.match(open, /; or for a route on a class \(`@ns\.route` on a flask-restx `Resource`\), a `before_request` hook/);
 });
 
@@ -3066,5 +3142,22 @@ test("decorators after a guard, with nothing after them, are read in linear time
     assert.equal(r.stdout.trim(), "done", r.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Go's advice for a check in the handler asks for the credential to be verified. A handler that
+// only finds the header there, or compares a shared token with `!=`, is not where it should lead.
+test("the Go advice for a check in the handler asks for the credential to be verified, in each router it names one for", () => {
+  const routers = {
+    "net/http": 'package main\n\nimport "net/http"\n\nfunc main() {\n\thttp.HandleFunc("/reports", list)\n}\n',
+    chi: 'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/go-chi/chi/v5"\n)\n\nfunc main() {\n\tr := chi.NewRouter()\n\tr.Get("/reports", list)\n\thttp.ListenAndServe(":8080", r)\n}\n',
+    "gorilla/mux": 'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/gorilla/mux"\n)\n\nfunc main() {\n\tr := mux.NewRouter()\n\tr.HandleFunc("/reports", list)\n\thttp.ListenAndServe(":8080", r)\n}\n',
+  };
+  for (const [router, source] of Object.entries(routers)) {
+    const { failures } = run({ "main.go": source }, authenticationFailures);
+    const said = failures.find((f) => /accept requests from anyone/.test(f));
+    assert.ok(said, router);
+    assert.match(said, /a check at the top of the handler that verifies the `Authorization` credential \(a signature or session lookup, or `subtle\.ConstantTimeCompare` for a shared token\) and answers `http\.StatusUnauthorized` otherwise/, router);
+    assert.doesNotMatch(said, /reads the `Authorization` header/, router);
   }
 });

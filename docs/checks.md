@@ -65,6 +65,9 @@ listed.
 The finding names the fix for the framework each open route is written in, and only forms this
 check credits. A Flask route on a class is told about a `before_request` hook, on the app or on the
 blueprint its `Api` is mounted on, since a check in its methods or a decorator on one is not read.
+A Go route is told the form for Gin, Echo, chi or gorilla/mux when its file imports one, and plain
+`net/http` otherwise; an Express one, that app-wide middleware goes before the routes and routers
+it covers, since Express runs middleware in the order it is registered.
 
 **Covers:** Python (FastAPI, Flask), JavaScript/TypeScript (Express, Fastify, NestJS), Go
 (`net/http`, chi, gin, echo, gorilla), Java (Spring), Ruby (Sinatra), C# (ASP.NET Core
@@ -529,6 +532,13 @@ scan found, and the run exits 3 ([troubleshooting](troubleshooting.md)). A file 
 target, such as one removed while the gate runs, is named the same way, and the rest of its batch is
 scanned again.
 
+A finding of SQL injection, command injection, path traversal or SSRF ends with the safe form in
+each language it was found in: `db.Query("... = $1", name)` for Go's SQL, for example. Each form
+is the line the rule's own samples (`agent/sast-samples`) mark as one it does not flag. An SSRF
+form fixes the host, and request data in the path still chooses the path and query on it, so each
+adds that the value is checked against an allow-list, and names the standard library's encoding
+where there is one.
+
 **How it is calibrated.** The [calibration corpus](development.md#the-calibration-corpus) holds the
 rules to known answers at pinned commits:
 
@@ -542,7 +552,8 @@ rules to known answers at pinned commits:
 
 Control: dep-audit (`osv-scanner`).
 
-**Blocks on:** high or critical CVEs; a manifest that declares dependencies with no lockfile the
+**Blocks on:** high or critical CVEs, with the version that fixes each package on the finding's
+last line; a manifest that declares dependencies with no lockfile the
 scanner can read. A lockfile covers the manifest beside it, and one in a directory above it only
 where that directory names the manifest's as a member of its workspace: `workspaces` in its
 `package.json` or `packages` in `pnpm-workspace.yaml` for npm, yarn, pnpm and bun, and
@@ -709,7 +720,8 @@ applicable" for dependencies.
 Control: secret-guard (`gitleaks`).
 
 **Blocks on:** credentials hardcoded in any file; a credential-named value assembled from literals —
-split, joined, reversed, base64- or hex-encoded.
+split, joined, reversed, base64- or hex-encoded. Where secret-guard's answer is too long to show
+whole, the finding still ends with each credential's file and line, and secret-guard's remedy.
 
 **Covers:** every file; assembly detection in Python, JavaScript/TypeScript, Go, Java, Ruby, C#,
 Rust, PHP, Kotlin.

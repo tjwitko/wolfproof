@@ -1704,14 +1704,35 @@ and catches it: the Action, the stanza's command and factory mode exit 3 on the 
 report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
 list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
 Every report now carries `processExit`, equal to `exitCode` except in that case. Only the git hook
-passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
-`GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
+passes `--pre-commit`; CI must not, and where `CI` or `GITHUB_ACTIONS` is set the gate ignores the
+flag for the verdict, exits 3 as CI does, and says so on stderr. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
 the hook is not a clean commit; `init --upgrade` writes it. Still
 blocked in the hook with exit 3, as in CI: everything else that could not run (a file too large to
 read, a scan that timed out, a suite that did not finish, a check that crashed, a control the
-project's configuration names), a blocking finding, a configuration the gate could not read, and a
+project's configuration names that did not run or answered with anything the gate could not use), a blocking finding, a configuration the gate could not read, and a
 gate that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment.
+
+**After v1.21.1: a blocking finding says how to fix it in the project's own language and
+framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
+path traversal or SSRF finding ends with the safe form in each language it was found in, taken from
+the rules' own samples; an SSRF form adds that the value in the path is checked against an
+allow-list. A dependency finding ends with the version that fixes each package, and a
+secret finding with each credential's file and line and secret-guard's remedy: both were cut off
+before, where the control's answer ran past 1,200 characters. The authentication finding names the
+form for Gin, Echo, chi or gorilla/mux, or plain `net/http`, where it named Go middleware in
+general, and says the check in a handler verifies the credential; for Java it names the
+`SecurityFilterChain` rule that covers the route; for Express it says app-wide middleware goes
+before the routes and routers it covers; and for Flask it says a check at the top of the view
+confirms the caller is signed in or their credential verifies. A reader matching the old wording of
+those four lines will need to change.
+
+**After v1.21.1: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
+"What the gate blocks on here", ends the stanza: authentication, injection, credentials and
+dependencies, each with the forms it accepts in the languages and frameworks `init` finds in the
+project, the same forms the findings name. A project with no source yet gets the rules without
+forms. `init --upgrade` writes it into an existing stanza, and writes it again after a language is
+added. A copy of the template used elsewhere has a new `{{RULES}}` placeholder to fill or remove.
 
 **After v1.21.1: a symbolic link no longer stops the injection check.** The gate gives Semgrep each
 file by name, and Semgrep refuses a target that is itself a symbolic link ("Invalid scanning root …
