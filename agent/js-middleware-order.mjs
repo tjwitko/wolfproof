@@ -219,16 +219,26 @@ function importsOf(text) {
 function exportsOf(text) {
   const objects = new Map(); // export name -> object name in this file
   const functions = new Map(); // export name -> its first parameter
+  const paramAt = new Map(); // export name -> where that parameter is written
   let m;
   // Bounded, and with no two optional whitespace runs side by side, so no run of spaces is split many
   // ways (agent/js-middleware-order.test.mjs times each against one).
   const fnParam = `(?:async\\s+)?(?:function\\b\\s*(?:${IDENT}\\s*)?\\(\\s*(${IDENT})|\\(\\s*(${IDENT})\\b[^)]{0,200}\\)\\s*(?::[^=;{]{0,100})?=>|(${IDENT})\\s*=>)`;
   const fnDefault = new RegExp(`(?:module\\.exports\\s*=|export\\s+default)\\s*${fnParam}`, "g");
-  while ((m = fnDefault.exec(text))) functions.set("default", m[1] || m[2] || m[3]);
+  while ((m = fnDefault.exec(text))) {
+    functions.set("default", m[1] || m[2] || m[3]);
+    paramAt.set("default", text.indexOf(m[1] || m[2] || m[3], m.index + m[0].indexOf("(") + 1 || m.index));
+  }
   const fnNamed = new RegExp(`(?:(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*|export\\s+(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=;]{0,100})?=\\s*)${fnParam}`, "g");
-  while ((m = fnNamed.exec(text))) functions.set(m[1] || m[2], m[3] || m[4] || m[5]);
+  while ((m = fnNamed.exec(text))) {
+    functions.set(m[1] || m[2], m[3] || m[4] || m[5]);
+    paramAt.set(m[1] || m[2], m.index + m[0].lastIndexOf(m[3] || m[4] || m[5]));
+  }
   const fnDecl = new RegExp(`export\\s+(default\\s+)?(?:async\\s+)?function\\b\\s*(?:(${IDENT})\\s*)?\\(\\s*(${IDENT})`, "g");
-  while ((m = fnDecl.exec(text))) functions.set(m[1] ? "default" : m[2], m[3]);
+  while ((m = fnDecl.exec(text))) {
+    functions.set(m[1] ? "default" : m[2], m[3]);
+    paramAt.set(m[1] ? "default" : m[2], m.index + m[0].lastIndexOf(m[3]));
+  }
   // The name alone on the rest of its line, which may end in a comment or a carriage return:
   // `module.exports = router; // routes`, `export default router; /* v2 */`, a CRLF file.
   const endOfLine = `[ \\t]*;?[ \\t]*(?:\\/\\/[^\\n]*|\\/\\*(?:[^*\\n]|\\*(?!\\/))*(?:\\*\\/[ \\t]*)?)?\\r?(?:\\n|$)`;
@@ -245,7 +255,48 @@ function exportsOf(text) {
       if (orig) objects.set(alias || orig, orig);
     }
   }
-  return { objects, functions };
+  return { objects, functions, paramAt };
+}
+
+/**
+ * Where `name` is declared in a file: each `const`, `let` or `var`, from it to the name's next such
+ * declaration, and each function whose first parameter it is, over that function's body. Two objects
+ * of one name in one file (a `router` in each of two functions, an `app` parameter of each of two setup
+ * functions) are told apart by this, and nothing finer: a `.use` on the name counts for routes in the
+ * same declaration's span only.
+ */
+export function declarationsOf(text, name) {
+  const n = name.replace(/\$/g, "\\$");
+  const out = [];
+  let m;
+  const VAR_RE = new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+${n}(?![\\w$])`, "g");
+  while ((m = VAR_RE.exec(text))) out.push({ start: m.index, end: null });
+  // A function's own parameter list, then its body: `function f(app) {`, `(app) => {`, `app => {`.
+  const PARAM_RE = new RegExp(`\\bfunction\\b\\s*(?:\\*\\s*)?(?:${IDENT}\\s*)?\\(\\s*${n}(?![\\w$])|(?<![\\w$)\\]])\\(\\s*${n}(?![\\w$])|(?<![\\w$.])${n}\\s*=>`, "g");
+  while ((m = PARAM_RE.exec(text))) {
+    const open = text.indexOf("(", m.index);
+    let after = m.index + m[0].length;
+    if (open !== -1 && open < after) {
+      const params = callArgs(text, open);
+      if (params === null) continue;
+      after = open + params.length + 2;
+    }
+    const rest = /^\s*(?::[^={;]{0,100})?(=>)?\s*/.exec(text.slice(after, after + 200));
+    const arrow = Boolean(rest[1]) || /=>\s*$/.test(m[0]);
+    if (!arrow && !/^function\b/.test(m[0])) continue; // `(app)` that is a call or a grouping
+    const at = after + rest[0].length;
+    if (text[at] === "{") {
+      const body = callArgs(text, at);
+      out.push({ start: m.index, end: body === null ? text.length : at + body.length + 2 });
+    } else {
+      const eol = text.indexOf("\n", at);
+      out.push({ start: m.index, end: eol === -1 ? text.length : eol });
+    }
+  }
+  out.sort((a, b) => a.start - b.start);
+  const vars = out.filter((d) => d.end === null);
+  for (const [i, d] of vars.entries()) d.end = i + 1 < vars.length ? vars[i + 1].start : text.length;
+  return out;
 }
 
 const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|all|head|options|route)\\s*\\(\\s*['"\`]\\/`, "g");
@@ -288,6 +339,25 @@ export function middlewareIndex(files) {
   // The object a name denotes, or the name in its own file when that is not known: `app` imported
   // from app.js is app.js's `app`, wherever `.use` or a route is called on it.
   const keyOf = (rel, name) => objectOf(rel, name) || `${rel}\0${name}`;
+
+  // The same, told apart from another object of that name in the file by the declaration in scope at
+  // `offset` (declarationsOf), where the name is declared more than once. What is registered and
+  // mounted is kept under this key; whether a name is a router at all asks keyOf.
+  const decls = new Map();
+  const declsIn = (rel, name) => {
+    const k = `${rel}\0${name}`;
+    if (!decls.has(k)) decls.set(k, declarationsOf(byRel.get(rel).text, name));
+    return decls.get(k);
+  };
+  const scope = (rel, name, key, offset) => {
+    if (key !== `${rel}\0${name}`) return key;
+    const ds = declsIn(rel, name);
+    if (ds.length < 2) return key;
+    let at = -1;
+    for (const [i, d] of ds.entries()) if (d.start <= offset && offset < d.end) at = i;
+    return `${key}#${at}`;
+  };
+  const scopedKeyOf = (rel, name, offset) => scope(rel, name, keyOf(rel, name), offset);
 
   const routeObjects = new Set();
   for (const f of files) {
@@ -399,10 +469,10 @@ export function middlewareIndex(files) {
 
   // A `.use`/`.route` argument as a router: `R`, `R.routes()`, `R.middleware()`, `R.router`,
   // `require("./r")`, `mount(path, R)`.
-  const routerArg = (rel, arg) => {
+  const routerArg = (rel, arg, offset) => {
     let m;
     if ((m = new RegExp(`^mount\\s*\\(\\s*(['"\`])(\\/[^'"\`]*)\\1\\s*,\\s*([\\s\\S]+)\\)$`).exec(arg))) {
-      const inner = routerArg(rel, m[3].trim());
+      const inner = routerArg(rel, m[3].trim(), offset);
       return inner ? { ...inner, prefix: m[2] } : null;
     }
     if ((m = /^require\s*\(\s*(['"])([^'"]+)\1\s*\)(?:\.default)?$/.exec(arg))) {
@@ -415,7 +485,7 @@ export function middlewareIndex(files) {
       // `router.routes()` is the router; `routes.users` is a member of a namespace import.
       const viaMember = member && /^(routes|middleware|router)$/.test(member);
       const key = objectOf(rel, name, viaMember ? null : member);
-      if (key && (routeObjects.has(key) || registered.has(key))) return { key };
+      if (key && (routeObjects.has(key) || registered.has(key))) return { key: offset === undefined || member ? key : scope(rel, name, key, offset) };
       return null;
     }
     return null;
@@ -429,20 +499,20 @@ export function middlewareIndex(files) {
       const body = callArgs(f.text, open);
       if (body === null) continue;
       const args = splitArgs(body);
-      const parent = keyOf(f.rel, m[1]);
+      const parent = scopedKeyOf(f.rel, m[1], m.index);
       const at = `${f.rel}:${lineAt(f.text, m.index)}`;
       const paths = pathArg(f.rel, args[0], args.length);
       const prefixes = paths || [""];
       const handlers = paths ? args.slice(1) : args;
       if (m[2] === "route") {
         // Hono: `app.route(path, sub)`. Express's `.route(path)` takes no second argument.
-        const target = paths && handlers[0] && routerArg(f.rel, handlers[0]);
+        const target = paths && handlers[0] && routerArg(f.rel, handlers[0], m.index);
         if (target) for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: null, at });
         continue;
       }
       let authSoFar = null;
       for (const h of handlers) {
-        const target = routerArg(f.rel, h);
+        const target = routerArg(f.rel, h, m.index);
         if (target) {
           for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: authSoFar, at });
         } else if (isAuthMiddleware(f.rel, h)) {
@@ -474,8 +544,8 @@ export function middlewareIndex(files) {
       if (!target || !fn) continue;
       const param = infoOf(target).functions.get(fn);
       if (!param) continue;
-      const inner = `${target}\0${param}`;
-      const parent = keyOf(f.rel, m[5]);
+      const inner = scope(target, param, `${target}\0${param}`, infoOf(target).paramAt.get(fn));
+      const parent = scopedKeyOf(f.rel, m[5], m.index);
       // A function that calls itself with its own parameter registers nothing new by it.
       if (parent === inner) continue;
       const at = `${f.rel}:${lineAt(f.text, m.index)}`;
@@ -527,14 +597,14 @@ export function middlewareIndex(files) {
   for (const f of files) {
     NEST_APP_RE.lastIndex = 0;
     let m;
-    while ((m = NEST_APP_RE.exec(f.text))) nestApps.push(`${f.rel}\0${m[1]}`);
+    while ((m = NEST_APP_RE.exec(f.text))) nestApps.push(scope(f.rel, m[1], `${f.rel}\0${m[1]}`, m.index));
   }
   const everywhere = (u) => normalPrefix(u.prefix) === "";
 
   return {
     /** For a route on `object` in `rel` at `offset`, where the authentication reaching it was registered. */
     creditFor(rel, object, offset, route) {
-      const where = creditAt(keyOf(rel, object), rel, offset, route);
+      const where = creditAt(scopedKeyOf(rel, object, offset), rel, offset, route);
       return where === CYCLE ? null : where;
     },
     /** Where authentication with no path is registered on an app NestFactory.create makes, or null. */
@@ -547,7 +617,7 @@ export function middlewareIndex(files) {
     },
     /** Where authentication with no path is registered on `object` before `offset` in `rel`, or null. */
     sameInstance(rel, object, offset) {
-      const key = keyOf(rel, object);
+      const key = scopedKeyOf(rel, object, offset);
       const u = (uses.get(key) || []).find((x) => runsBefore(x, key, rel, offset) && everywhere(x));
       return u ? u.at : null;
     },

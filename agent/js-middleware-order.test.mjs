@@ -720,3 +720,87 @@ test("two setup functions that call each other finish, and are credited by the c
     "GET /b/:id": null,
   });
 });
+
+// Two objects of one name in one file: a `router` made in each of two functions, an `app` parameter
+// of each of two setup functions. A `.use` on one credits only routes in the same declaration's span.
+test("two objects of one name in one file are told apart by the declaration in scope", () => {
+  const head = "const express = require('express');\nconst { Router } = express;\n" + REQUIRE_AUTH;
+  const routers =
+    head +
+    "function admin() { const router = Router(); router.use(requireAuth); router.delete('/users/:id', (q, s) => s.end()); return router; }\n" +
+    "function pub() { const router = Router(); router.delete('/open/:id', (q, s) => s.end()); return router; }\n" +
+    "const app = express();\napp.use('/a', admin());\napp.use('/p', pub());\n";
+  assert.deepEqual(credits({ "server.js": routers }), { "DELETE /users/:id": before("server.js:4"), "DELETE /open/:id": null });
+  const setups =
+    REQUIRE_AUTH +
+    "exports.secure = function (app) { app.use(requireAuth); app.delete('/users/:id', (q, s) => s.end()); };\n" +
+    "exports.open = function (app) { app.delete('/open/:id', (q, s) => s.end()); };\n";
+  const server = "const express = require('express');\nconst r = require('./routes');\nconst a = express();\nr.secure(a);\nconst b = express();\nr.open(b);\n";
+  assert.deepEqual(credits({ "routes.js": setups, "server.js": server }), { "DELETE /users/:id": before("routes.js:2"), "DELETE /open/:id": null });
+  // Authentication on the app before each call still reaches both functions' routes.
+  const both = "const express = require('express');\nconst { secure, open } = require('./routes');\nconst app = express();\n" + REQUIRE_AUTH + "app.use(requireAuth);\nsecure(app);\nopen(app);\n";
+  assert.deepEqual(credits({ "routes.js": setups, "server.js": both }), { "DELETE /users/:id": before("routes.js:2"), "DELETE /open/:id": before("server.js:5") });
+  // One router per file, as before.
+  const admin = "const { Router } = require('express');\n" + REQUIRE_AUTH + "const router = Router();\nrouter.use(requireAuth);\nrouter.delete('/users/:id', (q, s) => s.end());\nmodule.exports = router;\n";
+  const pub = "const { Router } = require('express');\nconst router = Router();\nrouter.delete('/open/:id', (q, s) => s.end());\nmodule.exports = router;\n";
+  const app = "const express = require('express');\nconst app = express();\napp.use('/a', require('./admin'));\napp.use('/p', require('./pub'));\n";
+  assert.deepEqual(credits({ "admin.js": admin, "pub.js": pub, "server.js": app }), { "DELETE /users/:id": before("admin.js:4"), "DELETE /open/:id": null });
+  // An app and a setup function's parameter of the same name: a .use in the function covers its own
+  // routes, not the app's in the file around it.
+  const nested =
+    "const express = require('express');\n" + REQUIRE_AUTH +
+    "function setup(app) { app.use(requireAuth); app.delete('/inner/:id', (q, s) => s.end()); }\n" +
+    "const app = express();\napp.delete('/outer/:id', (q, s) => s.end());\n";
+  assert.deepEqual(credits({ "server.js": nested }), { "DELETE /inner/:id": before("server.js:3"), "DELETE /outer/:id": null });
+});
+
+test("declarationsOf: each const, let or var to the next, and each function a parameter of the name begins, over its body", async () => {
+  const { declarationsOf } = await import("./js-middleware-order.mjs");
+  const spans = (text, name) => declarationsOf(text, name).map((d) => text.slice(d.start, d.end).trim());
+  assert.deepEqual(spans("let a = 1;\nvar a = 2;\nconst ab = 3;\n", "a"), ["let a = 1;", "var a = 2;\nconst ab = 3;"]);
+  assert.deepEqual(spans("x(function (app) { app.get(); });\n", "app"), ["function (app) { app.get(); }"]);
+  assert.deepEqual(spans("const f = (app, b) => { app.use(); };\n", "app"), ["(app, b) => { app.use(); }"]);
+  assert.deepEqual(spans("const g = app => app.get('/x');\nnext();\n", "app"), ["app => app.get('/x');"]);
+  // Calls with the name as their argument are not declarations.
+  assert.deepEqual(spans("setup(app);\nrequire('./r')(app);\n(app);\nobj.app => 1;\n", "app"), []);
+});
+
+test("an object's declaration in scope decides where it is mounted, what reaches it from its caller, and which NestJS or Fastify instance it is", () => {
+  const h = "(q, s) => s.end()";
+  // A router in each of two setup functions, each mounted on its function's app.
+  const routes =
+    "const { Router } = require('express');\n" + REQUIRE_AUTH +
+    `exports.a = function (app) { const router = Router(); router.delete('/x/:id', ${h}); app.use('/a', requireAuth, router); };\n` +
+    `exports.b = function (app) { const router = Router(); router.delete('/y/:id', ${h}); app.use('/b', router); };\n`;
+  const server = "const express = require('express');\nconst { a, b } = require('./routes');\nconst app = express();\na(app);\nb(app);\n";
+  assert.deepEqual(credits({ "routes.js": routes, "server.js": server }), { "DELETE /x/:id": before("routes.js:3"), "DELETE /y/:id": null });
+  // A caller's app of one name in each of two functions: what one registers does not reach the other's call.
+  const setups =
+    REQUIRE_AUTH +
+    `exports.secure = function (app) { app.delete('/users/:id', ${h}); };\n` +
+    `exports.open = function (app) { app.delete('/open/:id', ${h}); };\n`;
+  const two = "const { secure, open } = require('./routes');\n" + REQUIRE_AUTH + "function startA(app) { app.use(requireAuth); secure(app); }\nfunction startB(app) { open(app); }\n";
+  assert.deepEqual(credits({ "routes.js": setups, "server.js": two }), { "DELETE /users/:id": before("server.js:3"), "DELETE /open/:id": null });
+  // A setup function inside the span of an app of the same name: its parameter is its own.
+  const nested =
+    "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH +
+    `function setup(app) { app.use(requireAuth); app.delete('/inner/:id', ${h}); }\n` +
+    `app.delete('/outer/:id', ${h});\n`;
+  assert.deepEqual(credits({ "server.js": nested }), { "DELETE /inner/:id": before("server.js:4"), "DELETE /outer/:id": null });
+  // An app imported from the file that makes it is that file's object, whatever else this file names app.
+  const made = "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + "app.use(requireAuth);\nmodule.exports = app;\n";
+  const user = `const app = require('./app');\nfunction helper(app) { return app; }\napp.delete('/x/:id', ${h});\n`;
+  assert.deepEqual(credits({ "app.js": made, "routes.js": user }), { "DELETE /x/:id": before("app.js:4") });
+  // NestJS: the app NestFactory.create makes, in one of two functions that each make one.
+  const main =
+    "import { NestFactory } from '@nestjs/core';\n" +
+    `async function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n  app.use(${JWT});\n  await app.listen(3000);\n}\n` +
+    "async function worker() {\n  const app = await NestFactory.create(AppModule);\n  await app.listen(3001);\n}\nbootstrap();\n";
+  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": main })), ["app-wide authentication middleware"]);
+  // Fastify: two instances of one name in two functions; the .use on one covers its own routes.
+  const fastify =
+    REQUIRE_AUTH +
+    "function admin() {\n  const fastify = require('fastify')();\n  fastify.use(requireAuth);\n  fastify.post('/admin/users/:id/delete', async () => db.users.delete());\n}\n" +
+    "function pub() {\n  const fastify = require('fastify')();\n  fastify.post('/open/:id/delete', async () => db.users.delete());\n}\n";
+  assert.deepEqual(credits({ "server.js": fastify }), { "POST /admin/users/:id/delete": before("server.js:4"), "POST /open/:id/delete": null });
+});

@@ -96,7 +96,10 @@ or member by the last name in it, or by the object for a member such as `auth.re
 error, logging, audit, extraction or `optional` word (`jwtErrorHandler`, `logAuthenticationAttempts()`,
 `extractJwt()`, `auth.optional`) does not count, nor an Express error handler, nor any of passport but
 `passport.authenticate`. A router mounted at `/auth`, or a name ending like a router's, is a router,
-not middleware. A NestJS route counts as protected by
+not middleware. Two objects of one name in one file, such as a `router` made in each of two functions
+or an `app` parameter of each of two setup functions, are told apart by the declaration in scope: a
+`.use` on one counts only for routes in the span of the same declaration, from a `const`, `let` or
+`var` to the name's next one, or over the body of the function whose parameter it is. A NestJS route counts as protected by
 an authentication `app.use(...)` with no path on the app `NestFactory.create(...)` makes, which Nest
 runs before every route it maps. A Fastify route, and a route in a file that imports Fastify or NestJS
 as well as express, counts as protected by an authentication `.use(...)` with no path on its own
