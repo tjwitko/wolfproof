@@ -215,7 +215,7 @@ function writeStanza(projectDir, opts, log) {
   }
   const block = `${STANZA_START}\n${body.trim()}\n${STANZA_END}\n`;
   const next = STANZA_START_RE.test(existing)
-    ? existing.replace(STANZA_BLOCK_RE, block)
+    ? existing.replace(STANZA_BLOCK_RE, () => block)
     : `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${existing ? "\n" : ""}${block}`;
   writeFileSync(file, next);
   log.wrote(`${opts.agents} — ${existing ? "appended" : "created with"} the gate stanza`);
@@ -342,7 +342,8 @@ function upgradeStanza(projectDir, opts, log) {
   const tmpl = path.join(PKG_ROOT, "templates", "AGENTS.md.tmpl");
   const task = opts.task ?? recoverTask(block[0]);
   const body = renderStanza(tmpl, projectDir, task);
-  const next = existing.replace(STANZA_BLOCK_RE, `${STANZA_START}\n${body.trim()}\n${STANZA_END}\n`);
+  // By function, as in renderStanza: the rules' `$1` would be read as the pattern's first group.
+  const next = existing.replace(STANZA_BLOCK_RE, () => `${STANZA_START}\n${body.trim()}\n${STANZA_END}\n`);
   if (next === existing) {
     log.ok(`${opts.agents}: stanza is current (v${VERSION})`);
     return;

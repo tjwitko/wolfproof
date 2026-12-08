@@ -102,6 +102,32 @@ test("a task file whose name holds a replacement pattern is written as it is", (
   }
 });
 
+test("an example or task name holding a replacement pattern survives --upgrade and a forced rewrite", () => {
+  // The Go form's `$1` and a task name's `$&` and `$'`, written into a project that already has a
+  // stanza: the new one goes in as written, around text that is left as it was.
+  const dir = project({ "web/main.go": GIN, "AGENTS.md": "# House rules\n\n<!-- wolfproof:start v1.21.0 -->\nold\n<!-- wolfproof:end -->\n\n## After\n" });
+  const task = "spec$&$'.txt";
+  const form = '`db.Query("SELECT * FROM users WHERE name = $1", name)`';
+  const check = (what) => {
+    const text = stanza(dir);
+    assert.ok(text.includes(form), `${what}: the Go form as written`);
+    assert.match(text, /^ {4}.+ \. spec\$&\$'\.txt$/m, `${what}: the task name as written`);
+    assert.equal((text.match(/wolfproof:start/g) || []).length, 1, `${what}: one stanza`);
+    assert.ok(text.startsWith("# House rules\n\n<!-- wolfproof:start v"), `${what}: what comes before is kept`);
+    assert.ok(text.endsWith("<!-- wolfproof:end -->\n\n## After\n"), `${what}: what comes after is kept`);
+    assert.doesNotMatch(text, /\nold\n/, `${what}: the old stanza is gone`);
+  };
+  try {
+    upgradeStanza(dir, { ...OPTS, task }, log);
+    check("--upgrade");
+    writeFileSync(path.join(dir, "AGENTS.md"), "# House rules\n\n<!-- wolfproof:start v1.21.0 -->\nold\n<!-- wolfproof:end -->\n\n## After\n");
+    writeStanza(dir, { ...OPTS, task, force: ["agents"] }, log);
+    check("--force");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the stanza gives a form's note with its example: an SSRF example is not the whole fix", () => {
   const dir = project({ "web/main.go": GIN });
   try {
