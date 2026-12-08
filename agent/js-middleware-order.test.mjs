@@ -412,6 +412,37 @@ test("NestJS: app.use in main.ts covers the controllers' routes", () => {
   assert.deepEqual(Object.values(nest), ["app-wide authentication middleware"]);
 });
 
+// Nest maps the controllers' routes when the app starts serving, at `listen` or `init`: a `.use` after
+// that runs after every route, and protects none. Another object's `listen` is not the app's.
+test("NestJS: app.use after the app's listen or init covers no route", () => {
+  const ctl = "import { Controller, Get } from '@nestjs/common';\n@Controller('items')\nexport class ItemsController {\n  @Get()\n  list() { return []; }\n}\n";
+  const head = "import { NestFactory } from '@nestjs/core';\nasync function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n";
+  const use = "  app.use(passport.authenticate('jwt', { session: false }));\n";
+  for (const [name, body, want] of [
+    ["before listen", use + "  await app.listen(3000);\n", ["app-wide authentication middleware"]],
+    ["after listen", "  await app.listen(3000);\n" + use, [null]],
+    ["after init", "  await app.init();\n" + use, [null]],
+    ["after another object's listen", "  myapp.listen(3001);\n  metrics.app.listen(3002);\n" + use + "  await app.listen(3000);\n", ["app-wide authentication middleware"]],
+  ]) {
+    const got = credits({ "src/main.ts": head + body + "}\nbootstrap();\n", "src/items.controller.ts": ctl });
+    assert.deepEqual(Object.values(got), want, name);
+  }
+  // Only a listen after the app is made: one on an earlier object of the same name is not its.
+  const earlier = "import express from 'express';\nfunction health() {\n  const app = express();\n  app.listen(9000);\n}\n";
+  const got = credits({ "src/main.ts": earlier + head.replace("import { NestFactory } from '@nestjs/core';\n", "") + use + "  await app.listen(3000);\n}\nbootstrap();\n", "src/items.controller.ts": ctl });
+  assert.deepEqual(Object.values(got), ["app-wide authentication middleware"], "an earlier app's listen");
+  // A file that imports the app runs after the file that makes it: after its listen, if it has one.
+  const made = "import { NestFactory } from '@nestjs/core';\nexport const app = await NestFactory.create(AppModule);\n";
+  const other = "import { app } from './main';\n" + use;
+  for (const [name, main, want] of [
+    ["imported, after its listen", made + "await app.listen(3000);\n", [null]],
+    ["imported, with no listen", made, ["app-wide authentication middleware"]],
+  ]) {
+    const got = credits({ "src/main.ts": main, "src/other.ts": other, "src/items.controller.ts": ctl });
+    assert.deepEqual(Object.values(got), want, name);
+  }
+});
+
 test("prefixes: a trailing /* or / is the same prefix, and / or * covers everything", () => {
   assert.equal(normalPrefix("/api/*"), "/api");
   assert.equal(normalPrefix("/api/"), "/api");

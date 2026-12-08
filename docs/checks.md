@@ -111,7 +111,9 @@ or an `app` parameter of each of two setup functions, are told apart by the decl
 `.use` on one counts only for routes in the span of the same declaration, from a `const`, `let` or
 `var` to the name's next one, or over the body of the function whose parameter it is. A NestJS route counts as protected by
 an authentication `app.use(...)` with no path on the app `NestFactory.create(...)` makes, which Nest
-runs before every route it maps. A Fastify route, and a route in a file that imports Fastify or NestJS
+runs before every route it maps, when it is registered before the app's first `listen(...)` or
+`init(...)`: Nest maps the routes then, so a `.use` after it protects none. A `.use` in a file that
+imports the app counts only when the file that makes the app does not start it. A Fastify route, and a route in a file that imports Fastify or NestJS
 as well as express, counts as protected by an authentication `.use(...)` with no path on its own
 instance, before it: in the route's own file, or in the file that creates the instance. Fastify plugins
 are not followed, so a `.use` on the instance a plugin is registered on does not count for the

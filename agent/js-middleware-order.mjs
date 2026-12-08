@@ -646,13 +646,21 @@ export function middlewareIndex(files) {
     return first || CYCLE;
   };
 
-  // The apps `NestFactory.create(...)` makes, as keys.
+  // The apps `NestFactory.create(...)` makes: each key, and where in its file the app starts serving,
+  // at its first `.listen(` or `.init(` after it is made. Nest maps the controllers' routes then, so a
+  // `.use` after that runs after every route it maps, and protects none. A `.use` in a file that imports
+  // the app runs after the file that makes it, so after it starts serving, if it does.
   const NEST_APP_RE = new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=;]{0,100})?=\\s*(?:await\\s+)?NestFactory\\s*\\.\\s*create\\b`, "g");
   const nestApps = [];
   for (const f of files) {
     NEST_APP_RE.lastIndex = 0;
     let m;
-    while ((m = NEST_APP_RE.exec(f.text))) nestApps.push(scope(f.rel, m[1], `${f.rel}\0${m[1]}`, m.index));
+    while ((m = NEST_APP_RE.exec(f.text))) {
+      const serve = new RegExp(`(?:^|[^\\w$.])${m[1].replace(/\$/g, "\\$")}\\s*\\.\\s*(?:listen|init)\\s*\\(`, "g");
+      serve.lastIndex = m.index + m[0].length;
+      const at = serve.exec(f.text);
+      nestApps.push({ key: scope(f.rel, m[1], `${f.rel}\0${m[1]}`, m.index), rel: f.rel, serving: at ? at.index : Infinity });
+    }
   }
   const everywhere = (u) => normalPrefix(u.prefix) === "";
 
@@ -664,8 +672,8 @@ export function middlewareIndex(files) {
     },
     /** Where authentication with no path is registered on an app NestFactory.create makes, or null. */
     nestWide() {
-      for (const key of nestApps) {
-        const u = (uses.get(key) || []).find(everywhere);
+      for (const app of nestApps) {
+        const u = (uses.get(app.key) || []).find((x) => everywhere(x) && (x.rel === app.rel ? x.offset < app.serving : app.serving === Infinity));
         if (u) return u.at;
       }
       return null;
