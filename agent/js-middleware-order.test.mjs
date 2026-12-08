@@ -57,6 +57,8 @@ test("a router export followed by a comment, or in a CRLF file, is still the rou
     "line comment": body + "module.exports = router; // the routes\n",
     "block comment": body + "module.exports = router; /* v2 */\n",
     "block comment, no semicolon": body + "module.exports = router /* v2 */\n",
+    "spaces and a tab around the semicolon": body + "module.exports = router \t ;\t // the routes\n",
+    "trailing spaces, no semicolon": body + "module.exports = router  \t \n",
     "block comment over lines": body + "module.exports = router; /* the routes,\n   all of them */\n",
     CRLF: crlf(body + "module.exports = router;\n"),
     "CRLF and a comment": crlf(body + "module.exports = router; // the routes\n"),
@@ -80,6 +82,8 @@ test("a router exported by name, followed by a comment or in a CRLF file, is sti
     plain: body + "exports.api = router;\n",
     "line comment": body + "exports.api = router; // the routes\n",
     "block comment": body + "module.exports.api = router; /* v2 */\n",
+    "spaces around the semicolon": body + "exports.api = router  ;  \n",
+    "trailing spaces, no semicolon": body + "exports.api = router \t \n",
     CRLF: (body + "exports.api = router;\n").replace(/\n/g, "\r\n"),
   })) {
     assert.deepEqual(credits({ "server.js": srv(["app.use(requireAuth);", "app.use('/a', api);"]), "a.js": a }), { "GET /ra": before("server.js:5") }, `${name}: after`);
@@ -369,6 +373,13 @@ test("a long run of whitespace after import, export or a call is read in linear 
     const started = Date.now();
     middlewareIndex([{ rel: "a.js", text }, { rel: "b.js", text: "const a = require('./a');\na(app);\napp.use(a);\n" }]);
     assert.ok(Date.now() - started < 1000, `${JSON.stringify(text.slice(0, 30))}: ${Date.now() - started} ms`);
+  }
+  // An export line that is not the name alone, with a long run of spaces before what follows it.
+  const wide = " ".repeat(40000);
+  for (const text of ["module.exports = a" + wide + "x", "exports.a = a" + wide + "x", "module.exports = a;" + wide + "x", "export default a" + wide + "x"]) {
+    const started = Date.now();
+    middlewareIndex([{ rel: "a.js", text }, { rel: "b.js", text: "const a = require('./a');\na(app);\napp.use(a);\n" }]);
+    assert.ok(Date.now() - started < 1000, `${JSON.stringify(text.slice(0, 20))}: ${Date.now() - started} ms`);
   }
 });
 

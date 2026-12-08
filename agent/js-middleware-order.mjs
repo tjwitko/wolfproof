@@ -241,7 +241,7 @@ function exportsOf(text) {
   }
   // The name alone on the rest of its line, which may end in a comment or a carriage return:
   // `module.exports = router; // routes`, `export default router; /* v2 */`, a CRLF file.
-  const endOfLine = `[ \\t]*;?[ \\t]*(?:\\/\\/[^\\n]*|\\/\\*(?:[^*\\n]|\\*(?!\\/))*(?:\\*\\/[ \\t]*)?)?\\r?(?:\\n|$)`;
+  const endOfLine = `[ \\t]*(?:;[ \\t]*)?(?:\\/\\/[^\\n]*|\\/\\*(?:[^*\\n]|\\*(?!\\/))*(?:\\*\\/[ \\t]*)?)?\\r?(?:\\n|$)`;
   const objDefault = new RegExp(`(?:module\\.exports\\s*=|export\\s+default)\\s*(${IDENT})${endOfLine}`, "g");
   while ((m = objDefault.exec(text))) objects.set("default", m[1]);
   const objNamed = new RegExp(`(?:module\\.)?exports\\.(${IDENT})\\s*=\\s*(${IDENT})${endOfLine}`, "g");
