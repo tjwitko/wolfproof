@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
+import { spawnSync } from "child_process";
 
 import { checkAuthentication } from "./authentication.mjs";
 import { middlewareIndex, normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
@@ -659,4 +660,63 @@ test("authCallee: the last name, or the object for a member that names no action
   for (const c of ["extractJwt", "decodeJwt", "auth.optional", "optionalAuth", "passport.initialize", "passport.session", "audit.logAuthorization", "unauthorizedHandler", "jwtErrorHandler", "authRouter.routes", "auth.routes", "mcpAuthRouter", "authController.protect", "cors", "router.use", "newsAuthor", "auth[0]"]) {
     assert.equal(authCallee(c), false, c);
   }
+});
+
+// A setup function that calls itself with its own app, or two that call each other, once made the
+// reading of setup calls loop until it ran out of memory. Each case is run in a child with a time and
+// heap limit, so a loop fails the test rather than the suite.
+function creditsBounded(files) {
+  const src = `import { checkAuthentication } from ${JSON.stringify(path.join(path.dirname(new URL(import.meta.url).pathname), "authentication.mjs"))};
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+const files = ${JSON.stringify(files)};
+const dir = mkdtempSync(path.join(tmpdir(), "mw-cycle-"));
+try {
+  for (const [rel, text] of Object.entries(files)) { mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); writeFileSync(path.join(dir, rel), text); }
+  const { routes } = checkAuthentication(dir);
+  process.stdout.write(JSON.stringify(Object.fromEntries(routes.map((r) => [r.method + " " + r.route, r.protectedBy || null]))));
+} finally { rmSync(dir, { recursive: true, force: true }); }`;
+  const r = spawnSync(process.execPath, ["--max-old-space-size=256", "--input-type=module", "-e", src], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(r.status, 0, `did not finish: ${r.signal || r.error?.code || r.stderr.slice(0, 300)}`);
+  return JSON.parse(r.stdout);
+}
+
+test("a setup function that calls itself with its own app finishes, and credits what it registers", () => {
+  const head = "const express = require('express');\nconst app = express();\n";
+  const routes =
+    REQUIRE_AUTH +
+    "module.exports = function (app) {\n  app.get('/before/:id', (req, res) => res.end());\n  app.use(requireAuth);\n  app.delete('/users/:id', (req, res) => res.end());\n" +
+    "  require('./routes')(app);\n};\n";
+  assert.deepEqual(creditsBounded({ "server.js": head + "require('./routes')(app);\n", "routes.js": routes }), {
+    "GET /before/:id": null,
+    "DELETE /users/:id": before("routes.js:4"),
+  });
+  // The same, through the name it is imported by in its own file.
+  const named = "const routes = require('./routes');\n" + routes.replace("require('./routes')(app);", "routes(app);");
+  assert.deepEqual(creditsBounded({ "server.js": head + "require('./routes')(app);\n", "routes.js": named }), {
+    "GET /before/:id": null,
+    "DELETE /users/:id": before("routes.js:5"),
+  });
+});
+
+test("two setup functions that call each other finish, and are credited by the call that reaches them from the app", () => {
+  const a = "module.exports = function (app) {\n  app.get('/a/:id', (req, res) => res.end());\n  require('./b')(app);\n};\n";
+  const b = "module.exports = function (app) {\n  app.get('/b/:id', (req, res) => res.end());\n  require('./a')(app);\n};\n";
+  const server = (lines) => "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + lines.join("\n") + "\n";
+  // Authentication before the app's call reaches both; the call each makes of the other adds no way in.
+  assert.deepEqual(creditsBounded({ "server.js": server(["app.use(requireAuth);", "require('./a')(app);"]), "a.js": a, "b.js": b }), {
+    "GET /a/:id": before("server.js:4"),
+    "GET /b/:id": before("server.js:4"),
+  });
+  // After it, neither.
+  assert.deepEqual(creditsBounded({ "server.js": server(["require('./a')(app);", "app.use(requireAuth);"]), "a.js": a, "b.js": b }), {
+    "GET /a/:id": null,
+    "GET /b/:id": null,
+  });
+  // Called from nowhere but each other: no way in, so no credit.
+  assert.deepEqual(creditsBounded({ "server.js": server(["app.use(requireAuth);"]), "a.js": a, "b.js": b }), {
+    "GET /a/:id": null,
+    "GET /b/:id": null,
+  });
 });

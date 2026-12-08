@@ -476,10 +476,13 @@ export function middlewareIndex(files) {
       if (!param) continue;
       const inner = `${target}\0${param}`;
       const parent = keyOf(f.rel, m[5]);
+      // A function that calls itself with its own parameter registers nothing new by it.
+      if (parent === inner) continue;
       const at = `${f.rel}:${lineAt(f.text, m.index)}`;
       push(mounts, inner, { parent, rel: f.rel, offset: m.index, prefix: "", inlineAuth: null, at });
-      // Authentication the function registers is, for what comes after the call, registered here.
-      for (const u of uses.get(inner) || []) push(uses, parent, { rel: f.rel, offset: m.index, prefix: u.prefix, at: u.at });
+      // Authentication the function registers is, for what comes after the call, registered here. A
+      // copy: in a cycle of calls the list may be the one being added to.
+      for (const u of [...(uses.get(inner) || [])]) push(uses, parent, { rel: f.rel, offset: m.index, prefix: u.prefix, at: u.at });
     }
   }
   for (const list of uses.values()) list.sort((a, b) => a.offset - b.offset);
@@ -497,21 +500,25 @@ export function middlewareIndex(files) {
     (uses.get(key) || []).find((u) => runsBefore(u, key, rel, offset) && prefixCovers(u.prefix, route)) || null;
 
   // Where authentication registered before `offset` on `key` reaches `route`, or null. Through every
-  // mount of key: covered only if each one is.
+  // mount of key: covered only if each one is. A mount that leads back to a key already being judged,
+  // in a cycle of setup calls (a.js calls b's function with its app, and b.js calls a's), is no new way
+  // in: it is passed over, and a key reached only that way is too.
+  const CYCLE = Symbol("cycle");
   const creditAt = (key, rel, offset, route, seen = new Set()) => {
     const own = authBefore(key, rel, offset, route);
     if (own) return own.at;
-    if (seen.has(key)) return null;
+    if (seen.has(key)) return CYCLE;
     const ms = mounts.get(key) || [];
     if (!ms.length) return null;
     const next = new Set(seen).add(key);
     let first = null;
     for (const mt of ms) {
       const where = mt.inlineAuth || creditAt(mt.parent, mt.rel, mt.offset, joinPath(mt.prefix, route), next);
+      if (where === CYCLE) continue;
       if (!where) return null;
       first = first || where;
     }
-    return first;
+    return first || CYCLE;
   };
 
   // The apps `NestFactory.create(...)` makes, as keys.
@@ -527,7 +534,8 @@ export function middlewareIndex(files) {
   return {
     /** For a route on `object` in `rel` at `offset`, where the authentication reaching it was registered. */
     creditFor(rel, object, offset, route) {
-      return creditAt(keyOf(rel, object), rel, offset, route);
+      const where = creditAt(keyOf(rel, object), rel, offset, route);
+      return where === CYCLE ? null : where;
     },
     /** Where authentication with no path is registered on an app NestFactory.create makes, or null. */
     nestWide() {
