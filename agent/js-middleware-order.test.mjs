@@ -677,7 +677,7 @@ test("authCallee: the last name, or the object for a member that names no action
 // reading of setup calls loop until it ran out of memory. Each case is run in a child with a time and
 // heap limit, so a loop fails the test rather than the suite.
 function creditsBounded(files) {
-  const src = `import { checkAuthentication } from ${JSON.stringify(path.join(path.dirname(new URL(import.meta.url).pathname), "authentication.mjs"))};
+  const src = `import { checkAuthentication } from ${JSON.stringify(new URL("./authentication.mjs", import.meta.url).href)};
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
