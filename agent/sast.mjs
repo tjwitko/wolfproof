@@ -264,6 +264,7 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
       version: null,
       findings: [],
       unparsed: [],
+      // could-not-run: semgrep-absent
       couldNotRun: [
         `semgrep is not installed, so ${files.length} ${langs} file(s) were not checked for injection. ` +
           `Install it — \`brew install semgrep\` or \`pipx install semgrep\` — and re-run.`,
@@ -286,6 +287,7 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
     summaryConfig.done();
   }
   if (first.missing) return notInstalled();
+  // could-not-run: sast-incomplete
   if (first.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${first.error}; nothing was checked for injection.`] };
   for (const doc of first.docs) {
     version ||= doc.version || null;
@@ -294,12 +296,15 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   }
   // A file the first pass did not scan defined no helper anyone knows of, so calls to its helpers go
   // unchecked as well; it is not scanned again for calls of its own, which would only time out again.
+  // could-not-run: sast-incomplete
   const couldNotRun = leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define");
   const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
   // first pass's findings and what it left out are reported as they are.
   const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned });
+  // could-not-run: sast-incomplete
   if (hops.error) couldNotRun.push(`${hops.error}; injection through project helpers was not checked.`);
+  // could-not-run: sast-incomplete
   else couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
   const helperFindings = hops.error ? [] : hops.findings;
 
