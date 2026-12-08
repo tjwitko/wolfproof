@@ -87,7 +87,7 @@ function targetsOf(projectDir) {
           if (e.isSymbolicLink()) {
             realRoot ??= realpathSync(projectDir);
             const rel = path.relative(realRoot, realpathSync(full));
-            if (rel.startsWith("..") || path.isAbsolute(rel) || !SAST_EXT.has(path.extname(rel))) {
+            if (rel.startsWith(".." + path.sep) || path.isAbsolute(rel) || !SAST_EXT.has(path.extname(rel))) {
               if (statSync(full).isFile()) links.push(full);
               continue;
             }

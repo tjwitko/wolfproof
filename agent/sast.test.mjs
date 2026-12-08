@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync, chmodSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync, readlinkSync, chmodSync } from "fs";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
@@ -182,8 +182,10 @@ scanner("a symbolic link to a file in the project is scanned as that file, once,
 test("a symbolic link is given to semgrep as the file it points to, when that file is in the project and named as code", () => {
   const outside = project({ "shared.py": "x = 1\n" });
   try {
-    within({ "app.py": "\n", "data.txt": "\n", "node_modules/lib/vendored.js": "\n" }, (d) => {
+    within({ "app.py": "\n", "..config.py": "\n", "data.txt": "\n", "node_modules/lib/vendored.js": "\n" }, (d) => {
       symlinkSync("app.py", path.join(d, "same.py"));
+      // A file in the project whose name begins with two dots is in the project.
+      symlinkSync("..config.py", path.join(d, "dots.py"));
       symlinkSync("node_modules/lib/vendored.js", path.join(d, "vendored.js"));
       symlinkSync(path.join(outside, "shared.py"), path.join(d, "shared.py"));
       symlinkSync("data.txt", path.join(d, "data.py"));
@@ -196,7 +198,7 @@ test("a symbolic link is given to semgrep as the file it points to, when that fi
       // Nor a link to a directory whose own name is code's.
       mkdirSync(path.join(d, "pkg.py"));
       symlinkSync("pkg.py", path.join(d, "alias.py"));
-      assert.deepEqual(sastTargets(d).map((f) => path.relative(d, f)), ["app.py", "lib/inner.py", "node_modules/lib/vendored.js"]);
+      assert.deepEqual(sastTargets(d).map((f) => path.relative(d, f)), ["..config.py", "app.py", "lib/inner.py", "node_modules/lib/vendored.js"]);
     });
   } finally {
     rmSync(outside, { recursive: true, force: true });
@@ -219,6 +221,21 @@ test("a symbolic link semgrep cannot be given is named as not checked, and the r
             "so injection in them was not checked: shared.py.",
         ]);
         assert.match(r.failures[0], /^sast: command injection — request data reaches a shell command: g\.py:1\./);
+      });
+    });
+    // A link to a file in the project whose name begins with two dots is that file, and is not
+    // named; a link by a relative path up out of the project still is.
+    within({ "..config.py": "x = 1\n" }, (dir) => {
+      symlinkSync("..config.py", path.join(dir, "dots.py"));
+      symlinkSync(path.relative(dir, path.join(outside, "shared.py")), path.join(dir, "up.py"));
+      assert.match(readlinkSync(path.join(dir, "up.py")), /^\.\.\//);
+      withFakeSemgrep({}, (calls) => {
+        const r = sastFailures(dir);
+        assert.deepEqual(calls(), [1]);
+        assert.deepEqual(r.couldNotRun, [
+          "1 file(s) are symbolic links to a file outside the project or not named as code, which semgrep cannot be given, " +
+            "so injection in them was not checked: up.py.",
+        ]);
       });
     });
     // Only such a link: nothing to scan, and still not checked.
