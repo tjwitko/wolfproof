@@ -166,6 +166,137 @@ test("installed dependencies and declared fixtures are not scanned", () => {
   );
 });
 
+// Semgrep refuses a target that is itself a symbolic link, and one refused target failed the whole
+// scan: "nothing was checked for injection" for every file.
+scanner("a symbolic link to a file in the project is scanned as that file, once, and the rest of the project with it", () => {
+  within({ "app.py": FLASK, "other.py": "x = 1\n" }, (d) => {
+    symlinkSync("app.py", path.join(d, "link.py"));
+    const r = sastFailures(d);
+    assert.equal(r.couldNotRun, undefined);
+    assert.equal(r.failures.filter((f) => /command injection/.test(f)).length, 1);
+    assert.match(r.failures.join("\n"), /command injection — .*: app\.py:6\./);
+    assert.doesNotMatch(r.failures.join("\n"), /link\.py/);
+  });
+});
+
+test("a symbolic link is given to semgrep as the file it points to, when that file is in the project and named as code", () => {
+  const outside = project({ "shared.py": "x = 1\n" });
+  try {
+    within({ "app.py": "\n", "data.txt": "\n", "node_modules/lib/vendored.js": "\n" }, (d) => {
+      symlinkSync("app.py", path.join(d, "same.py"));
+      symlinkSync("node_modules/lib/vendored.js", path.join(d, "vendored.js"));
+      symlinkSync(path.join(outside, "shared.py"), path.join(d, "shared.py"));
+      symlinkSync("data.txt", path.join(d, "data.py"));
+      symlinkSync("gone.py", path.join(d, "dangling.py"));
+      // A link to a directory is not walked, named like code or not, as no directory link is.
+      mkdirSync(path.join(d, "lib"));
+      writeFileSync(path.join(d, "lib", "inner.py"), "\n");
+      symlinkSync("lib", path.join(d, "lib.py"));
+      symlinkSync("lib", path.join(d, "libdir"));
+      // Nor a link to a directory whose own name is code's.
+      mkdirSync(path.join(d, "pkg.py"));
+      symlinkSync("pkg.py", path.join(d, "alias.py"));
+      assert.deepEqual(sastTargets(d).map((f) => path.relative(d, f)), ["app.py", "lib/inner.py", "node_modules/lib/vendored.js"]);
+    });
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("a symbolic link semgrep cannot be given is named as not checked, and the rest is scanned", () => {
+  const outside = project({ "shared.py": "x = 1\n" });
+  try {
+    within({ "g.py": "INJECTED\n" }, (dir) => {
+      symlinkSync(path.join(outside, "shared.py"), path.join(dir, "shared.py"));
+      // A link to a directory outside, named like code, is a directory link: not walked, not named.
+      mkdirSync(path.join(outside, "pkg.py"));
+      symlinkSync(path.join(outside, "pkg.py"), path.join(dir, "pkg.py"));
+      withFakeSemgrep({}, (calls) => {
+        const r = sastFailures(dir);
+        assert.deepEqual(calls(), [1]);
+        assert.deepEqual(r.couldNotRun, [
+          "1 file(s) are symbolic links to a file outside the project or not named as code, which semgrep cannot be given, " +
+            "so injection in them was not checked: shared.py.",
+        ]);
+        assert.match(r.failures[0], /^sast: command injection — request data reaches a shell command: g\.py:1\./);
+      });
+    });
+    // Only such a link: nothing to scan, and still not checked.
+    within({}, (dir) => {
+      symlinkSync(path.join(outside, "shared.py"), path.join(dir, "shared.py"));
+      withFakeSemgrep({}, (calls) => {
+        const r = sastFailures(dir);
+        // semgrep is not called: its log is empty, which reads as one 0.
+        assert.deepEqual(calls(), [0]);
+        assert.match(r.couldNotRun.join("\n"), /symbolic links .*: shared\.py\.$/);
+      });
+    });
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("a target semgrep refuses is left out and named, and the rest of its batch is scanned again", () => {
+  const files = { "a.py": "x = 1\n", "b.py": "REFUSED_ROOT\n", "c.py": "INJECTED\n", "d.py": "REFUSED_ROOT\n" };
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(dir);
+      // All four; without b.py; without d.py too.
+      assert.deepEqual(calls(), [4, 3, 2]);
+      assert.deepEqual(r.couldNotRun, [
+        "semgrep would not take 2 file(s) as targets -- gone since the walk, or a path it will not scan -- so injection in them " +
+          "was not checked, nor injection through the helpers they define: b.py, d.py.",
+      ]);
+      assert.equal(r.failures.length, 1);
+      assert.match(r.failures[0], /: c\.py:1\./);
+    })
+  );
+  // Every file refused: nothing scanned, each named.
+  within({ "b.py": "REFUSED_ROOT\n" }, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(dir);
+      assert.deepEqual(calls(), [1]);
+      assert.match(r.couldNotRun[0], /would not take 1 file\(s\) .*: b\.py\.$/);
+    })
+  );
+});
+
+test("a file refused in the first pass is not given to the helper pass, and one refused there is named for its helper calls", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "calls.py": "from lib import helper\nhelper(x)\n# REFUSED_HOP\n",
+    "other.py": "from lib import helper\nhelper(y)\n",
+    "refused.py": "from lib import helper\nhelper(z)\n# REFUSED_ROOT\n",
+  };
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(dir);
+      // First pass: all four, then without refused.py. Helper pass: the three others, then without calls.py.
+      assert.deepEqual(calls(), [4, 3, "hop 3", "hop 2"]);
+      assert.deepEqual(r.couldNotRun, [
+        "semgrep would not take 1 file(s) as targets -- gone since the walk, or a path it will not scan -- so injection in them " +
+          "was not checked, nor injection through the helpers they define: refused.py.",
+        "semgrep would not take 1 file(s) as targets -- gone since the walk, or a path it will not scan -- so request data they " +
+          "pass to a project helper was not checked: calls.py.",
+      ]);
+    })
+  );
+});
+
+test("refusedRoot names the file a refusal names whole, and only an invalid scanning root", async () => {
+  const { refusedRoot } = await import("./sast.mjs");
+  const files = ["/p/a.py", "/p/a.py.py", "/p/b c.py"];
+  assert.equal(refusedRoot("Invalid scanning root: /p/a.py", files), "/p/a.py");
+  assert.equal(refusedRoot("Invalid scanning root: /p/a.py is a symbolic link.\n  Semgrep skips", files), "/p/a.py");
+  assert.equal(refusedRoot("Invalid scanning root: /p/a.py.py", files), "/p/a.py.py");
+  assert.equal(refusedRoot("Invalid scanning root: /p/b c.py", files), "/p/b c.py");
+  assert.equal(refusedRoot("Invalid scanning root: /p/other.py", files), null);
+  assert.equal(refusedRoot("Rule parse error in rule x: /p/a.py", files), null);
+  assert.equal(refusedRoot("Invalid scanning root: /p/a.pyc", files), null);
+  // Another error whose text happens to put a file's path where the root's would be.
+  assert.equal(refusedRoot("Could not read target: /p/a.py", files), null);
+});
+
 test("a project in a language no rule covers reports nothing", () => {
   const { failures, advisories } = within({ "main.swift": "print(1)\n" }, (d) => sastFailures(d));
   assert.deepEqual({ failures, advisories }, { failures: [], advisories: [] });
@@ -222,6 +353,13 @@ for (let i = 0; i < args.length; i++) {
 const hop = configs.some((c) => { try { return fs.readFileSync(c, "utf8").includes("hop1-"); } catch { return false; } });
 fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.length + "\\n");
 const texts = files.map((f) => fs.readFileSync(f, "utf8"));
+// As semgrep does with a target it will not scan: the whole call fails, naming the first such file.
+// REFUSED_HOP is refused in a helper pass only.
+const refused = files.find((f, i) => texts[i].includes("REFUSED_ROOT") || (hop && texts[i].includes("REFUSED_HOP")));
+if (refused) {
+  process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [{ code: 2, level: "error", type: "SemgrepError", message: "Invalid scanning root: " + refused }] }));
+  process.exit(2);
+}
 const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 if (texts.some((t) => t.includes(hop ? "STALL_HOP" : "STALL_FIRST"))) wait(10000);
 if (!hop && texts.some((t) => t.includes("KILLED_FIRST"))) process.kill(process.pid, "SIGKILL");

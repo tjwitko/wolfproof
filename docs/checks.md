@@ -517,10 +517,17 @@ cpp-httplib, Crow, Drogon.
 `sast` runs Semgrep with this project's own rules. Only the rules that trace data from an HTTP
 request to the dangerous call block. A URL whose scheme and host are fixed in the code, with request
 data only in the path, is not SSRF and is not reported. Neither `.semgrepignore` nor an inline
-`# nosemgrep` hides code from it. Semgrep is given the files in batches, and a batch it does not
-finish in 5 minutes is split and tried again, with smaller batches after it. Files that still do not finish are named, with what
-the rest of the scan found, and the run exits 3
-([troubleshooting](troubleshooting.md)).
+`# nosemgrep` hides code from it. A file that is a symbolic link is scanned as the file it points to,
+once, when that file is in the project and named as code, and a finding is reported at that file.
+This holds for a link into a directory the other checks skip, such as `node_modules` or a declared
+fixture: code the project links to as its own is code it runs, so the linked file is scanned and can
+block. A link to a file outside the project, or to one not named as code, is named as not checked, and
+the run exits 3. A symbolic link to a directory is not walked, as in every other check. Semgrep is
+given the files in batches, and a batch it does not finish in 5 minutes is split and tried again,
+with smaller batches after it. Files that still do not finish are named, with what the rest of the
+scan found, and the run exits 3 ([troubleshooting](troubleshooting.md)). A file Semgrep refuses as a
+target, such as one removed while the gate runs, is named the same way, and the rest of its batch is
+scanned again.
 
 **How it is calibrated.** The [calibration corpus](development.md#the-calibration-corpus) holds the
 rules to known answers at pinned commits:
