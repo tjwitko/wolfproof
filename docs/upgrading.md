@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.21.1
+wolfproof 1.22.0
   terraform-guard  v1.2.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.21.1
-- uses: tjwitko/wolfproof@v1.21.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.0
+- uses: tjwitko/wolfproof@v1.22.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.21.1
+npm install --save-dev github:tjwitko/wolfproof#v1.22.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -1654,9 +1654,9 @@ One finding can go: a helper that overwrites its parameter before the sink (`cmd
 `os.system(cmd)`) was summarised as one that injects it, and a call to it with request data blocked. It
 no longer does. None of the 34 projects had one.
 
-### After v1.21.1
+### In v1.22.0
 
-**After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
+**In v1.22.0: test suites and Go modules below the root are found and run there.** The `tests`
 check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
 and `Gemfile` only at the root, so a project that keeps its services in directories of their own was
 exit 3 on every run: "the tests are Go and there is no go.mod", "there is no pom.xml or build.gradle".
@@ -1687,7 +1687,7 @@ after another, so the longest a `tests` check can take grows with the number of 
 twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
 most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
 
-**After v1.21.1: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
+**In v1.22.0: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
 ran `node --check` on every `.js` file, and a template's `{% … %}` tags fail it. pyload's themes keep
 ten such files under `templates/js/`, and the project blocked on them on every commit; the only way
 past was a fixture marker, which takes the directory out of every check. A file under a `templates/`
@@ -1695,7 +1695,7 @@ directory that `node --check` fails at a template statement tag is now named in 
 syntax-checked, and does not block; one that fails anywhere else is still a syntax error. On pyload the ten are named and its other nine `.js` files are
 checked and pass.
 
-**After v1.21.1: the pre-commit hook lets through, with a warning, a commit that part of the gate
+**In v1.22.0: the pre-commit hook lets through, with a warning, a commit that part of the gate
 this machine lacks could not check.** Under `--pre-commit`, which only the hook passes, a run where
 the only parts that could not run are ones this machine does not have (a scanner, toolchain or test
 runner not installed; the list is in [configuration.md](configuration.md#the-pre-commit-hook)) and
@@ -1713,7 +1713,7 @@ project's configuration names that did not run or answered with anything the gat
 gate that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment.
 
-**After v1.21.1: a blocking finding says how to fix it in the project's own language and
+**In v1.22.0: a blocking finding says how to fix it in the project's own language and
 framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
 path traversal or SSRF finding ends with the safe form in each language it was found in, taken from
 the rules' own samples; an SSRF form adds that the value in the path is checked against an
@@ -1727,14 +1727,14 @@ before the routes and routers it covers; and for Flask it says a check at the to
 confirms the caller is signed in or their credential verifies. A reader matching the old wording of
 those four lines will need to change.
 
-**After v1.21.1: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
+**In v1.22.0: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
 "What the gate blocks on here", ends the stanza: authentication, injection, credentials and
 dependencies, each with the forms it accepts in the languages and frameworks `init` finds in the
 project, the same forms the findings name. A project with no source yet gets the rules without
 forms. `init --upgrade` writes it into an existing stanza, and writes it again after a language is
 added. A copy of the template used elsewhere has a new `{{RULES}}` placeholder to fill or remove.
 
-**After v1.21.1: a symbolic link no longer stops the injection check.** The gate gives Semgrep each
+**In v1.22.0: a symbolic link no longer stops the injection check.** The gate gives Semgrep each
 file by name, and Semgrep refuses a target that is itself a symbolic link ("Invalid scanning root …
 is a symbolic link"). One such file failed the whole call, so a project with a single symlinked
 source file was exit 3, "nothing was checked for injection", with no finding from any file. A file
