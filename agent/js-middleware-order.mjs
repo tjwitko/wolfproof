@@ -27,11 +27,6 @@
 // A `.use` on any other object, in a file nothing loads, or on an app of another framework covers none.
 import path from "path";
 
-// The names taken for authentication middleware, with Hono's `basicAuth` and `bearerAuth` (and
-// express-basic-auth's `basicAuth`). Passport authenticates in `passport.authenticate(...)`;
-// `passport.initialize()` and `passport.session()` set it up and turn no one away.
-export const AUTH_USE_ARG = /(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport\s*\.\s*authenticate|verifyToken|authMiddleware|basicAuth|bearerAuth|\bauth\b)/i;
-
 // A name that ends in "router", "routes", "controller", "api" or "app" is a router or an app, and
 // never middleware unless it is a function of the project's.
 const ROUTER_NAME = /(?:router|routes?|controller|api|app)$/i;
@@ -45,22 +40,47 @@ const unresolvedMiddleware = (name) =>
 // A bare name is authentication middleware by name only when an authentication word starts one of
 // its words: `requireAuth`, `authenticate`, `ensureAuthenticated`, `JWTAuth`, `AUTH_GUARD`. Not
 // `handleUnauthorized`, whose word is "unauthorized", and not an error handler or a logger that
-// mentions authentication: `jwtErrorHandler`, `logAuthenticationAttempts` turn no one away.
+// mentions authentication: `jwtErrorHandler`, `logAuthenticationAttempts` turn no one away, and
+// `extractJwt`, `decodeToken` read a token without checking it, and `optionalAuth`, `auth.optional`
+// let a request without one through.
 const AUTH_WORD = /^(?:auth|authn|authz|authenticat\w*|authoriz\w*|jwt|passport)$/;
-const NOT_A_GUARD_WORD = /^(?:err|errors?|log|logs|logger|logging|audit)$/;
-export function authName(name) {
-  const words = name
+const NOT_A_GUARD_WORD = /^(?:err|errors?|log|logs|logger|logging|audit|extract\w*|decode\w*|optional)$/;
+const wordsOf = (name) =>
+  name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .split(/[\s_$]+/)
     .filter(Boolean)
     .map((w) => w.toLowerCase());
+export function authName(name) {
+  const words = wordsOf(name);
   if (words.some((w) => NOT_A_GUARD_WORD.test(w))) return false;
   if (words.some((w) => AUTH_WORD.test(w))) return true;
   // One lowercase word: an authentication word at its start, or after a verb that asks for one.
   if (words.length === 1) return /^(?:require|ensure|check|is|verify)?(?:auth(?:n|z|enticat\w*|oriz\w*)?|jwt)(?:middleware|guard|required|check)?$/.test(words[0]);
-  // `verifyToken`, `checkToken`: a token checked, which AUTH_USE_ARG names.
+  // `verifyToken`, `checkToken`: a token checked.
   return /^(?:verify|check|validate)(?:jwt|token|session)/i.test(name);
+}
+
+// A call or member, by what it calls (`passport.authenticate`, `auth.required`, `requireAuth`): its
+// last name is authentication middleware by authName, or names no action of its own and the object it
+// is on does (`auth.required`, `jwt.protect`). A name that ends like a router's is never one
+// (`mcpAuthRouter(...)`, `authRouter.routes()`), nor is a router's member. Nothing in it may be an error, log, audit or extraction word
+// (`audit.logAuthorization()`). Of passport only `passport.authenticate` turns anyone away:
+// `passport.initialize()` and `passport.session()` set it up. Hono's and express-basic-auth's
+// `basicAuth` and `bearerAuth` are named by authName; express-jwt's `expressjwt` is one word that
+// names it.
+export function authCallee(callee) {
+  const parts = callee.replace(/^\s*new\s+/, "").replace(/\s+/g, "").split(".");
+  if (parts.some((p) => wordsOf(p).some((w) => NOT_A_GUARD_WORD.test(w)))) return false;
+  const last = parts[parts.length - 1];
+  if (/^passport$/i.test(parts[0])) return parts.length === 2 && last === "authenticate";
+  if (/^expressjwt$/i.test(last)) return true;
+  if (ROUTER_NAME.test(last)) return false;
+  if (authName(last)) return true;
+  if (parts.length < 2) return false;
+  const on = parts[parts.length - 2];
+  return authName(on) && !ROUTER_NAME.test(on);
 }
 
 // A first parameter named for an error: `(err, req, res, next)` is Express's error handler, which runs
@@ -319,13 +339,13 @@ export function middlewareIndex(files) {
   // jwt({...})`), a router or app by nothing, and a name this cannot follow by unresolvedMiddleware.
   const isAuthMiddleware = (rel, arg, depth = 0) => {
     const bare = new RegExp(`^(${IDENT})$`).exec(arg);
-    if (!bare) return AUTH_USE_ARG.test(calleeText(arg));
+    if (!bare) return authCallee(calleeText(arg));
     const name = bare[1];
     const def = definitionOf(byRel.get(rel).text, name);
     const fromValue = (d) => {
       if (ROUTER_NAME.test(name)) return false;
       if (/^(?:new\s|(?:[\w$]+\s*\.\s*)*(?:Router|express|createRouter|Koa|Hono)\s*\()/.test(d.init)) return false;
-      return authName(name) || AUTH_USE_ARG.test(calleeText(d.init));
+      return authName(name) || authCallee(calleeText(d.init));
     };
     if (def === "function") return authName(name) && !ERROR_PARAM.test(firstParamOf(byRel.get(rel).text, name) || "");
     // `const x = require(...)` is an import, followed below like one.

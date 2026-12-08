@@ -622,3 +622,41 @@ test("a name for failure, errors or logging is not authentication middleware how
   const ok = head + "const { requireAuth } = require('./mw');\napp.use(requireAuth);" + tail;
   assert.deepEqual(credits({ "server.js": ok, "mw.js": "exports.requireAuth = function (req, res, next) { next(); };\n" }), { "DELETE /users/:id": before("server.js:5") });
 });
+
+test("a call or member in .use is authentication by what it calls, not by a word anywhere in it", () => {
+  const tail = "\napp.delete('/users/:id', (req, res) => res.end());\n";
+  const head = "const express = require('express');\nconst app = express();\n";
+  const factory = (n) => `function ${n}() { return (req, res, next) => { console.log(req.path); next(); }; }\napp.use(${n}());`;
+  for (const n of ["logAuthenticationAttempts", "unauthorizedHandler", "jwtErrorHandler", "extractJwt", "optionalAuth"]) {
+    assert.deepEqual(credits({ "server.js": head + factory(n) + tail }), { "DELETE /users/:id": null }, `${n}()`);
+  }
+  for (const use of [
+    "const audit = require('./audit');\napp.use(audit.logAuthorization());",
+    "const auth = require('./auth');\napp.use(auth.optional);",
+    "const passport = require('passport');\napp.use(passport.initialize());",
+    "const { mcpAuthRouter } = require('./router');\napp.use(mcpAuthRouter({ issuer: 'x' }));",
+  ]) {
+    assert.deepEqual(credits({ "server.js": head + use + tail }), { "DELETE /users/:id": null }, use);
+  }
+  // Each of these turns a request without credentials away, and stays credited.
+  const guard = "function requireAuth() { return (req, res, next) => { if (!req.user) return res.status(401).end(); next(); }; }\napp.use(requireAuth());";
+  assert.deepEqual(credits({ "server.js": head + guard + tail }), { "DELETE /users/:id": before("server.js:4") }, "requireAuth()");
+  for (const use of [
+    "const passport = require('passport');\napp.use(passport.authenticate('jwt', { session: false }));",
+    "const { expressjwt } = require('express-jwt');\napp.use(expressjwt({ secret: process.env.S, algorithms: ['HS256'] }));",
+    "const jwt = require('express-jwt');\napp.use(jwt({ secret: process.env.S }));",
+    "const auth = require('./auth');\napp.use(auth.required);",
+  ]) {
+    assert.deepEqual(credits({ "server.js": head + use + tail }), { "DELETE /users/:id": before("server.js:4") }, use);
+  }
+});
+
+test("authCallee: the last name, or the object for a member that names no action", async () => {
+  const { authCallee } = await import("./js-middleware-order.mjs");
+  for (const c of ["jwt", "expressjwt", "expressJwt", "passport.authenticate", "passport . authenticate", "requireAuth", "basicAuth", "bearerAuth", "verifyToken", "auth.required", "this.auth.required", "auth.verify", "middlewares.auth", "new AuthGuard", "new jwt"]) {
+    assert.equal(authCallee(c), true, c);
+  }
+  for (const c of ["extractJwt", "decodeJwt", "auth.optional", "optionalAuth", "passport.initialize", "passport.session", "audit.logAuthorization", "unauthorizedHandler", "jwtErrorHandler", "authRouter.routes", "auth.routes", "mcpAuthRouter", "authController.protect", "cors", "router.use", "newsAuthor", "auth[0]"]) {
+    assert.equal(authCallee(c), false, c);
+  }
+});
