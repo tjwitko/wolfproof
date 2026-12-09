@@ -300,10 +300,10 @@ function lineAt(text, index) {
 }
 
 /** Import bindings: name -> { spec, imported } where imported is "default", "*" or a name. */
-function importsOf(text) {
+function importsOf(text, packages = false) {
   const out = new Map();
   const add = (name, spec, imported) => {
-    if (name && spec.startsWith(".")) out.set(name, { spec, imported });
+    if (name && (packages || spec.startsWith("."))) out.set(name, { spec, imported });
   };
   let m;
   const req = new RegExp(`(?:const|let|var)\\s+(${IDENT})\\s*=\\s*require\\s*\\(\\s*(['"])([^'"]+)\\2\\s*\\)(\\.default)?`, "g");
@@ -569,16 +569,47 @@ export function middlewareIndex(files) {
   const COMMON_MIDDLEWARE =
     /^(?:express\.(?:json|urlencoded|static|raw|text)|bodyParser(?:\.\w+)?|cors|helmet|morgan|cookieParser|compression|session|expressSession|cookieSession|csurf|csrf|rateLimit|slowDown|serveStatic|serveFavicon|favicon|methodOverride|responseTime|multer|fileUpload|hpp|xss|mongoSanitize|requestIp|nocache|express\.Router)$/;
   const PATHY = (name) => /^[A-Z][A-Z0-9_]*$/.test(name) || /(?:path|prefix|base|url|root|route|mount)$/i.test(name);
-  // A name bound to a package's default export: `import cors from 'cors'`, `const cors = require('cors')`.
-  // Middleware everyone uses is middleware by its name only when it is bound so, and not when it is
-  // destructured or imported from the project.
-  const packageDefault = (text, name) => {
-    const n = name.replace(/\$/g, "\\$");
-    const spec = (re) => (re.exec(text) || [])[2];
-    const s =
-      spec(new RegExp(`(?:^|[^\\w$.])import\\s+${n}\\s*(?:,\\s*\\{[^}]{0,300}\\}\\s*)?from\\s*(['"])([^'"\\n]{1,300})\\1`)) ||
-      spec(new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+${n}\\s*=\\s*require\\s*\\(\\s*(['"])([^'"\\n]{1,300})\\1\\s*\\)`));
-    return Boolean(s) && !/^(?:\.|\/|[@~]\/)/.test(s);
+  // Middleware everyone uses is middleware by its name, or by the name its call or member starts with
+  // (`cors`, `cors()`, `bodyParser.json()`), only when that name is imported or required from a
+  // package that exports it. From any other package, the project, or a path alias it is read like any
+  // other name.
+  const COMMON_PACKAGES = new Map(
+    Object.entries({
+      express: ["express"],
+      bodyParser: ["body-parser", "koa-bodyparser", "@koa/bodyparser"],
+      cors: ["cors", "@koa/cors", "kcors", "hono/cors"],
+      helmet: ["helmet", "koa-helmet"],
+      morgan: ["morgan", "koa-morgan"],
+      cookieParser: ["cookie-parser"],
+      compression: ["compression"],
+      session: ["express-session", "koa-session", "cookie-session"],
+      expressSession: ["express-session"],
+      cookieSession: ["cookie-session"],
+      csurf: ["csurf"],
+      csrf: ["csurf", "koa-csrf"],
+      rateLimit: ["express-rate-limit", "koa-ratelimit"],
+      slowDown: ["express-slow-down"],
+      serveStatic: ["serve-static", "koa-static"],
+      serveFavicon: ["serve-favicon"],
+      favicon: ["serve-favicon", "koa-favicon"],
+      methodOverride: ["method-override"],
+      responseTime: ["response-time", "koa-response-time"],
+      multer: ["multer", "@koa/multer"],
+      fileUpload: ["express-fileupload"],
+      hpp: ["hpp"],
+      xss: ["xss-clean"],
+      mongoSanitize: ["express-mongo-sanitize"],
+      requestIp: ["request-ip"],
+      nocache: ["nocache"],
+    })
+  );
+  const packageImportsOf = new Map();
+  const commonFromPackage = (rel, callee) => {
+    if (!COMMON_MIDDLEWARE.test(callee)) return false;
+    if (!packageImportsOf.has(rel)) packageImportsOf.set(rel, importsOf(byRel.get(rel).text, true));
+    const root = callee.split(".")[0];
+    const imp = packageImportsOf.get(rel).get(root);
+    return Boolean(imp) && (COMMON_PACKAGES.get(root) || []).includes(imp.spec);
   };
   // A name imported from a file this reads, which exports a function under it.
   const importedFunction = (rel, name) => {
@@ -600,7 +631,7 @@ export function middlewareIndex(files) {
       const def = definitionOf(byRel.get(rel).text, m[1]);
       if (def && def !== "function" && depth < 2 && /^['"`[]/.test(def.init)) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
       if (def === "function") return null;
-      if (COMMON_MIDDLEWARE.test(m[1]) && packageDefault(byRel.get(rel).text, m[1])) return null;
+      if (commonFromPackage(rel, m[1])) return null;
       if (PATHY(m[1])) return [UNREAD];
       // A value made here by something that is not middleware: `const p = path.join('/', 'admin')`.
       if (def && depth < 2 && !isAuthMiddleware(rel, m[1]) && !routerArg(rel, m[1])) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
@@ -615,7 +646,7 @@ export function middlewareIndex(files) {
     // it may be a path built at run time (`path.join('/', 'admin')`, `getPrefix()`,
     // `config.get('prefix')`, `settings.adminPath`), and the middleware after it covers what that path
     // covers, which this cannot read.
-    if (isAuthMiddleware(rel, arg) || routerArg(rel, arg) || FUNCTION_LITERAL.test(arg) || COMMON_MIDDLEWARE.test(calleeText(arg).replace(/\s+/g, ""))) return null;
+    if (isAuthMiddleware(rel, arg) || routerArg(rel, arg) || FUNCTION_LITERAL.test(arg) || commonFromPackage(rel, calleeText(arg).replace(/\s+/g, ""))) return null;
     return [UNREAD];
   };
 

@@ -497,7 +497,7 @@ test("middleware imported from where this cannot follow, before a router in the 
   }
 });
 
-test("a name made elsewhere, first in a .use of two or more, is a path this cannot read unless it is middleware, and a common one only from its package", () => {
+test("a name made elsewhere, first in a .use of two or more, is a path this cannot read unless it is middleware, and a common one only from a package that exports it", () => {
   const head = "import express from 'express';\n";
   const tail = "const app = express();\n" + REQUIRE_AUTH;
   const del = "app.delete('/users/:id', (req, res) => res.sendStatus(204));\n";
@@ -513,6 +513,13 @@ test("a name made elsewhere, first in a .use of two or more, is a path this cann
     ["import cors from '@/cors';\n", "app.use(cors, requireAuth);", {}],
     ["import cors from '/srv/app/cors';\n", "app.use(cors, requireAuth);", {}],
     ["import admin from 'site-config';\n", "app.use(admin, requireAuth);", {}],
+    // A common name, or a call of one, from a package that does not export that middleware.
+    ["import cors from 'site-config';\n", "app.use(cors, requireAuth);", {}],
+    ["import cors from '@app/paths';\n", "app.use(cors, requireAuth);", {}],
+    ["", "app.use(express.mountPath, requireAuth);", {}],
+    ["import { helmet } from '@app/paths';\n", "app.use(helmet(), requireAuth);", {}],
+    ["import cors from './cors';\n", "app.use(cors(), requireAuth);", { "cors.ts": "export default function cors() { return '/cors'; }\n" }],
+    ["const bodyParser = require('./parsers');\n", "app.use(bodyParser.json(), requireAuth);", { "parsers.js": "module.exports = { json: () => '/json' };\n" }],
     ["import cfg from './cfg';\n", "const { cors } = cfg;\napp.use(cors, requireAuth);", { "cfg.ts": "export default { cors: '/cors' };\n" }],
   ]) {
     assert.deepEqual(credits({ "server.ts": head + imports + tail + use + "\n" + del, ...extra }), { "DELETE /users/:id": null }, use);
@@ -524,6 +531,10 @@ test("a name made elsewhere, first in a .use of two or more, is a path this cann
     ["const cors = require('cors');\n", "app.use(cors, requireAuth);", {}],
     ["import cors from '@koa/cors';\n", "app.use(cors, requireAuth);", {}],
     ["import helmet, { contentSecurityPolicy } from 'helmet';\n", "app.use(helmet, requireAuth);", {}],
+    ["import { cors } from 'hono/cors';\n", "app.use(cors(), requireAuth);", {}],
+    ["const bodyParser = require('body-parser');\n", "app.use(bodyParser.json(), requireAuth);", {}],
+    ["", "app.use(express.json(), requireAuth);", {}],
+    ["import rateLimit from 'express-rate-limit';\n", "app.use(rateLimit({ windowMs: 1000 }), requireAuth);", {}],
     ["import { authMiddleware } from '@/middleware/auth';\nimport { rateLimiter } from '@/middleware/limits';\n", "app.use(authMiddleware, rateLimiter);", {}],
   ]) {
     const at = `server.ts:${(head + imports + tail).split("\n").length + use.split("\n").length - 1}`;
