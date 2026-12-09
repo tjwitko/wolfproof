@@ -497,7 +497,7 @@ test("middleware imported from where this cannot follow, before a router in the 
   }
 });
 
-test("a name made elsewhere, first in a .use of two or more, is a path this cannot read unless it is middleware", () => {
+test("a name made elsewhere, first in a .use of two or more, is a path this cannot read unless it is middleware, and a common one only from its package", () => {
   const head = "import express from 'express';\n";
   const tail = "const app = express();\n" + REQUIRE_AUTH;
   const del = "app.delete('/users/:id', (req, res) => res.sendStatus(204));\n";
@@ -506,6 +506,14 @@ test("a name made elsewhere, first in a .use of two or more, is a path this cann
     ["import { admin } from './config';\n", "app.use(admin, requireAuth);", { "config.ts": "export const admin = '/admin';\n" }],
     ["import { admin } from '@/config';\n", "app.use(admin, requireAuth);", {}],
     ["import cfg from './cfg';\n", "const { scope } = cfg;\napp.use(scope, requireAuth);", { "cfg.ts": "export default { scope: '/admin' };\n" }],
+    // Named like middleware everyone uses, and bound to a path of the project's or a path alias.
+    ["const { cors } = require('./paths');\n", "app.use(cors, requireAuth);", { "paths.js": "module.exports = { cors: '/cors' };\n" }],
+    ["import { helmet } from './paths';\n", "app.use(helmet, requireAuth);", { "paths.ts": "export const helmet = '/helmet';\n" }],
+    ["import cors from './cors';\n", "app.use(cors, requireAuth);", { "cors.ts": "export default '/cors';\n" }],
+    ["import cors from '@/cors';\n", "app.use(cors, requireAuth);", {}],
+    ["import cors from '/srv/app/cors';\n", "app.use(cors, requireAuth);", {}],
+    ["import admin from 'site-config';\n", "app.use(admin, requireAuth);", {}],
+    ["import cfg from './cfg';\n", "const { cors } = cfg;\napp.use(cors, requireAuth);", { "cfg.ts": "export default { cors: '/cors' };\n" }],
   ]) {
     assert.deepEqual(credits({ "server.ts": head + imports + tail + use + "\n" + del, ...extra }), { "DELETE /users/:id": null }, use);
   }
@@ -513,6 +521,9 @@ test("a name made elsewhere, first in a .use of two or more, is a path this cann
   for (const [imports, use, extra] of [
     ["import { logRequests } from './log';\n", "app.use(logRequests, requireAuth);", { "log.ts": "export function logRequests(req, res, next) { console.log(req.url); next(); }\n" }],
     ["import cors from 'cors';\n", "app.use(cors, requireAuth);", {}],
+    ["const cors = require('cors');\n", "app.use(cors, requireAuth);", {}],
+    ["import cors from '@koa/cors';\n", "app.use(cors, requireAuth);", {}],
+    ["import helmet, { contentSecurityPolicy } from 'helmet';\n", "app.use(helmet, requireAuth);", {}],
     ["import { authMiddleware } from '@/middleware/auth';\nimport { rateLimiter } from '@/middleware/limits';\n", "app.use(authMiddleware, rateLimiter);", {}],
   ]) {
     const at = `server.ts:${(head + imports + tail).split("\n").length + use.split("\n").length - 1}`;

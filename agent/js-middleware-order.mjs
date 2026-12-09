@@ -569,6 +569,17 @@ export function middlewareIndex(files) {
   const COMMON_MIDDLEWARE =
     /^(?:express\.(?:json|urlencoded|static|raw|text)|bodyParser(?:\.\w+)?|cors|helmet|morgan|cookieParser|compression|session|expressSession|cookieSession|csurf|csrf|rateLimit|slowDown|serveStatic|serveFavicon|favicon|methodOverride|responseTime|multer|fileUpload|hpp|xss|mongoSanitize|requestIp|nocache|express\.Router)$/;
   const PATHY = (name) => /^[A-Z][A-Z0-9_]*$/.test(name) || /(?:path|prefix|base|url|root|route|mount)$/i.test(name);
+  // A name bound to a package's default export: `import cors from 'cors'`, `const cors = require('cors')`.
+  // Middleware everyone uses is middleware by its name only when it is bound so, and not when it is
+  // destructured or imported from the project.
+  const packageDefault = (text, name) => {
+    const n = name.replace(/\$/g, "\\$");
+    const spec = (re) => (re.exec(text) || [])[2];
+    const s =
+      spec(new RegExp(`(?:^|[^\\w$.])import\\s+${n}\\s*(?:,\\s*\\{[^}]{0,300}\\}\\s*)?from\\s*(['"])([^'"\\n]{1,300})\\1`)) ||
+      spec(new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+${n}\\s*=\\s*require\\s*\\(\\s*(['"])([^'"\\n]{1,300})\\1\\s*\\)`));
+    return Boolean(s) && !/^(?:\.|\/|[@~]\/)/.test(s);
+  };
   // A name imported from a file this reads, which exports a function under it.
   const importedFunction = (rel, name) => {
     const imp = infoOf(rel).imports.get(name);
@@ -589,14 +600,14 @@ export function middlewareIndex(files) {
       const def = definitionOf(byRel.get(rel).text, m[1]);
       if (def && def !== "function" && depth < 2 && /^['"`[]/.test(def.init)) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
       if (def === "function") return null;
+      if (COMMON_MIDDLEWARE.test(m[1]) && packageDefault(byRel.get(rel).text, m[1])) return null;
       if (PATHY(m[1])) return [UNREAD];
       // A value made here by something that is not middleware: `const p = path.join('/', 'admin')`.
       if (def && depth < 2 && !isAuthMiddleware(rel, m[1]) && !routerArg(rel, m[1])) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
       // A name made elsewhere (imported, destructured, a parameter) is middleware when it is
-      // authentication middleware, a router, a function another file exports, or middleware everyone
-      // uses. Otherwise it may be a path (`import { admin } from './config'`), and what follows it
+      // authentication middleware, a router, or a function another file exports. Otherwise it may be a path (`import { admin } from './config'`), and what follows it
       // covers only that path.
-      if (isAuthMiddleware(rel, m[1]) || routerArg(rel, m[1]) || importedFunction(rel, m[1]) || COMMON_MIDDLEWARE.test(m[1])) return null;
+      if (isAuthMiddleware(rel, m[1]) || routerArg(rel, m[1]) || importedFunction(rel, m[1])) return null;
       return [UNREAD];
     }
     // Anything else first in a call of two or more arguments is middleware only when it is

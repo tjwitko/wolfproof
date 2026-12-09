@@ -92,7 +92,8 @@ the mount itself (`app.use('/api', requireAuth, api)`). A path given to `.use` l
 routes under that path. A name first in a `.use` of two or more arguments that is made elsewhere,
 such as one imported or destructured (`app.use(admin, requireAuth)`), is a path that cannot be read,
 and the middleware after it counts for no route, unless the name is authentication middleware, a
-router, a function another file exports, or middleware everyone uses (`cors`). A router mounted more than once counts as protected only when every mount
+router, a function another file exports, or middleware everyone uses bound to its package
+(`import cors from 'cors'`, `const cors = require('cors')`). A router mounted more than once counts as protected only when every mount
 is. Mounts are followed across files through `require` and `import`, and a function another file
 exports and is called with the app (`require('./routes')(app)`, `setupAuth(app)`) is placed where it
 is called. Between two files, the file that creates the app runs first: its `.use` comes before
