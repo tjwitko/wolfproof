@@ -62,7 +62,17 @@ Telling an agent to "run the gate" is not enough; a model that runs it and then 
 as a pass has satisfied the letter of that. [`templates/AGENTS.md.tmpl`](../templates/AGENTS.md.tmpl)
 is the stanza these runs used, and each paragraph in it exists because a run did the thing it
 forbids. `wolfproof init` appends it to `AGENTS.md`. To use it elsewhere — `CLAUDE.md` or a system
-prompt — copy it and replace `{{VALIDATE_COMMAND}}` with the command above.
+prompt — copy it and replace `{{VALIDATE_COMMAND}}` with the command above, and `{{RULES}}` with
+the section `init` writes there, or remove it.
+
+That section, "What the gate blocks on here", is what a builder otherwise meets only as a finding:
+every endpoint requires a caller identity; request data never builds a query, a shell command, a
+file path or an outbound host; no credential in the source; no dependency with a known high or
+critical vulnerability. Under each it names the accepted forms in the languages and frameworks
+`init` finds in the project, and no others — Flask's `@login_required`, Gin's
+`r.GET(path, AuthRequired(), handler)`, Go's `db.Query("... = $1", name)`. They are the forms the
+findings name, held by tests to forms the checks accept. `init` reads the project each time it
+writes the stanza, so after adding a language, `wolfproof init --upgrade` names it.
 
 The four paragraphs that earn their place:
 

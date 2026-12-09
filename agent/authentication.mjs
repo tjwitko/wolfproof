@@ -641,7 +641,7 @@ const pythonAdapter = {
     FastAPI:
       "a dependency that authenticates, on the route (`Depends(get_current_user)`) or on the app or router (`dependencies=[...]`), or a credential header the handler verifies",
     Flask:
-      "`@login_required` (Flask-Login) under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view (`abort(401)`)",
+      "`@login_required` (Flask-Login) under the route decorator, a `before_request` hook that refuses a caller who is not signed in, or a check at the top of the view that the caller is signed in or that their credential verifies, answering `abort(401)` otherwise",
   },
   // A route decorator on a class (flask-restx's `@ns.route` on a Resource; only Flask's extensions
   // put one there) is judged by none of the class's methods, so the function-view advice -- a
@@ -1141,9 +1141,12 @@ const jsAdapter = {
   // string is source text in a file this same check may walk, and a quoted path followed by a
   // comma is exactly what JS_ROUTE_RE matches. Documenting a route shape must not declare one.
   idiom:
-    "middleware on the route (`app.post(path, requireAuth, handler)`), an app-wide `app.use(requireAuth)`, a Fastify `preHandler`/`onRequest` hook, or a NestJS `@UseGuards(...)`",
+    "middleware on the route (`app.post(path, requireAuth, handler)`), an app-wide `app.use(requireAuth)` registered before the routes and routers it covers, a Fastify `preHandler`/`onRequest` hook, or a NestJS `@UseGuards(...)`",
   idioms: {
-    Express: "middleware on the route (`app.post(path, requireAuth, handler)`) or an app-wide `app.use(requireAuth)`",
+    // Express runs middleware in the order it is registered: an `app.use(requireAuth)` after
+    // `app.use(prefix, router)` never runs for that router's routes.
+    Express:
+      "middleware on the route (`app.post(path, requireAuth, handler)`), or an app-wide `app.use(requireAuth)` registered before the routes and routers it covers (`app.use(requireAuth)`, then `app.use(prefix, router)`)",
     Fastify:
       "a `preHandler` or `onRequest` hook on the route, or an app-wide `onRequest` hook given a named authentication function",
     NestJS: "`@UseGuards(...)` on the controller class or on the route's method",
@@ -1322,11 +1325,36 @@ const jsAdapter = {
 const GO_ROUTE_RE =
   /\b(\w+)\s*\.\s*(Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE|HandleFunc|Handle)\s*\(\s*"(\/[^"]*)"\s*,/g;
 
+// By the import path. net/http is not one of these: a Gin or chi file imports it as well.
+const GO_FRAMEWORKS = [
+  ["Gin", /"github\.com\/gin-gonic\/gin"/],
+  ["Echo", /"github\.com\/labstack\/echo(?:\/v\d+)?"/],
+  ["chi", /"github\.com\/go-chi\/chi(?:\/v\d+)?"/],
+  ["gorilla/mux", /"github\.com\/gorilla\/mux"/],
+];
+
+// Verifying the credential, not finding the header: a handler that only checks the header is there,
+// or compares a shared token with `!=`, is not what this advice should lead to.
+const GO_HANDLER_CHECK =
+  "a check at the top of the handler that verifies the `Authorization` credential (a signature or session lookup, or `subtle.ConstantTimeCompare` for a shared token) and answers `http.StatusUnauthorized` otherwise";
+
 const goAdapter = {
   name: "Go",
   extensions: [".go"],
   comments: C_COMMENTS,
-  idiom: "middleware in the route's chain, or a router-wide `Use(...)` that verifies the caller",
+  idiom:
+    `the handler wrapped in authentication middleware (\`http.Handle(path, requireAuth(handler))\`), a router-wide \`Use(...)\` that verifies the caller, or ${GO_HANDLER_CHECK}`,
+  // Each form named here is one this check credits; agent/authentication.test.mjs follows each and
+  // checks the route then passes. Plain net/http is the default above: every framework's files
+  // import it too, so it does not name a framework.
+  idioms: {
+    Gin: "middleware in the route's chain (`r.GET(path, AuthRequired(), handler)`), or a router-wide `r.Use(AuthRequired())` registered before the routes",
+    Echo: "middleware in the route's chain (`e.GET(path, handler, requireAuth)`), or a router-wide `e.Use(requireAuth)`",
+    chi: `a router-wide \`r.Use(RequireAuth)\` before the routes, or ${GO_HANDLER_CHECK}`,
+    "gorilla/mux":
+      `a router-wide \`r.Use(AuthMiddleware)\`, or ${GO_HANDLER_CHECK}`,
+  },
+  frameworkOf: (text, texts) => frameworkIn(text, texts, GO_FRAMEWORKS),
   family: "brace",
   handlerBodies(r, all) {
     return routeHandlerBodies(r, all);
@@ -1406,7 +1434,8 @@ const javaAdapter = {
   name: "Java",
   extensions: [".java"],
   comments: C_COMMENTS,
-  idiom: "`@PreAuthorize`/`@Secured` on the handler, or a `SecurityFilterChain` requiring authentication",
+  idiom:
+    "`@PreAuthorize`/`@Secured` on the handler or its class, or a `SecurityFilterChain` whose `authorizeHttpRequests` covers the route's path with `.authenticated()` (`.anyRequest().authenticated()` covers every path)",
 
   routes(text) {
     const lines = text.split("\n");
@@ -1953,6 +1982,31 @@ function comparisonFindings(report, reviews = []) {
     );
   }
   return { failures: timing, reviewed, located, blockingIds: kept.map((i) => i.id) };
+}
+
+/**
+ * The fix this check would name, per language it reads in the project and per framework each
+ * language's files are written in: what `wolfproof init` writes into AGENTS.md, so the rule is met
+ * before the code is written. A framework is the one a route was read under, or one a file names;
+ * a language with neither gets its general fix.
+ */
+export function authenticationAdvice(projectDir) {
+  const { byAdapter } = sourcesByAdapter(projectDir);
+  const report = checkAuthentication(projectDir);
+  const out = [];
+  for (const adapter of ADAPTERS) {
+    const files = byAdapter.get(adapter);
+    if (!files?.length) continue;
+    const texts = files.map((f) => f.text);
+    const frameworks = new Set(report.routes.filter((r) => r.language === adapter.name && r.framework).map((r) => r.framework));
+    for (const f of files) {
+      const fw = adapter.frameworkOf?.(f.text, texts);
+      if (fw) frameworks.add(fw);
+    }
+    if (!frameworks.size) out.push({ language: adapter.name, framework: null, idiom: adapter.idiom });
+    for (const fw of frameworks) out.push({ language: adapter.name, framework: fw, idiom: adapter.idioms?.[fw] || adapter.idiom });
+  }
+  return out;
 }
 
 /** Blocking failures for the gate. */

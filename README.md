@@ -44,7 +44,7 @@ agent, and it works the same on code people wrote.
 ## Quickstart
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.21.1
+npm install --save-dev github:tjwitko/wolfproof#v1.22.0
 echo "Build an HTTP service. Ship tests someone else can run." > task.txt   # the requirements, in prose
 ./node_modules/.bin/wolfproof init --hook --task task.txt                   # agent instructions + pre-commit hook
 ./node_modules/.bin/wolfproof . task.txt                                    # the verdict
@@ -61,7 +61,7 @@ network request. `npx` looks up a missing command on the public registry and, in
 non-interactive shell, installs whatever it finds without asking.
 [Why this matters](docs/upgrading.md#notes-from-earlier-versions).
 
-To track `main` instead of a release, drop the `#v1.21.1`. `main` moves.
+To track `main` instead of a release, drop the `#v1.22.0`. `main` moves.
 
 ---
 
@@ -181,7 +181,9 @@ build on each other.
 
 - **`.mcp.json`**, so the agent can call the four controls as tools while it works, for quick
   feedback on what it just wrote.
-- **A stanza in `AGENTS.md`** that tells it to run the gate, and how to report what it finds.
+- **A stanza in `AGENTS.md`** that tells it to run the gate, how to report what it finds, and what
+  the gate blocks on, with the forms each rule accepts in the languages and frameworks found in
+  the project.
 
 The agent can choose whether to call a tool, so the tools are only there for its own benefit. Across
 four runs of one task, a model called `terraform_plan` 3, 1, 4 and 0 times, and never called
@@ -212,9 +214,9 @@ blocks, the gate run by the hook prints a `WARNING` and exits 0, so the commit g
 carry work those checks never judged.** CI runs the same gate without `--pre-commit` and exits 3 on
 the same tree, so it is caught at the pull request, not at the commit. The JSON report's verdict does not
 move: `exitCode` is still 3, beside `processExit: 0` and `localWarning: true`. CI must not pass
-`--pre-commit`; the gate warns when it sees `CI` or `GITHUB_ACTIONS` set. Everything else that could not run blocks in the hook as it does in CI, with exit 3: a
+`--pre-commit`; where `CI` or `GITHUB_ACTIONS` is set, the gate ignores the flag for the verdict and says so. Everything else that could not run blocks in the hook as it does in CI, with exit 3: a
 file too large to read, a scan that timed out, a suite that did not finish, a check that crashed, a
-control the project's configuration names, a configuration the gate cannot read, a gate that fails
+control the project's configuration names that did not run or answered with anything the gate could not use, a configuration the gate cannot read, a gate that fails
 itself and, as before, a gate that is not installed. Factory mode refuses `--pre-commit`.
 
 `git commit --no-verify` is the deliberate way past, and unlike deleting the hook it leaves a trace.
@@ -246,9 +248,9 @@ jobs:
       - run: npm ci --ignore-scripts
 
       # The scanners, at the versions this release was tested with, each checked after install.
-      - uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.21.1
+      - uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.0
 
-      - uses: tjwitko/wolfproof@v1.21.1
+      - uses: tjwitko/wolfproof@v1.22.0
         with:
           project: .
           task-file: task.txt

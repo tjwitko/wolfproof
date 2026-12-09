@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.21.1
+wolfproof 1.22.0
   terraform-guard  v1.2.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.21.1
-- uses: tjwitko/wolfproof@v1.21.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.0
+- uses: tjwitko/wolfproof@v1.22.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.21.1
+npm install --save-dev github:tjwitko/wolfproof#v1.22.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -1654,9 +1654,9 @@ One finding can go: a helper that overwrites its parameter before the sink (`cmd
 `os.system(cmd)`) was summarised as one that injects it, and a call to it with request data blocked. It
 no longer does. None of the 34 projects had one.
 
-### After v1.21.1
+### In v1.22.0
 
-**After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
+**In v1.22.0: test suites and Go modules below the root are found and run there.** The `tests`
 check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
 and `Gemfile` only at the root, so a project that keeps its services in directories of their own was
 exit 3 on every run: "the tests are Go and there is no go.mod", "there is no pom.xml or build.gradle".
@@ -1687,7 +1687,7 @@ after another, so the longest a `tests` check can take grows with the number of 
 twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
 most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
 
-**After v1.21.1: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
+**In v1.22.0: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
 ran `node --check` on every `.js` file, and a template's `{% … %}` tags fail it. pyload's themes keep
 ten such files under `templates/js/`, and the project blocked on them on every commit; the only way
 past was a fixture marker, which takes the directory out of every check. A file under a `templates/`
@@ -1695,7 +1695,7 @@ directory that `node --check` fails at a template statement tag is now named in 
 syntax-checked, and does not block; one that fails anywhere else is still a syntax error. On pyload the ten are named and its other nine `.js` files are
 checked and pass.
 
-**After v1.21.1: the pre-commit hook lets through, with a warning, a commit that part of the gate
+**In v1.22.0: the pre-commit hook lets through, with a warning, a commit that part of the gate
 this machine lacks could not check.** Under `--pre-commit`, which only the hook passes, a run where
 the only parts that could not run are ones this machine does not have (a scanner, toolchain or test
 runner not installed; the list is in [configuration.md](configuration.md#the-pre-commit-hook)) and
@@ -1704,14 +1704,55 @@ and catches it: the Action, the stanza's command and factory mode exit 3 on the 
 report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
 list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
 Every report now carries `processExit`, equal to `exitCode` except in that case. Only the git hook
-passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
-`GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
+passes `--pre-commit`; CI must not, and where `CI` or `GITHUB_ACTIONS` is set the gate ignores the
+flag for the verdict, exits 3 as CI does, and says so on stderr. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
 the hook is not a clean commit; `init --upgrade` writes it. Still
 blocked in the hook with exit 3, as in CI: everything else that could not run (a file too large to
 read, a scan that timed out, a suite that did not finish, a check that crashed, a control the
-project's configuration names), a blocking finding, a configuration the gate could not read, and a
+project's configuration names that did not run or answered with anything the gate could not use), a blocking finding, a configuration the gate could not read, and a
 gate that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment.
+
+**In v1.22.0: a blocking finding says how to fix it in the project's own language and
+framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
+path traversal or SSRF finding ends with the safe form in each language it was found in, taken from
+the rules' own samples; an SSRF form adds that the value in the path is checked against an
+allow-list. A dependency finding ends with the version that fixes each package, and a
+secret finding with each credential's file and line and secret-guard's remedy: both were cut off
+before, where the control's answer ran past 1,200 characters. The authentication finding names the
+form for Gin, Echo, chi or gorilla/mux, or plain `net/http`, where it named Go middleware in
+general, and says the check in a handler verifies the credential; for Java it names the
+`SecurityFilterChain` rule that covers the route; for Express it says app-wide middleware goes
+before the routes and routers it covers; and for Flask it says a check at the top of the view
+confirms the caller is signed in or their credential verifies. A reader matching the old wording of
+those four lines will need to change.
+
+**In v1.22.0: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
+"What the gate blocks on here", ends the stanza: authentication, injection, credentials and
+dependencies, each with the forms it accepts in the languages and frameworks `init` finds in the
+project, the same forms the findings name. A project with no source yet gets the rules without
+forms. `init --upgrade` writes it into an existing stanza, and writes it again after a language is
+added. A copy of the template used elsewhere has a new `{{RULES}}` placeholder to fill or remove.
+
+**In v1.22.0: a symbolic link no longer stops the injection check.** The gate gives Semgrep each
+file by name, and Semgrep refuses a target that is itself a symbolic link ("Invalid scanning root …
+is a symbolic link"). One such file failed the whole call, so a project with a single symlinked
+source file was exit 3, "nothing was checked for injection", with no finding from any file. A file
+deleted while the gate ran did the same. Now a link to a file in the project, named as code, is
+scanned as that file, once, and a finding is reported there. A link into `node_modules`, `vendor` or a
+declared fixture counts the same way, so the linked file can block. A link to a file outside the
+project, or to one not named as code, is named on its own line as not checked, and the run still
+exits 3 on it alone. A file Semgrep refuses for any other reason is named the same way, and the rest
+of the project is scanned. A symbolic link to a directory is still not walked.
+
+| The project | v1.21.1 | now |
+|---|---|---|
+| `link.py -> app.py` beside `app.py` | **exit 3**, nothing checked for injection | `app.py` scanned once; its findings block |
+| `lib.py -> node_modules/x/lib.py` | **exit 3** | the linked file is scanned and reported at `node_modules/x/lib.py` |
+| `shared.py -> /elsewhere/shared.py` | **exit 3**, nothing checked | **exit 3**, `shared.py` named; the rest scanned and reported |
+| `public/sw.js -> packs/sw.js`, with `packs/` not built (mastodon) | skipped | skipped |
+
+A project that was exit 3 here can now pass, or block on what the scan finds.
 
 ## Keeping current
 

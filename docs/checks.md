@@ -65,6 +65,9 @@ listed.
 The finding names the fix for the framework each open route is written in, and only forms this
 check credits. A Flask route on a class is told about a `before_request` hook, on the app or on the
 blueprint its `Api` is mounted on, since a check in its methods or a decorator on one is not read.
+A Go route is told the form for Gin, Echo, chi or gorilla/mux when its file imports one, and plain
+`net/http` otherwise; an Express one, that app-wide middleware goes before the routes and routers
+it covers, since Express runs middleware in the order it is registered.
 
 **Covers:** Python (FastAPI, Flask), JavaScript/TypeScript (Express, Fastify, NestJS), Go
 (`net/http`, chi, gin, echo, gorilla), Java (Spring), Ruby (Sinatra), C# (ASP.NET Core
@@ -562,10 +565,24 @@ cpp-httplib, Crow, Drogon.
 `sast` runs Semgrep with this project's own rules. Only the rules that trace data from an HTTP
 request to the dangerous call block. A URL whose scheme and host are fixed in the code, with request
 data only in the path, is not SSRF and is not reported. Neither `.semgrepignore` nor an inline
-`# nosemgrep` hides code from it. Semgrep is given the files in batches, and a batch it does not
-finish in 5 minutes is split and tried again, with smaller batches after it. Files that still do not finish are named, with what
-the rest of the scan found, and the run exits 3
-([troubleshooting](troubleshooting.md)).
+`# nosemgrep` hides code from it. A file that is a symbolic link is scanned as the file it points to,
+once, when that file is in the project and named as code, and a finding is reported at that file.
+This holds for a link into a directory the other checks skip, such as `node_modules` or a declared
+fixture: code the project links to as its own is code it runs, so the linked file is scanned and can
+block. A link to a file outside the project, or to one not named as code, is named as not checked, and
+the run exits 3. A symbolic link to a directory is not walked, as in every other check. Semgrep is
+given the files in batches, and a batch it does not finish in 5 minutes is split and tried again,
+with smaller batches after it. Files that still do not finish are named, with what the rest of the
+scan found, and the run exits 3 ([troubleshooting](troubleshooting.md)). A file Semgrep refuses as a
+target, such as one removed while the gate runs, is named the same way, and the rest of its batch is
+scanned again.
+
+A finding of SQL injection, command injection, path traversal or SSRF ends with the safe form in
+each language it was found in: `db.Query("... = $1", name)` for Go's SQL, for example. Each form
+is the line the rule's own samples (`agent/sast-samples`) mark as one it does not flag. An SSRF
+form fixes the host, and request data in the path still chooses the path and query on it, so each
+adds that the value is checked against an allow-list, and names the standard library's encoding
+where there is one.
 
 **How it is calibrated.** The [calibration corpus](development.md#the-calibration-corpus) holds the
 rules to known answers at pinned commits:
@@ -580,7 +597,8 @@ rules to known answers at pinned commits:
 
 Control: dep-audit (`osv-scanner`).
 
-**Blocks on:** high or critical CVEs; a manifest that declares dependencies with no lockfile the
+**Blocks on:** high or critical CVEs, with the version that fixes each package on the finding's
+last line; a manifest that declares dependencies with no lockfile the
 scanner can read. A lockfile covers the manifest beside it, and one in a directory above it only
 where that directory names the manifest's as a member of its workspace: `workspaces` in its
 `package.json` or `packages` in `pnpm-workspace.yaml` for npm, yarn, pnpm and bun, and
@@ -747,7 +765,8 @@ applicable" for dependencies.
 Control: secret-guard (`gitleaks`).
 
 **Blocks on:** credentials hardcoded in any file; a credential-named value assembled from literals —
-split, joined, reversed, base64- or hex-encoded.
+split, joined, reversed, base64- or hex-encoded. Where secret-guard's answer is too long to show
+whole, the finding still ends with each credential's file and line, and secret-guard's remedy.
 
 **Covers:** every file; assembly detection in Python, JavaScript/TypeScript, Go, Java, Ruby, C#,
 Rust, PHP, Kotlin.
