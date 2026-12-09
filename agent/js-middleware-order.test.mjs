@@ -497,6 +497,50 @@ test("middleware imported from where this cannot follow, before a router in the 
   }
 });
 
+test("a name made elsewhere, first in a .use of two or more, is a path this cannot read unless it is middleware", () => {
+  const head = "import express from 'express';\n";
+  const tail = "const app = express();\n" + REQUIRE_AUTH;
+  const del = "app.delete('/users/:id', (req, res) => res.sendStatus(204));\n";
+  // A path: what follows it covers only that path.
+  for (const [imports, use, extra] of [
+    ["import { admin } from './config';\n", "app.use(admin, requireAuth);", { "config.ts": "export const admin = '/admin';\n" }],
+    ["import { admin } from '@/config';\n", "app.use(admin, requireAuth);", {}],
+    ["import cfg from './cfg';\n", "const { scope } = cfg;\napp.use(scope, requireAuth);", { "cfg.ts": "export default { scope: '/admin' };\n" }],
+  ]) {
+    assert.deepEqual(credits({ "server.ts": head + imports + tail + use + "\n" + del, ...extra }), { "DELETE /users/:id": null }, use);
+  }
+  // Middleware: a function another file exports, middleware everyone uses, authentication middleware.
+  for (const [imports, use, extra] of [
+    ["import { logRequests } from './log';\n", "app.use(logRequests, requireAuth);", { "log.ts": "export function logRequests(req, res, next) { console.log(req.url); next(); }\n" }],
+    ["import cors from 'cors';\n", "app.use(cors, requireAuth);", {}],
+    ["import { authMiddleware } from '@/middleware/auth';\nimport { rateLimiter } from '@/middleware/limits';\n", "app.use(authMiddleware, rateLimiter);", {}],
+  ]) {
+    const at = `server.ts:${(head + imports + tail).split("\n").length + use.split("\n").length - 1}`;
+    assert.deepEqual(credits({ "server.ts": head + imports + tail + use + "\n" + del, ...extra }), { "DELETE /users/:id": before(at) }, use);
+  }
+});
+
+test("a member that sets authentication up is not authentication middleware, on passport by another name or a wrapper", () => {
+  const E = "const express = require('express');\nconst app = express();\n";
+  const del = "app.delete('/users/:id', (req, res) => res.sendStatus(204));\n";
+  for (const [head, use] of [
+    ["const auth = require('passport');\n", "app.use(auth.initialize());\napp.use(auth.session());"],
+    ["const auth = require('./auth');\n", "app.use(auth.setup());"],
+    ["const auth = require('./auth');\n", "app.use(auth.init());"],
+    ["const jwt = require('./jwt');\n", "app.use(jwt.initialise());"],
+  ]) {
+    assert.deepEqual(credits({ "server.js": E + head + use + "\n" + del }), { "DELETE /users/:id": null }, use);
+  }
+  // A member that checks, and express-unless's check with paths excepted, still count.
+  for (const [head, use] of [
+    ["const auth = require('passport');\n", "app.use(auth.authenticate('jwt'));"],
+    ["const auth = require('./auth');\n", "app.use(auth.required);"],
+    ["const auth = require('./auth');\n", "app.use(auth.unless({ path: ['/login'] }));"],
+  ]) {
+    assert.deepEqual(credits({ "server.js": E + head + use + "\n" + del }), { "DELETE /users/:id": before("server.js:4") }, use);
+  }
+});
+
 test("a string inside a .use argument does not name it: cors, static files and packages are not authentication", () => {
   const E = "const express = require('express');\nconst path = require('path');\nconst cors = require('cors');\n";
   for (const [head, use] of [
@@ -777,10 +821,10 @@ test("a call or member in .use is authentication by what it calls, not by a word
 
 test("authCallee: the last name, or the object for a member that names no action", async () => {
   const { authCallee } = await import("./js-middleware-order.mjs");
-  for (const c of ["jwt", "expressjwt", "expressJwt", "passport.authenticate", "passport . authenticate", "requireAuth", "basicAuth", "bearerAuth", "verifyToken", "auth.required", "this.auth.required", "auth.verify", "middlewares.auth", "new AuthGuard", "new jwt"]) {
+  for (const c of ["jwt", "expressjwt", "expressJwt", "passport.authenticate", "passport . authenticate", "requireAuth", "basicAuth", "bearerAuth", "verifyToken", "auth.required", "this.auth.required", "auth.verify", "auth.unless", "auth.authenticate", "auth.sessionRequired", "auth.verifySession", "middlewares.auth", "new AuthGuard", "new jwt"]) {
     assert.equal(authCallee(c), true, c);
   }
-  for (const c of ["extractJwt", "decodeJwt", "auth.optional", "optionalAuth", "passport.initialize", "passport.session", "audit.logAuthorization", "unauthorizedHandler", "jwtErrorHandler", "authRouter.routes", "auth.routes", "mcpAuthRouter", "authController.protect", "cors", "router.use", "newsAuthor", "auth[0]"]) {
+  for (const c of ["extractJwt", "decodeJwt", "auth.optional", "optionalAuth", "passport.initialize", "passport.session", "auth.initialize", "auth.initialise", "auth.init", "auth.session", "auth.setup", "this.auth.setup", "jwt.init", "audit.logAuthorization", "unauthorizedHandler", "jwtErrorHandler", "authRouter.routes", "auth.routes", "mcpAuthRouter", "authController.protect", "cors", "router.use", "newsAuthor", "auth[0]"]) {
     assert.equal(authCallee(c), false, c);
   }
 });

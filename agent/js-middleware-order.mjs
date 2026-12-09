@@ -83,7 +83,11 @@ export function authName(name) {
 // (`audit.logAuthorization()`). Of passport only `passport.authenticate` turns anyone away:
 // `passport.initialize()` and `passport.session()` set it up. Hono's and express-basic-auth's
 // `basicAuth` and `bearerAuth` are named by authName; express-jwt's `expressjwt` is one word that
-// names it.
+// names it. A member that sets authentication up names no check, on any object: `auth.initialize()`,
+// `auth.init()`, `auth.session()`, `auth.setup()`, whether `auth` is passport by another name or a
+// project's own wrapper. express-unless's `auth.unless({ path })` is the check with paths excepted, and
+// counts.
+const SETUP_MEMBER = /^(?:initiali[sz]e|init|session|setup)$/i;
 export function authCallee(callee) {
   const parts = callee.replace(/^\s*new\s+/, "").replace(/\s+/g, "").split(".");
   if (parts.some((p) => wordsOf(p).some((w) => NOT_A_GUARD_WORD.test(w)))) return false;
@@ -94,7 +98,7 @@ export function authCallee(callee) {
   if (authName(last)) return true;
   if (parts.length < 2) return false;
   const on = parts[parts.length - 2];
-  return authName(on) && !ROUTER_NAME.test(on);
+  return authName(on) && !ROUTER_NAME.test(on) && !SETUP_MEMBER.test(last);
 }
 
 // A first parameter named for an error: `(err, req, res, next)` is Express's error handler, which runs
@@ -565,6 +569,12 @@ export function middlewareIndex(files) {
   const COMMON_MIDDLEWARE =
     /^(?:express\.(?:json|urlencoded|static|raw|text)|bodyParser(?:\.\w+)?|cors|helmet|morgan|cookieParser|compression|session|expressSession|cookieSession|csurf|csrf|rateLimit|slowDown|serveStatic|serveFavicon|favicon|methodOverride|responseTime|multer|fileUpload|hpp|xss|mongoSanitize|requestIp|nocache|express\.Router)$/;
   const PATHY = (name) => /^[A-Z][A-Z0-9_]*$/.test(name) || /(?:path|prefix|base|url|root|route|mount)$/i.test(name);
+  // A name imported from a file this reads, which exports a function under it.
+  const importedFunction = (rel, name) => {
+    const imp = infoOf(rel).imports.get(name);
+    const target = imp && imp.imported !== "*" && resolve(rel, imp.spec);
+    return Boolean(target) && infoOf(target).functions.has(imp.imported);
+  };
   const pathArg = (rel, arg, nargs, depth = 0) => {
     if (nargs < 2 || !arg) return null;
     let m;
@@ -582,7 +592,12 @@ export function middlewareIndex(files) {
       if (PATHY(m[1])) return [UNREAD];
       // A value made here by something that is not middleware: `const p = path.join('/', 'admin')`.
       if (def && depth < 2 && !isAuthMiddleware(rel, m[1]) && !routerArg(rel, m[1])) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
-      return null;
+      // A name made elsewhere (imported, destructured, a parameter) is middleware when it is
+      // authentication middleware, a router, a function another file exports, or middleware everyone
+      // uses. Otherwise it may be a path (`import { admin } from './config'`), and what follows it
+      // covers only that path.
+      if (isAuthMiddleware(rel, m[1]) || routerArg(rel, m[1]) || importedFunction(rel, m[1]) || COMMON_MIDDLEWARE.test(m[1])) return null;
+      return [UNREAD];
     }
     // Anything else first in a call of two or more arguments is middleware only when it is
     // authentication middleware, a router, a function, or a call of middleware everyone uses. Otherwise
