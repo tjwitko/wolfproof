@@ -89,7 +89,10 @@ route's own object (`app`, a router) before the route is declared, or on the obj
 mounted on before the router is mounted (`app.use('/api', api)`, `app.use(router.routes())`,
 koa-mount's `mount(path, router)`, Hono's `app.route(path, sub)`), or written before the router in
 the mount itself (`app.use('/api', requireAuth, api)`). A path given to `.use` limits it to the
-routes under that path. A router mounted more than once counts as protected only when every mount
+routes under that path. A name first in a `.use` of two or more arguments that is made elsewhere,
+such as one imported or destructured (`app.use(admin, requireAuth)`), is a path that cannot be read,
+and the middleware after it counts for no route, unless the name is authentication middleware, a
+router, a function another file exports, or middleware everyone uses (`cors`). A router mounted more than once counts as protected only when every mount
 is. Mounts are followed across files through `require` and `import`, and a function another file
 exports and is called with the app (`require('./routes')(app)`, `setupAuth(app)`) is placed where it
 is called. Between two files, the file that creates the app runs first: its `.use` comes before
@@ -109,7 +112,9 @@ credential beside it (`basicAuth`, `jwtAuth`, `apiKeyAuth`) and a word for middl
 any other word does something else with authentication and does not count: a rate limiter for the
 sign-in routes (`authLimiter`), or a function that reads who is signed in and turns no one away
 (`attachAuthUser`, `populateAuthContext`). A call or member is named by the last name in it, or by the
-object for a member such as `auth.required`. A name with an
+object for a member such as `auth.required`. A member that sets authentication up
+(`auth.initialize()`, `auth.init()`, `auth.session()`, `auth.setup()`) does not count, on any object;
+express-unless's `auth.unless({ path })`, the check with those paths excepted, does. A name with an
 error, logging, audit, extraction or `optional` word (`jwtErrorHandler`, `logAuthenticationAttempts()`,
 `extractJwt()`, `auth.optional`) does not count, nor an Express error handler, nor any of passport but
 `passport.authenticate`. A router mounted at `/auth`, or a name ending like a router's, is a router,

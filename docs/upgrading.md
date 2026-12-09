@@ -1766,16 +1766,19 @@ run it. The finding's note says where: "authentication middleware registered bef
 others) and what is not (a router mounted from a computed path gets no credit), and which names count
 as authentication middleware: one that says it checks a request and nothing else (`requireAuth`,
 `authMiddleware`, `jwtAuth`, `authenticateToken`, `verifyToken`), not a rate limiter for the sign-in
-routes (`authLimiter`) or a function that reads who is signed in (`attachAuthUser`). A NestJS route
-counts for an authentication `app.use(...)` with no path on the app `NestFactory.create(...)` makes,
+routes (`authLimiter`), a function that reads who is signed in (`attachAuthUser`) or a member that
+sets it up (`auth.initialize()`, `auth.session()`). A name imported or destructured first in a `.use`
+of two or more arguments (`app.use(admin, requireAuth)`) is a path that cannot be read, unless it is
+middleware. A NestJS route counts for an authentication `app.use(...)` with no path on the app
+`NestFactory.create(...)` makes,
 registered before that app's first `listen(...)` or `init(...)`; a Fastify route, or one in a file that
 imports Fastify or NestJS alongside express, for one with no path on its own instance, registered
 before it. A route served without a framework is not credited by `.use`.
 
 A project whose routes are declared or mounted before its authentication middleware can now block.
-Against v1.22.0, 248 of the 3,724 routes on the calibration projects go from protected to open, and
-none from open to protected. `calibration:routes` counts 275 routes open in five projects, and one
-verdict moves, hono-examples, to blocked:
+Against v1.22.0, 275 of the 3,724 routes on the calibration projects go from protected to open, all
+in the five projects below, and none from open to protected. Each of the five has one more blocking
+finding. Four of them were already blocked, so one verdict moves, hono-examples, to blocked:
 
 | Project | Now open | Why |
 |---|---|---|
