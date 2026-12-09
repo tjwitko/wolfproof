@@ -141,7 +141,10 @@ are not followed, so a `.use` on the instance a plugin is registered on does not
 plugin's routes. A `.use` on any other app, object or instance counts for none of these routes. A
 route's own middleware is read between its path
 and the end of its call, never from the line after it. A comment or a regular expression in a
-route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing.
+route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing. In JavaScript and
+TypeScript a comment is not code wherever it starts on its line: `setupRoutes(); // app.use(requireAuth)`
+registers nothing, and nor does a `.use` in a block comment opened after code, while a `//` in a
+string, a regular expression or a template opens no comment.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its

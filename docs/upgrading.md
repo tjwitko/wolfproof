@@ -1825,6 +1825,12 @@ arguments is stepped over, so a quote in one opens nothing and a route's middlew
 of its own call. No calibration route moves; this repository's own fix-hint table held the one route
 it took away.
 
+**After v1.22.1: a JavaScript comment is not read as code wherever it starts on its line.** A comment
+after code, or a block comment opened after code, is blanked as a comment that starts its line is: a
+`.use(...)` or a route there registers nothing, and a word there is not a route's middleware. One
+calibration route moves, in Express's own tests: `GET /account/edit` read as protected by the word
+"authenticated" in `// faux authenticated user`, and is now open.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
