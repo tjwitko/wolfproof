@@ -158,6 +158,14 @@ test("what a control says about a host is printed on one line, bounded, and a ho
   for (const host of ["a b", "x.com/../y", "-x.com", "x.com:", "", "x".repeat(300)]) assert.match(gate({ "*": initFailed({ ...AUTH, host }) }).couldNotRun[0], / from its host: /, host);
 });
 
+test("a cause the gate does not know is said plainly, whatever its name", () => {
+  for (const kind of ["constructor", "toString", "__proto__", "hasOwnProperty", "proxy", 5, null, ["authentication"]]) {
+    const line = gate({ "*": initFailed({ ...AUTH, kind }) }).couldNotRun[0];
+    assert.match(line, /from artifactory\.example\.com: it failed on this machine, so no plan-based Terraform rule ran/, JSON.stringify(kind));
+    assert.doesNotMatch(line, /function|native code|\[object/, JSON.stringify(kind));
+  }
+});
+
 test("a dozen roots behind one host name ten and count the rest", () => {
   const roots = Array.from({ length: 12 }, (_, i) => `env${String(i).padStart(2, "0")}`);
   const r = gate({ "*": initFailed(AUTH) }, roots);
