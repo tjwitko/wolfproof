@@ -68,7 +68,7 @@ const { NO_UNREAD_ANSWER, secretGuardUnread } = await import("../lib/secret-guar
 const { parseReviews, reviewableLine, reviewedRecord, staleReviewsLine, REVIEW_FILE } = await import("../lib/reviewed.mjs").catch(notLoaded);
 const { parseKnown, knownRecord, knownLine, staleKnownLine, KNOWN_FILE } = await import("../lib/known.mjs").catch(notLoaded);
 const { optionProblems } = await import("../lib/cli-flags.mjs").catch(notLoaded);
-const { machineClassOf } = await import("../lib/could-not-run-classes.mjs").catch(notLoaded);
+const { machineClassOf, couldNotRunAdvice } = await import("../lib/could-not-run-classes.mjs").catch(notLoaded);
 import { classifyAdvisory, actionFor, ACTIONS, COULD_NOT_RUN, INFO, NOT_CHECKED } from "../lib/advisory-classes.mjs";
 import { exitCodeChosen, exitWhenWritten, exiting, writeBeforeExit } from "../lib/exit-when-written.mjs";
 
@@ -650,6 +650,10 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       unreachable,
       silent,
       couldNotRun,
+      // The same lines, each with whether it is about this machine rather than the project, and what to
+      // do: the reading an agent needs to tell "install something here" from "change the code". A line
+      // about a control the project's configuration names is the project's, whatever its class.
+      couldNotRunAdvice: couldNotRun.map((line) => couldNotRunAdvice(line, { chosen: projectChosen.map((p) => p.line).filter(Boolean) })),
       inapplicable,
       exempt: r.exempt || [],
       reviewed: r.reviewed || [],
@@ -779,7 +783,11 @@ function human(result) {
 
   if (result.couldNotRun.length) {
     out.push(`!! ${result.couldNotRun.length} CHECK(S) COULD NOT RUN — this run is INCOMPLETE`);
-    for (const c of result.couldNotRun) out.push(`   - ${c}`);
+    for (const [i, c] of result.couldNotRun.entries()) {
+      out.push(`   - ${c}`);
+      const note = result.couldNotRunAdvice?.[i]?.note;
+      if (note) out.push(`     ${note}`);
+    }
     out.push("   The code was not checked. That is not the same as the code being fine.");
     out.push("");
   }
@@ -900,6 +908,9 @@ function machine(result) {
       toolchain: result.toolchain,
       validatorsRun: result.ran,
       couldNotRun: result.couldNotRun,
+      // Parallel to couldNotRun: whether each line is about this machine rather than the project, its
+      // class, the fix, and the note both renderers print under it (lib/could-not-run-classes.mjs).
+      couldNotRunAdvice: result.couldNotRunAdvice || [],
       notApplicable: result.inapplicable,
       exempt: result.exempt,
       reviewed: (result.reviewed || []).map(({ line, ...r }) => r),

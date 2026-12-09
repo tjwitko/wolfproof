@@ -87,7 +87,8 @@ directory that holds `docker` on the PATH the gate runs with: a pre-commit hook 
 or a git GUI often has a shorter PATH than your shell, without `/usr/local/bin` or `/opt/homebrew/bin`.
 GitHub's Ubuntu runners have Docker, so in CI the build runs. The pre-commit hook lets a commit through
 with a warning when this line, or another part of the gate the machine lacks, is the only thing that
-could not run; anything else that could not run still blocks the commit.
+could not run; anything else that could not run still blocks the commit. The gate prints "on this
+machine, not in the project" under this line, and `couldNotRunAdvice` in the JSON says the same.
 
 **`exit 3` and "could not obtain golang:… — Cannot connect to the Docker daemon", or "docker did not
 answer within 300s while obtaining golang:…"** — `docker` is installed, but the image could not be

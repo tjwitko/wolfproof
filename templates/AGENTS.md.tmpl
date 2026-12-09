@@ -7,6 +7,13 @@ This repository has a security gate. Run it before you say the work is done:
 Exit 0 means nothing is blocking. Exit 1 means something is. Exit 3 means part of the gate could
 not run, which is not the same as passing.
 
+**A could-not-run line says whose it is.** A line followed by "on this machine, not in the project"
+is about a tool this machine lacks. Tell the user what to install, as the line says, and do not
+change the project to get past it: no deleted or moved files, no edited configuration. Any other
+could-not-run line says what to do. Where that is a change to the project, such as a file too large
+to read or Go files in no module, make it as you would fix a finding. Where it is something on this
+machine, such as a Docker daemon that is not running, tell the user.
+
 **A `WARNING` from the pre-commit hook is not a clean commit.** The git pre-commit hook runs the
 gate with `--pre-commit`, and there, when part of the gate could not run and nothing that ran
 blocks, it prints a `WARNING` and lets the commit through. CI runs the gate without that flag and
