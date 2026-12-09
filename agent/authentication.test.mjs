@@ -2498,6 +2498,66 @@ test("a commented-out route is not an endpoint", () => {
   assert.match(unknown, /no HTTP routes/);
 });
 
+test("a route written in a JavaScript string is text, and the code around and inside the string is read", () => {
+  const report = run(
+    {
+      // A table of fix hints, as agent/sast-fixes.mjs holds: a Java example in single quotes.
+      "hints.mjs": "export const HINTS = {\n  java: { example: 'Paths.get(\"/srv/uploads\", FilenameUtils.getName(file))' },\n};\n",
+      "src/app.js": [
+        "const app = express();",
+        // Each form of route, in each kind of string.
+        `const a = "app.get('/double', handler)";`,
+        "const b = 'app.post(\"/single\", handler)';",
+        "const c = `app.put('/template', handler)`;",
+        "const d = `",
+        "  router.delete('/template-lines', handler)",
+        "`;",
+        "const e = `${name} app.patch('/after-interpolation', handler)`;",
+        "const f = `${`app.get('/nested-template', handler)`}`;",
+        `const g = "app.route('/chained').get(handler)";`,
+        "const h = 'fastify.route({ method: \"GET\", url: \"/fastify\", handler })';",
+        "const i = '@Get(\"/nest\")';",
+        `const j = "if (req.method === 'GET' && url.pathname === '/node-http') {";`,
+        // Code: inside an interpolation, after a regex literal or a division, after a comment with a
+        // quote in it, and after a string with an escaped quote.
+        "const k = `${app.get('/interpolated', handler)}`;",
+        "const k2 = `${({ a: 1 }) && app.get('/interpolated-after-object', handler)}`;",
+        "const u = `a \\` b`; app.get('/after-escaped-backtick', handler);",
+        "const re = /[/'\"`]/g; app.get('/after-regex', handler);",
+        "const q = typeof /'/; app.get('/after-keyword-regex', handler);",
+        "const half = total / 2; const s = 'a/b'; app.get('/after-division', handler);",
+        "const third = (total) / 3; const t = 'a/b'; app.get('/after-paren-division', handler);",
+        "run(); // the ` key",
+        "app.get('/after-comment', handler);",
+        "run(); /* the `",
+        "   key */ app.get('/after-block-comment', handler);",
+        "const l = 'it\\'s'; app.get('/after-escaped-quote', handler);",
+        // JSX text is not a string: its apostrophe is read as opening one, to the end of its line only.
+        "const view = <p>Don't</p>;",
+        "app.get('/after-jsx-text', handler);",
+        "app.get('/plain', handler);",
+        "",
+      ].join("\n"),
+    },
+    checkAuthentication
+  );
+  assert.deepEqual(Object.keys(routesOf(report)).sort(), [
+    "GET /after-block-comment",
+    "GET /after-comment",
+    "GET /after-division",
+    "GET /after-escaped-backtick",
+    "GET /after-escaped-quote",
+    "GET /after-jsx-text",
+    "GET /after-keyword-regex",
+    "GET /after-paren-division",
+    "GET /after-regex",
+    "GET /interpolated",
+    "GET /interpolated-after-object",
+    "GET /plain",
+  ]);
+  assert.deepEqual(report.routes.find((r) => r.route === "/after-regex").line, 17);
+});
+
 test("commented-out middleware is not protection", () => {
   // The false negative: every route open, and a comment saying auth used to be here was enough.
   for (const off of ["// app.use(requireAuth);\n", "/* app.use(requireAuth); */\n", "/*\n  app.use(requireAuth);\n*/\n"]) {

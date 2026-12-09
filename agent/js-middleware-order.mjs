@@ -122,6 +122,110 @@ export function callArgs(text, open) {
   return null;
 }
 
+// Where a file's string text is, as [start, end) runs: a route written in a string, such as a Java
+// example in a table of fix hints, is text and not a route. A template's `${...}` is code. Comments
+// and regular-expression literals are stepped over so a quote in them opens nothing. A quoted string
+// ends at its line's end as well as at its quote, and a template at its backtick, so a misread (a
+// quote in JSX text) costs at most the rest of its line: a route taken for text is a route not
+// checked.
+const JS_KEYWORD_BEFORE_EXPRESSION = /^(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/;
+
+export function jsStringSpans(text) {
+  const spans = [];
+  const n = text.length;
+  const interpolations = []; // the brace depth outside each open `${`
+  let depth = 0;
+  let valueBefore = false; // what precedes a `/`: a value means division, anything else a regex
+  const templateText = (from) => {
+    for (let j = from; j < n; j++) {
+      if (text[j] === "\\") { j++; continue; }
+      if (text[j] === "`") { spans.push([from, j]); return j + 1; }
+      if (text[j] === "$" && text[j + 1] === "{") {
+        spans.push([from, j]);
+        interpolations.push(depth);
+        depth = 0;
+        return j + 2;
+      }
+    }
+    spans.push([from, n]);
+    return n;
+  };
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      const nl = text.indexOf("\n", i);
+      i = nl < 0 ? n : nl;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      i = close < 0 ? n : close + 2;
+      continue;
+    }
+    if (c === "/" && !valueBefore) {
+      let j = i + 1;
+      let inClass = false;
+      for (; j < n && text[j] !== "\n"; j++) {
+        if (text[j] === "\\") j++;
+        else if (text[j] === "[") inClass = true;
+        else if (text[j] === "]") inClass = false;
+        else if (text[j] === "/" && !inClass) break;
+      }
+      if (j < n && text[j] === "/") {
+        i = j + 1;
+        while (i < n && /[a-z]/i.test(text[i])) i++;
+        valueBefore = true;
+        continue;
+      }
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      for (; j < n && text[j] !== c && text[j] !== "\n"; j++) if (text[j] === "\\") j++;
+      spans.push([i + 1, j]);
+      i = j + 1;
+      valueBefore = true;
+      continue;
+    }
+    if (c === "`") {
+      i = templateText(i + 1);
+      valueBefore = true;
+      continue;
+    }
+    if (c === "}" && depth === 0 && interpolations.length) {
+      depth = interpolations.pop();
+      i = templateText(i + 1);
+      valueBefore = true;
+      continue;
+    }
+    if (/[\w$]/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[\w$]/.test(text[j])) j++;
+      valueBefore = !JS_KEYWORD_BEFORE_EXPRESSION.test(text.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+    if (!/\s/.test(c)) valueBefore = c === ")" || c === "]";
+    i++;
+  }
+  return spans;
+}
+
+/** Whether `index` falls in one of the runs jsStringSpans gives, which are in order. */
+export function inSpans(spans, index) {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (index < spans[mid][0]) hi = mid - 1;
+    else if (index >= spans[mid][1]) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
 function skipString(text, i) {
   const q = text[i];
   for (let j = i + 1; j < text.length; j++) {

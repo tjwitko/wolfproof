@@ -39,7 +39,7 @@
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
-import { callArgs, middlewareIndex } from "./js-middleware-order.mjs";
+import { callArgs, inSpans, jsStringSpans, middlewareIndex } from "./js-middleware-order.mjs";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
@@ -1057,11 +1057,12 @@ function reachableBodies(startBody, home) {
 const RESERVED_CALL =
   /^(if|for|while|switch|catch|return|typeof|await|new|function|require|import|Promise|Object|Array|String|Number|Boolean|JSON|Math|Date|Error|Buffer|Map|Set|console|process|parseInt|parseFloat|test|expect|describe|it)$/;
 
-function nodeHttpRoutes(text, lineAt) {
+function nodeHttpRoutes(text, lineAt, quoted = () => false) {
   const out = [];
   NODE_HTTP_DISPATCH.lastIndex = 0;
   let m;
   while ((m = NODE_HTTP_DISPATCH.exec(text))) {
+    if (quoted(m.index)) continue;
     const method = m[1].toUpperCase();
     const condition = m[2];
     const blockStart = m.index + m[0].length - 1;
@@ -1165,10 +1166,13 @@ const jsAdapter = {
     const lines = text.split("\n");
     const lineAt = (index) => text.slice(0, index).split("\n").length;
     const out = [];
+    const spans = jsStringSpans(text);
+    const quoted = (index) => inSpans(spans, index);
 
     JS_ROUTE_RE.lastIndex = 0;
     let m;
     while ((m = JS_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       if (isRequestNotRoute(text, m)) continue;
       // Everything from the path to the end of the call is where route middleware lives. Bounded
       // so a long handler body cannot drag an unrelated `auth` mention into the decision.
@@ -1192,10 +1196,11 @@ const jsAdapter = {
       });
     }
 
-    out.push(...nodeHttpRoutes(text, lineAt));
+    out.push(...nodeHttpRoutes(text, lineAt, quoted));
 
     JS_FASTIFY_ROUTE_RE.lastIndex = 0;
     while ((m = JS_FASTIFY_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       const body = m[1];
       const url = body.match(/\burl\s*:\s*(['"`])(\/[^'"`]*)\1/);
       const method = body.match(/\bmethod\s*:\s*(['"`])(\w+)\1/);
@@ -1213,6 +1218,7 @@ const jsAdapter = {
 
     JS_CHAIN_ROUTE_RE.lastIndex = 0;
     while ((m = JS_CHAIN_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       const route = m[2];
       const chain = m[3];
       const line = lineAt(m.index);
@@ -1241,6 +1247,7 @@ const jsAdapter = {
 
     JS_NEST_ROUTE_RE.lastIndex = 0;
     while ((m = JS_NEST_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       const line = lineAt(m.index);
       // Guards sit above the route decorator, below it, or above the class. TypeScript applies a
       // method's decorators in any order, and `@Get()` then `@UseGuards(...)` read as open when only
