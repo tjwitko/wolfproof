@@ -43,7 +43,8 @@ const unresolvedMiddleware = (name) =>
 // `bearerAuth`, `jwtAuth`, `apiKeyAuth`) and a word for middleware after it (`authMiddleware`,
 // `authRequired`, `AUTH_GUARD`, `jwtCheck`); a name starting with authenticate or authorize, which is
 // the check itself (`authenticate`, `authenticateToken`, `authorizeRoles`); or a token or session
-// verified (`verifyToken`). Any other word says it does something else with authentication:
+// verified (`verifyToken`). A kind of credential after the authentication word names the credential
+// (`authSession`, `authToken`). Any other word says it does something else with authentication:
 // `authLimiter` and `authRateLimit` limit sign-in attempts, and `attachAuthUser`, `loadAuthUser` and
 // `populateAuthContext` read who is signed in and turn no one away. So does `handleUnauthorized`. And
 // an error handler or a logger that mentions authentication never is one, whatever else it says:
@@ -73,13 +74,18 @@ export function authName(name) {
   while (end > 1 && MIDDLEWARE_WORD.test(words[end - 1])) end--;
   const core = words.slice(verb ? 1 : 0, end);
   if (!core.length || !core.every((w) => AUTH_WORD.test(w) || CREDENTIAL_WORD.test(w))) return false;
+  // A kind of credential after the authentication word names the credential, not a check of it
+  // (`authSession`, `passportSession`, `authToken`), unless a verb or a word for a guard says so.
+  if (!verb && !AUTH_WORD.test(core[core.length - 1]) && !words.slice(end).some((w) => /^(?:guard|required|check)$/.test(w))) return false;
   return core.some((w) => AUTH_WORD.test(w)) || /^(?:verify|check|validate)$/.test(verb || "");
 }
 
 // A call or member, by what it calls (`passport.authenticate`, `auth.required`, `requireAuth`): its
 // last name is authentication middleware by authName, or names no action of its own and the object it
 // is on does (`auth.required`, `jwt.protect`). A name that ends like a router's is never one
-// (`mcpAuthRouter(...)`, `authRouter.routes()`), nor is a router's member. Nothing in it may be an error, log, audit or extraction word
+// (`mcpAuthRouter(...)`, `authRouter.routes()`), nor is a member of a router or of an object that
+// gathers routers (`routes.auth`, `controllers.auth`, `api.auth`, `v1.auth`), which is the sign-in
+// router as often as not. Nothing in it may be an error, log, audit or extraction word
 // (`audit.logAuthorization()`). Of passport only `passport.authenticate` turns anyone away:
 // `passport.initialize()` and `passport.session()` set it up. Hono's and express-basic-auth's
 // `basicAuth` and `bearerAuth` are named by authName; express-jwt's `expressjwt` is one word that
@@ -88,6 +94,7 @@ export function authName(name) {
 // project's own wrapper. express-unless's `auth.unless({ path })` is the check with paths excepted, and
 // counts.
 const SETUP_MEMBER = /^(?:initiali[sz]e|init|session|setup)$/i;
+const ROUTERS_OBJECT = /(?:routers?|routes?|controllers?|apis?)$|^v\d+$/i;
 export function authCallee(callee) {
   const parts = callee.replace(/^\s*new\s+/, "").replace(/\s+/g, "").split(".");
   if (parts.some((p) => wordsOf(p).some((w) => NOT_A_GUARD_WORD.test(w)))) return false;
@@ -95,6 +102,7 @@ export function authCallee(callee) {
   if (/^passport$/i.test(parts[0])) return parts.length === 2 && last === "authenticate";
   if (/^expressjwt$/i.test(last)) return true;
   if (ROUTER_NAME.test(last)) return false;
+  if (parts.length > 1 && ROUTERS_OBJECT.test(parts[parts.length - 2])) return false;
   if (authName(last)) return true;
   if (parts.length < 2) return false;
   const on = parts[parts.length - 2];
@@ -108,20 +116,75 @@ const ERROR_PARAM = /^(?:err|error|e|ex|exception)$/i;
 const IDENT = "[A-Za-z_$][\\w$]*";
 const EXTS = [".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx"];
 
-/** The text between the parenthesis at `open` and its match, skipping strings and nesting; null if unmatched. */
+/**
+ * The text between the parenthesis at `open` and its match, skipping strings, comments, regular
+ * expression literals and nesting; null if unmatched. A comment, and the inside of a regular
+ * expression literal, come back as spaces (line breaks kept), so the text is as long as the source's
+ * and a quote in either opens nothing for whoever reads the arguments. A quoted string ends at its
+ * line's end as well as at its quote, as in jsStringSpans.
+ */
 export function callArgs(text, open) {
+  const n = text.length;
+  const blank = [];
   let depth = 0;
-  for (let i = open; i < text.length; i++) {
+  let valueBefore = false;
+  for (let i = open; i < n; i++) {
     const c = text[i];
-    if (c === "'" || c === '"' || c === "`") {
+    if (c === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
+      const close = text[i + 1] === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2);
+      const end = close < 0 ? n : text[i + 1] === "/" ? close : close + 2;
+      blank.push([i, end]);
+      i = end - 1;
+      continue;
+    }
+    if (c === "/" && !valueBefore) {
+      let j = i + 1;
+      let inClass = false;
+      for (; j < n && text[j] !== "\n"; j++) {
+        if (text[j] === "\\") j++;
+        else if (text[j] === "[") inClass = true;
+        else if (text[j] === "]") inClass = false;
+        else if (text[j] === "/" && !inClass) break;
+      }
+      if (j < n && text[j] === "/") {
+        blank.push([i + 1, j]);
+        i = j;
+        valueBefore = true;
+        continue;
+      }
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      for (; j < n && text[j] !== c && text[j] !== "\n"; j++) if (text[j] === "\\") j++;
+      i = j;
+      valueBefore = true;
+      continue;
+    }
+    if (c === "`") {
       i = skipString(text, i);
+      valueBefore = true;
+      continue;
+    }
+    if (/[\w$]/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[\w$]/.test(text[j])) j++;
+      valueBefore = !JS_KEYWORD_BEFORE_EXPRESSION.test(text.slice(i, j));
+      i = j - 1;
       continue;
     }
     if (c === "(" || c === "[" || c === "{") depth++;
     else if (c === ")" || c === "]" || c === "}") {
       depth--;
-      if (depth === 0) return text.slice(open + 1, i);
+      if (depth === 0) {
+        let out = text.slice(open + 1, i);
+        for (let k = blank.length - 1; k >= 0; k--) {
+          const [from, to] = [blank[k][0] - open - 1, blank[k][1] - open - 1];
+          out = out.slice(0, from) + out.slice(from, to).replace(/[^\n]/g, " ") + out.slice(to);
+        }
+        return out;
+      }
     }
+    if (!/\s/.test(c)) valueBefore = c === ")" || c === "]";
   }
   return null;
 }
@@ -545,6 +608,10 @@ export function middlewareIndex(files) {
     const fromValue = (d) => {
       if (ROUTER_NAME.test(name)) return false;
       if (/^(?:new\s|(?:[\w$]+\s*\.\s*)*(?:Router|express|createRouter|Koa|Hono)\s*\()/.test(d.init)) return false;
+      // Made by middleware everyone uses, or by a member that sets authentication up, whatever its
+      // name: `const authSession = session({ secret })`, `const requireAuth = passport.session()`.
+      const made = calleeText(d.init).replace(/\s+/g, "");
+      if (COMMON_MIDDLEWARE.test(made) || (made.includes(".") && SETUP_MEMBER.test(made.split(".").pop()))) return false;
       return authName(name) || authCallee(calleeText(d.init));
     };
     if (def === "function") return authName(name) && !ERROR_PARAM.test(firstParamOf(byRel.get(rel).text, name) || "");
@@ -843,13 +910,18 @@ export function middlewareIndex(files) {
       const where = creditAt(scopedKeyOf(rel, object, offset), rel, offset, route);
       return where === CYCLE ? null : where;
     },
-    /** Where authentication with no path is registered on an app NestFactory.create makes, or null. */
+    /**
+     * Where authentication with no path is registered on the apps NestFactory.create makes, or null.
+     * Which app serves a controller is not read, so with more than one app each must have it.
+     */
     nestWide() {
+      let first = null;
       for (const app of nestApps) {
         const u = (uses.get(app.key) || []).find((x) => everywhere(x) && (x.rel === app.rel ? x.offset < app.serving : app.serving === Infinity));
-        if (u) return u.at;
+        if (!u) return null;
+        first = first || u.at;
       }
-      return null;
+      return first;
     },
     /** Where authentication with no path is registered on `object` before `offset` in `rel`, or null. */
     sameInstance(rel, object, offset) {

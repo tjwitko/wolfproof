@@ -2498,6 +2498,24 @@ test("a commented-out route is not an endpoint", () => {
   assert.match(unknown, /no HTTP routes/);
 });
 
+test("a quote in a comment or a regular expression in a route's arguments does not carry its middleware to the next line", () => {
+  const head = "const express = require('express');\nconst app = express();\n" + "function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\n";
+  const next = "app.get('/b', requireAuth, (req, res) => res.end());\n";
+  for (const route of [
+    "app.delete('/a/:id', // don't cache\n  (req, res) => res.end());\n",
+    "app.delete('/a/:id', /* it's open */ (req, res) => res.end());\n",
+    "app.delete('/a/:id', (req, res) => res.end(req.params.id.replace(/'/g, '')));\n",
+    "app.delete('/a/:id', (req, res) => res.end(String(/[)']/.test(req.params.id))));\n",
+  ]) {
+    assert.deepEqual(routesOf(run({ "server.js": head + route + next }, checkAuthentication)), { "DELETE /a/:id": null, "GET /b": "route middleware" }, route);
+  }
+  // A division is not a regular expression: the quote after it opens a string.
+  assert.deepEqual(
+    routesOf(run({ "server.js": head + "app.delete('/a/:id', (req, res) => res.end(String(req.query.n / 2) + '/'));\n" + next }, checkAuthentication)),
+    { "DELETE /a/:id": null, "GET /b": "route middleware" }
+  );
+});
+
 test("a route written in a JavaScript string is text, and the code around and inside the string is read", () => {
   const report = run(
     {

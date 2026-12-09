@@ -497,6 +497,71 @@ test("middleware imported from where this cannot follow, before a router in the 
   }
 });
 
+test("a value made by session middleware, or named for a session or token, is not authentication middleware", () => {
+  const E = "const express = require('express');\nconst passport = require('passport');\nconst session = require('express-session');\nconst app = express();\n";
+  const del = "app.delete('/users/:id', (req, res) => res.sendStatus(204));\n";
+  for (const use of [
+    "const authSession = session({ secret: process.env.S });\napp.use(authSession);",
+    "const passportSession = passport.session();\napp.use(passportSession);",
+    "const requireAuth = session({ secret: process.env.S });\napp.use(requireAuth);",
+    "const requireAuth = passport.initialize();\napp.use(requireAuth);",
+  ]) {
+    assert.deepEqual(credits({ "server.js": E + use + "\n" + del }), { "DELETE /users/:id": null }, use);
+  }
+  // A value made by a check still counts, by its name or by what made it.
+  for (const use of ["const requireAuth = passport.authenticate('jwt');\napp.use(requireAuth);", "const guard = passport.authenticate('jwt');\napp.use(guard);"]) {
+    assert.deepEqual(credits({ "server.js": E + use + "\n" + del }), { "DELETE /users/:id": before("server.js:6") }, use);
+  }
+});
+
+test("a member named for authentication on an object that gathers routers is a router, not middleware", () => {
+  const E = "const express = require('express');\nconst app = express();\n";
+  const del = "app.delete('/users/:id', (req, res) => res.sendStatus(204));\n";
+  const index = "module.exports = { auth: require('./auth') };\n";
+  const auth = "const express = require('express');\nconst router = express.Router();\nrouter.post('/login', (req, res) => res.end());\nmodule.exports = router;\n";
+  for (const [name, use] of [["routes", "app.use(routes.auth);"], ["controllers", "app.use(controllers.auth);"], ["v1", "app.use(v1.auth);"], ["api", "app.use(api.auth);"]]) {
+    assert.deepEqual(credits({ "server.js": E + `const ${name} = require('./routes');\n` + use + "\n" + del, "routes/index.js": index, "routes/auth.js": auth }), { "DELETE /users/:id": null }, use);
+  }
+  // A module of middleware still names it.
+  assert.deepEqual(
+    credits({ "server.js": E + "const middlewares = require('./middlewares');\napp.use(middlewares.auth);\n" + del }),
+    { "DELETE /users/:id": before("server.js:4") }
+  );
+});
+
+test("callArgs steps over comments and regular expressions, which come back as spaces, and a division is not one", async () => {
+  const { callArgs } = await import("./js-middleware-order.mjs");
+  for (const [text, args] of [
+    ["f(a, // don't\n b)", ["a", "b"]],
+    ["f(a, /* it's */ b)", ["a", "b"]],
+    ["f(/[)']/g, b)", ["/    /g", "b"]],
+    ["f(/'/, b)", ["/ /", "b"]],
+    ["f(/[/']/, b)", ["/    /", "b"]],
+    ["f((a) / 2, b[0] / 4, '/')", ["(a) / 2", "b[0] / 4", "'/'"]],
+    ["f(x / 2, 'a)b')", ["x / 2", "'a)b'"]],
+    ["f(typeof /'/, b)", ["typeof / /", "b"]],
+    ["f(a, 'it\\'s', b)", ["a", "'it\\'s'", "b"]],
+  ]) {
+    const body = callArgs(text, 1);
+    assert.notEqual(body, null, text);
+    assert.equal(body.length, text.length - 3, text);
+    assert.deepEqual(splitArgs(body), args, text);
+  }
+  assert.equal(callArgs("f(a, // x'\n b /* y' */)", 1), "a,      \n b         ");
+  assert.equal(callArgs("f(a /* x'\ny */, b)", 1), "a      \n    , b");
+  // A quote ends at its line's end: the call closes on the next line.
+  assert.equal(callArgs("f(it's\n)", 1), "it's\n");
+  assert.equal(callArgs("f(a, b", 1), null);
+});
+
+test("a .use whose arguments hold a comment with a quote is read", () => {
+  const api = "const express = require('express');\nconst router = express.Router();\nrouter.get('/items', (req, res) => res.json([]));\nmodule.exports = router;\n";
+  const server = "const express = require('express');\nconst api = require('./api');\nconst app = express();\n" + REQUIRE_AUTH;
+  for (const use of ["app.use(requireAuth, // don't skip\n  api);", "app.use(requireAuth, /* it's needed */ api);"]) {
+    assert.deepEqual(credits({ "server.js": server + use + "\n", "api.js": api }), { "GET /items": before("server.js:5") }, use);
+  }
+});
+
 test("a name made elsewhere, first in a .use of two or more, is a path this cannot read unless it is middleware, and a common one only from a package that exports it", () => {
   const head = "import express from 'express';\n";
   const tail = "const app = express();\n" + REQUIRE_AUTH;
@@ -744,6 +809,7 @@ test("authName: an authentication word, with only a verb asking for it, a kind o
     "requireAuth", "authenticate", "ensureAuthenticated", "isAuthenticated", "checkAuth", "authMiddleware", "authRequired", "jwtAuth",
     "basicAuth", "bearerAuth", "apiKeyAuth", "JWTAuth", "verifyJWT", "checkJwt", "jwtCheck", "AUTH_GUARD", "require_auth", "verifyToken",
     "validateSession", "requireauth", "authorize", "requireAuthorization", "authenticateToken", "authorizeRoles", "authenticationMiddleware",
+    "sessionAuth", "tokenAuth", "verifyAuthToken", "requireAuthSession", "authTokenGuard", "authSessionRequired", "jwtTokenCheck",
   ]) {
     assert.equal(authName(n), true, n);
   }
@@ -751,6 +817,7 @@ test("authName: an authentication word, with only a verb asking for it, a kind o
     "handleUnauthorized", "unauthorized", "jwtErrorHandler", "logAuthenticationAttempts", "authErrors", "author", "authorList", "coauthor",
     "oauthCallback", "auditAuth", "notFound", "authLimiter", "authRateLimit", "attachAuthUser", "loadAuthUser", "populateAuthContext",
     "jwtChallenges", "updateAuthenticatedUsers", "requireToken", "authenticatelimiter", "softAuth", "middlewareAuthLogger", "authenticateErrorHandler",
+    "authSession", "passportSession", "authToken", "jwtToken", "authApiKey", "authSessionMiddleware", "authTokenMw",
   ]) {
     assert.equal(authName(n), false, n);
   }
@@ -843,10 +910,10 @@ test("a call or member in .use is authentication by what it calls, not by a word
 
 test("authCallee: the last name, or the object for a member that names no action", async () => {
   const { authCallee } = await import("./js-middleware-order.mjs");
-  for (const c of ["jwt", "expressjwt", "expressJwt", "passport.authenticate", "passport . authenticate", "requireAuth", "basicAuth", "bearerAuth", "verifyToken", "auth.required", "this.auth.required", "auth.verify", "auth.unless", "auth.authenticate", "auth.sessionRequired", "auth.verifySession", "middlewares.auth", "new AuthGuard", "new jwt"]) {
+  for (const c of ["jwt", "expressjwt", "expressJwt", "passport.authenticate", "passport . authenticate", "requireAuth", "basicAuth", "bearerAuth", "verifyToken", "auth.required", "this.auth.required", "auth.verify", "apiKeys.auth", "auth.unless", "auth.authenticate", "auth.sessionRequired", "auth.verifySession", "middlewares.auth", "new AuthGuard", "new jwt"]) {
     assert.equal(authCallee(c), true, c);
   }
-  for (const c of ["extractJwt", "decodeJwt", "auth.optional", "optionalAuth", "passport.initialize", "passport.session", "auth.initialize", "auth.initialise", "auth.init", "auth.session", "auth.setup", "this.auth.setup", "jwt.init", "audit.logAuthorization", "unauthorizedHandler", "jwtErrorHandler", "authRouter.routes", "auth.routes", "mcpAuthRouter", "authController.protect", "cors", "router.use", "newsAuthor", "auth[0]"]) {
+  for (const c of ["extractJwt", "decodeJwt", "auth.optional", "optionalAuth", "passport.initialize", "passport.session", "auth.initialize", "auth.initialise", "auth.init", "auth.session", "auth.setup", "this.auth.setup", "jwt.init", "audit.logAuthorization", "unauthorizedHandler", "jwtErrorHandler", "authRouter.routes", "auth.routes", "mcpAuthRouter", "routes.auth", "route.auth", "controllers.auth", "controller.requireAuth", "api.auth", "apis.auth", "router.auth", "authRoutes.requireAuth", "v1.auth", "V2.auth", "authController.protect", "cors", "router.use", "newsAuthor", "auth[0]"]) {
     assert.equal(authCallee(c), false, c);
   }
 });
@@ -980,12 +1047,18 @@ test("an object's declaration in scope decides where it is mounted, what reaches
   const made = "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + "app.use(requireAuth);\nmodule.exports = app;\n";
   const user = `const app = require('./app');\nfunction helper(app) { return app; }\napp.delete('/x/:id', ${h});\n`;
   assert.deepEqual(credits({ "app.js": made, "routes.js": user }), { "DELETE /x/:id": before("app.js:4") });
-  // NestJS: the app NestFactory.create makes, in one of two functions that each make one.
-  const main =
+  // NestJS: the apps NestFactory.create makes, in two functions that each make one. Which app serves
+  // a controller is not read, so the authentication counts only when every app has it.
+  const nest = (second) =>
     "import { NestFactory } from '@nestjs/core';\n" +
     `async function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n  app.use(${JWT});\n  await app.listen(3000);\n}\n` +
-    "async function worker() {\n  const app = await NestFactory.create(AppModule);\n  await app.listen(3001);\n}\nbootstrap();\n";
-  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": main })), ["app-wide authentication middleware"]);
+    `async function worker() {\n  const app = await NestFactory.create(AppModule);\n${second}  await app.listen(3001);\n}\nbootstrap();\n`;
+  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": nest("") })), [null]);
+  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": nest(`  app.use(${JWT});\n`) })), ["app-wide authentication middleware"]);
+  // In two files, one with the authentication and one without.
+  const one = (use) => `import { NestFactory } from '@nestjs/core';\nasync function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n${use}  await app.listen(3000);\n}\nbootstrap();\n`;
+  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": one(`  app.use(${JWT});\n`), "src/worker.ts": one("") })), [null]);
+  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": one(`  app.use(${JWT});\n`) })), ["app-wide authentication middleware"]);
   // Fastify: two instances of one name in two functions; the .use on one covers its own routes.
   const fastify =
     REQUIRE_AUTH +
