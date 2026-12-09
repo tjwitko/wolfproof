@@ -107,13 +107,19 @@ as far as its parameter list (`passport.authenticate(...)`, `requireAuth`, `jwt(
 `basicAuth` and `bearerAuth`), so an inline function's body is not read for the name. A name counts
 when it says it checks a request and nothing else: an authentication word, with at most a verb asking
 for it before it (`requireAuth`, `ensureAuthenticated`, `isAuthenticated`, `checkJwt`), a kind of
-credential beside it (`basicAuth`, `jwtAuth`, `apiKeyAuth`) and a word for middleware after it
+credential before it (`basicAuth`, `jwtAuth`, `apiKeyAuth`) and a word for middleware after it
 (`authMiddleware`, `authRequired`, `jwtCheck`); a name starting with `authenticate` or `authorize`
 (`authenticateToken`, `authorizeRoles`); or a token or session verified (`verifyToken`). A name with
 any other word does something else with authentication and does not count: a rate limiter for the
 sign-in routes (`authLimiter`), or a function that reads who is signed in and turns no one away
-(`attachAuthUser`, `populateAuthContext`). A call or member is named by the last name in it, or by the
-object for a member such as `auth.required`. A member that sets authentication up
+(`attachAuthUser`, `populateAuthContext`). A kind of credential after the authentication word names
+the credential and not a check (`authSession`, `authToken`), unless a verb or `guard`, `required` or
+`check` says so (`verifyAuthToken`, `authTokenGuard`). A value counts by its name or by what made it,
+and never when it is made by middleware everyone uses or by a member that sets authentication up
+(`const authSession = session({ ... })`, `const passportSession = passport.session()`). A call or
+member is named by the last name in it, or by the object for a member such as `auth.required`, and
+a member of an object that gathers routers (`routes.auth`, `controllers.auth`, `api.auth`,
+`v1.auth`) is a router, not middleware. A member that sets authentication up
 (`auth.initialize()`, `auth.init()`, `auth.session()`, `auth.setup()`) does not count, on any object;
 express-unless's `auth.unless({ path })`, the check with those paths excepted, does. A name with an
 error, logging, audit, extraction or `optional` word (`jwtErrorHandler`, `logAuthenticationAttempts()`,
@@ -124,7 +130,8 @@ or an `app` parameter of each of two setup functions, are told apart by the decl
 `.use` on one counts only for routes in the span of the same declaration, from a `const`, `let` or
 `var` to the name's next one, or over the body of the function whose parameter it is. A NestJS route counts as protected by
 an authentication `app.use(...)` with no path on the app `NestFactory.create(...)` makes, which Nest
-runs before every route it maps, when it is registered before the app's first `listen(...)` or
+runs before every route it maps (on every app it makes, where there are more than one, since which
+app serves a controller is not read), when it is registered before the app's first `listen(...)` or
 `init(...)`: Nest maps the routes then, so a `.use` after it protects none. A `.use` in a file that
 imports the app counts only when the file that makes the app does not start it. A Fastify route, and a route in a file that imports Fastify or NestJS
 as well as express, counts as protected by an authentication `.use(...)` with no path on its own
@@ -132,7 +139,8 @@ instance, before it: in the route's own file, or in the file that creates the in
 are not followed, so a `.use` on the instance a plugin is registered on does not count for the
 plugin's routes. A `.use` on any other app, object or instance counts for none of these routes. A
 route's own middleware is read between its path
-and the end of its call, never from the line after it.
+and the end of its call, never from the line after it. A comment or a regular expression in a
+route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its

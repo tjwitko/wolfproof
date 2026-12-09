@@ -1766,14 +1766,15 @@ run it. The finding's note says where: "authentication middleware registered bef
 others) and what is not (a router mounted from a computed path gets no credit), and which names count
 as authentication middleware: one that says it checks a request and nothing else (`requireAuth`,
 `authMiddleware`, `jwtAuth`, `authenticateToken`, `verifyToken`), not a rate limiter for the sign-in
-routes (`authLimiter`), a function that reads who is signed in (`attachAuthUser`) or a member that
-sets it up (`auth.initialize()`, `auth.session()`). A name imported or destructured first in a `.use`
-of two or more arguments (`app.use(admin, requireAuth)`) is a path that cannot be read, unless it is
-middleware. A NestJS route counts for an authentication `app.use(...)` with no path on the app
-`NestFactory.create(...)` makes,
-registered before that app's first `listen(...)` or `init(...)`; a Fastify route, or one in a file that
-imports Fastify or NestJS alongside express, for one with no path on its own instance, registered
-before it. A route served without a framework is not credited by `.use`.
+routes (`authLimiter`), a function that reads who is signed in (`attachAuthUser`), a member that sets
+it up (`auth.initialize()`, `auth.session()`), a session or token named for authentication
+(`authSession`, `authToken`), or a member of an object that gathers routers (`routes.auth`). A name
+imported or destructured first in a `.use` of two or more arguments (`app.use(admin, requireAuth)`)
+is a path that cannot be read, unless it is middleware. A NestJS route counts for an authentication
+`app.use(...)` with no path on the app `NestFactory.create(...)` makes, on every such app where there
+are more than one, registered before that app's first `listen(...)` or `init(...)`; a Fastify route,
+or one in a file that imports Fastify or NestJS alongside express, for one with no path on its own
+instance, registered before it. A route served without a framework is not credited by `.use`.
 
 A project whose routes are declared or mounted before its authentication middleware can now block.
 Against v1.22.0, 275 of the 3,724 routes on the calibration projects go from protected to open, all
@@ -1791,8 +1792,10 @@ finding. Four of them were already blocked, so one verdict moves, hono-examples,
 **After v1.22.0: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
 call in a string or a template's text, such as `'Paths.get("/srv/uploads", name)'` in a table of
 examples, is not a route, and a `.use(...)`, a setup call or a NestJS app there registers nothing.
-A template's `${...}` is still code. No calibration route moves; this repository's own fix-hint table
-held the one route it took away.
+A template's `${...}` is still code. A comment or a regular expression in a route's or a `.use`'s
+arguments is stepped over, so a quote in one opens nothing and a route's middleware is read to the end
+of its own call. No calibration route moves; this repository's own fix-hint table held the one route
+it took away.
 
 ## Keeping current
 
