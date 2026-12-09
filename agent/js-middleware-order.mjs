@@ -777,6 +777,7 @@ export function middlewareIndex(files) {
   // A function another file exports and this one calls with its app: what it registers on its
   // parameter happens at the call. `require("./routes")(app)`, `routes(app)`, `setup.auth(app)`.
   const CALL_RE = new RegExp(`(?:\\brequire\\s*\\(\\s*(['"])([^'"]+)\\1\\s*\\)(?:\\.default)?|\\b(${IDENT})(?:\\.(${IDENT}))?)\\s*\\(\\s*(${IDENT})\\s*[,)]`, "g");
+  const calls = [];
   for (const f of files) {
     CALL_RE.lastIndex = 0;
     let m;
@@ -802,9 +803,22 @@ export function middlewareIndex(files) {
       if (parent === inner) continue;
       const at = `${f.rel}:${lineAt(f.text, m.index)}`;
       push(mounts, inner, { parent, rel: f.rel, offset: m.index, prefix: "", inlineAuth: null, at });
-      // Authentication the function registers is, for what comes after the call, registered here. A
-      // copy: in a cycle of calls the list may be the one being added to.
-      for (const u of [...(uses.get(inner) || [])]) push(uses, parent, { rel: f.rel, offset: m.index, prefix: u.prefix, at: u.at });
+      calls.push({ inner, parent, rel: f.rel, offset: m.index, copied: new Set() });
+    }
+  }
+  // Authentication a function registers is, for what comes after the call, registered at the call.
+  // Repeated until nothing is added: the function may itself get its authentication from a call to
+  // another function, in a file read after this one. A call takes each path once: copies on one path
+  // are all at the call, so the first credits whatever another would. A cycle of calls ends.
+  for (let added = true; added; ) {
+    added = false;
+    for (const c of calls) {
+      for (const u of [...(uses.get(c.inner) || [])]) {
+        if (c.copied.has(u.prefix)) continue;
+        c.copied.add(u.prefix);
+        added = true;
+        push(uses, c.parent, { rel: c.rel, offset: c.offset, prefix: u.prefix, at: u.at });
+      }
     }
   }
   for (const list of uses.values()) list.sort((a, b) => a.offset - b.offset);
@@ -889,8 +903,13 @@ export function middlewareIndex(files) {
   // `.use` after that runs after every route it maps, and protects none. A `.use` in a file that imports
   // the app runs after the file that makes it, so after it starts serving, if it does.
   const NEST_APP_RE = new RegExp(`(?:^|[^\\w$.])(?:const|let|var)\\s+(${IDENT})\\s*(?::[^=;]{0,100})?=\\s*(?:await\\s+)?NestFactory\\s*\\.\\s*create\\b`, "g");
+  // An app a test makes, in a file named for one (`test/app.e2e-spec.ts`, Nest's own scaffold, or
+  // `users.spec.ts`), serves nobody, and is not counted. By the file's name only: a `test/` directory
+  // sometimes holds the application's own code.
+  const TEST_APP_FILE = /[.-](?:spec|test)\.[mc]?[jt]sx?$/i;
   const nestApps = [];
   for (const f of files) {
+    if (TEST_APP_FILE.test(f.rel)) continue;
     NEST_APP_RE.lastIndex = 0;
     let m;
     while ((m = NEST_APP_RE.exec(f.text))) {

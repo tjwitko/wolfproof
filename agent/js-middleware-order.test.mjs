@@ -726,6 +726,23 @@ test("NestJS: an authentication .use with no path on the app NestFactory.create 
   }
 });
 
+test("NestJS: an app a test makes, in a file named for one, is not an app that must have the authentication", () => {
+  const main = nestMain(`app.use(${JWT});`);
+  const testApp = "import { NestFactory } from '@nestjs/core';\nit('boots', async () => {\n  const app = await NestFactory.create(AppModule);\n  await app.init();\n});\n";
+  // Nest's own scaffold, read as the check reads a project.
+  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": main, "test/app.e2e-spec.ts": testApp })), ["app-wide authentication middleware"]);
+  assert.deepEqual(Object.values(credits({ "src/admin.controller.ts": NEST_CONTROLLER, "src/main.ts": main, "test/create-app.ts": testApp })), [null]);
+  // Each name, given to the index with the app's main.ts.
+  const counted = (name) => middlewareIndex([{ rel: "src/main.ts", text: main }, { rel: name, text: testApp }]).nestWide() === null;
+  for (const name of ["test/app.e2e-spec.ts", "test/app-spec.ts", "src/app.e2e-test.js", "src/app.spec.ts", "src/app.test.mjs", "src/app-spec.cts", "src/app-test.jsx", "test/APP.E2E-SPEC.TS"]) {
+    assert.equal(counted(name), false, name);
+  }
+  // A file in test/ not named for a test, or named like one only in part, is an app like any other.
+  for (const name of ["test/create-app.ts", "test/app.e2e.ts", "src/specs.ts", "src/app-spec.json.ts", "src/app-spec.ts.bak.ts", "src/contest.ts", "src/app_spec.ts"]) {
+    assert.equal(counted(name), true, name);
+  }
+});
+
 test("Fastify: an authentication .use with no path on the route's own instance, before it, covers it", () => {
   assert.deepEqual(credits({ "server.js": FASTIFY_ROUTE + REQUIRE_AUTH + "fastify.use(requireAuth);\n" + DELETE_ROUTE }), {
     "POST /admin/users/:id/delete": before("server.js:3"),
@@ -975,6 +992,29 @@ test("two setup functions that call each other finish, and are credited by the c
     "GET /a/:id": null,
     "GET /b/:id": null,
   });
+});
+
+// A chain of setup functions across three files: the app's file calls a's, which calls b's, which
+// registers the authentication. The files are read in name order, so the four namings read the chain
+// in each order there is.
+test("a .use registered two setup calls away is credited whatever order the files are read in", () => {
+  const chain = ([s, a, b], { after = false, use = "app.use(requireAuth);" } = {}) => {
+    const call = `const setupA = require('./${a.replace(/\.js$/, "")}');\nsetupA(app);\n`;
+    const route = "app.delete('/users/:id', (req, res) => res.end());\n";
+    return {
+      [s]: "const express = require('express');\nconst app = express();\n" + (after ? route + call : call + route),
+      [a]: `const setupB = require('./${b.replace(/\.js$/, "")}');\nmodule.exports = function setupA(app) { setupB(app); };\n`,
+      [b]: REQUIRE_AUTH + `module.exports = function setupB(app) { ${use} };\n`,
+    };
+  };
+  for (const names of [["server.js", "a.js", "b.js"], ["a-server.js", "z-a.js", "m-b.js"], ["z-server.js", "a-a.js", "b-b.js"], ["z-server.js", "b-a.js", "a-b.js"]]) {
+    assert.deepEqual(credits(chain(names)), { "DELETE /users/:id": before(`${names[2]}:2`) }, names.join(" "));
+    // The chain called after the route, or with no authentication at its end, credits nothing.
+    assert.deepEqual(credits(chain(names, { after: true })), { "DELETE /users/:id": null }, names.join(" ") + ", after");
+    assert.deepEqual(credits(chain(names, { use: "app.use(express.json());" })), { "DELETE /users/:id": null }, names.join(" ") + ", no authentication");
+    // Registered on two paths at once, each is carried to the call.
+    assert.deepEqual(credits(chain(names, { use: "app.use(['/admin', '/users'], requireAuth);" })), { "DELETE /users/:id": before(`${names[2]}:2`) }, names.join(" ") + ", two paths");
+  }
 });
 
 // Two objects of one name in one file: a `router` made in each of two functions, an `app` parameter
