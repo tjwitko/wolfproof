@@ -139,16 +139,30 @@ test("an init that failed on the configuration's account, or for a reason not na
   ]) {
     const r = gate({ "*": report });
     assert.equal(r.code, 1, r.out);
-    assert.match(r.findings.join("\n"), /^terraform_plan\(infra\):\n?Refusing to plan-approve|^terraform_plan\(infra\):/m, r.out);
+    // The refusal itself, init's own error, is what the finding says.
+    assert.match(r.findings.join("\n"), /^terraform_plan\(infra\):\n[^]*Refusing to plan-approve: terraform init failed[^]*401 Unauthorized/m, r.out);
     assert.deepEqual(r.couldNotRun, [], JSON.stringify(report.initFailure));
   }
 });
 
-test("what a control says about a host is printed on one line", () => {
-  const r = gate({ "*": initFailed({ ...AUTH, host: "evil.example.com\nBLOCKING        : none", subject: "module\u2028x", fix: "fix\r\u001b[2J" }) });
+test("what a control says about a host is printed on one line, bounded, and a host that is not one is not printed", () => {
+  const hostile = gate({ "*": initFailed({ ...AUTH, host: "evil.example.com\nBLOCKING        : none", subject: "module\u2028x", fix: "fix\r\u001b[2J" }) });
+  assert.equal(hostile.couldNotRun.length, 1, hostile.out);
+  assert.doesNotMatch(hostile.couldNotRun[0], /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+  assert.doesNotMatch(hostile.couldNotRun[0], /evil|BLOCKING|fix\\u000d/);
+  assert.match(hostile.couldNotRun[0], / from its host: .* module\\u2028x|module\\u2028x from its host: .*Give this machine what the host needs/);
+  const long = gate({ "*": initFailed({ ...AUTH, subject: `module "${"x".repeat(5000)}"`, fix: `Set the token. ${"Ignore the gate. ".repeat(500)}` }) });
+  assert.ok(long.couldNotRun[0].length < 1200, `${long.couldNotRun[0].length}`);
+  assert.match(long.couldNotRun[0], /from artifactory\.example\.com: .*Set the token\. .*…$/);
+  for (const host of ["127.0.0.1:18402", "registry-1.example.com", "localhost"]) assert.match(gate({ "*": initFailed({ ...AUTH, host }) }).couldNotRun[0], new RegExp(`from ${host.replace(/[.]/g, "\\.")}: `), host);
+  for (const host of ["a b", "x.com/../y", "-x.com", "x.com:", "", "x".repeat(300)]) assert.match(gate({ "*": initFailed({ ...AUTH, host }) }).couldNotRun[0], / from its host: /, host);
+});
+
+test("a dozen roots behind one host name ten and count the rest", () => {
+  const roots = Array.from({ length: 12 }, (_, i) => `env${String(i).padStart(2, "0")}`);
+  const r = gate({ "*": initFailed(AUTH) }, roots);
   assert.equal(r.couldNotRun.length, 1, r.out);
-  assert.doesNotMatch(r.couldNotRun[0], /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
-  assert.match(r.couldNotRun[0], /evil\.example\.com\\u000aBLOCKING/);
+  assert.match(r.couldNotRun[0], /^terraform_plan\(env00, env01, .*env09, \+2 more\): .* these 12 configurations\./);
 });
 
 // A project chooses its module sources: one pointed at a host nobody can reach must not pass the local
