@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.22.0
+wolfproof 1.22.1
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.0
-- uses: tjwitko/wolfproof@v1.22.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.1
+- uses: tjwitko/wolfproof@v1.22.1
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.22.0
+npm install --save-dev github:tjwitko/wolfproof#v1.22.1
 ```
 
 ## 3. Refresh what setup wrote
@@ -1754,9 +1754,9 @@ of the project is scanned. A symbolic link to a directory is still not walked.
 
 A project that was exit 3 here can now pass, or block on what the scan finds.
 
-### After v1.22.0
+### In v1.22.1
 
-**After v1.22.0: a Terraform root whose `terraform init` this machine could not run is exit 3,
+**In v1.22.1: a Terraform root whose `terraform init` this machine could not run is exit 3,
 naming the host and the fix.** A configuration whose modules or providers come from a private
 registry or mirror (an internal Artifactory, say) cannot be initialised on a machine with no token
 for that host. terraform-guard v1.2.0 left an empty `.terraform` behind, skipped init on the next
