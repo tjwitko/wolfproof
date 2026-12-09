@@ -17,7 +17,7 @@ wolfproof . task.txt --factory --base=origin/main
 ```
 
 ```yaml
-      - uses: tjwitko/wolfproof@v1.22.0
+      - uses: tjwitko/wolfproof@v1.22.1
         with:
           task-file: task.txt
           factory: true

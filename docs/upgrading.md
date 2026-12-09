@@ -7,8 +7,8 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.22.0
-  terraform-guard  v1.2.0  node_modules @tjwitko/terraform-guard-mcp
+wolfproof 1.22.1
+  terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
   identity-guard   v1.0.5  node_modules @tjwitko/identity-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.0
-- uses: tjwitko/wolfproof@v1.22.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.1
+- uses: tjwitko/wolfproof@v1.22.1
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.22.0
+npm install --save-dev github:tjwitko/wolfproof#v1.22.1
 ```
 
 ## 3. Refresh what setup wrote
@@ -1754,9 +1754,37 @@ of the project is scanned. A symbolic link to a directory is still not walked.
 
 A project that was exit 3 here can now pass, or block on what the scan finds.
 
-### After v1.22.0
+### In v1.22.1
 
-**After v1.22.0: `.use(...)` authentication middleware counts for the routes registered after it.**
+**In v1.22.1: a Terraform root whose `terraform init` this machine could not run is exit 3,
+naming the host and the fix.** A configuration whose modules or providers come from a private
+registry or mirror (an internal Artifactory, say) cannot be initialised on a machine with no token
+for that host. terraform-guard v1.2.0 left an empty `.terraform` behind, skipped init on the next
+call, and reported validate's "Module not installed" or "there is no package for … cached in
+.terraform/providers"; the gate printed that as a finding, one per root, and it read as a schema
+error in the project's own files. The pin moves to terraform-guard v1.3.0, which reports a failed
+init as init's failure: what could not be fetched, from which host, and whether the cause is this
+machine's (a credential, an untrusted certificate, no route) or the configuration's. The gate reads
+it:
+
+| `terraform init` failed because | v1.22.0 | now |
+|---|---|---|
+| the host wants a token (401, 403, "requires authentication credentials", a `git::` source asking for a username) | **exit 1**, validate's error as a finding, per root | **exit 3**, one line per host naming every root behind it and `TF_TOKEN_<host>` or a `credentials` block to set |
+| this machine does not trust the host's certificate | **exit 1**, as above | **exit 3**, naming the host and the trust store |
+| the host cannot be reached | **exit 1**, as above | **exit 3**, naming the host |
+| the version asked for does not exist | **exit 1** | **exit 1**, init's own error |
+| a reason terraform-guard does not name | **exit 1** | **exit 1** |
+
+What terraform-guard's source scan finds in the same root is still reported, as it needs no init.
+The line is not one the local pre-commit hook warns past: the project chooses its module sources, and
+one pointed at a host nobody can reach would otherwise pass the hook. Run where the host is reachable
+with the token set, or in CI with it set as a secret. Proxy and CA variables (`HTTPS_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE` and their kin) and `SSH_AUTH_SOCK` now reach `terraform`, so a machine
+that reaches its registry through a proxy can initialise from the gate as it does from a shell.
+
+### After v1.22.1
+
+**After v1.22.1: `.use(...)` authentication middleware counts for the routes registered after it.**
 In JavaScript and TypeScript, a route counts as protected by `app.use(requireAuth)`, `router.use(...)`
 or a path-scoped `app.use('/api', requireAuth)` only when the middleware is registered before the
 route, on the route's object or on every object its router is mounted on, as Express, Koa and Hono
@@ -1777,7 +1805,7 @@ or one in a file that imports Fastify or NestJS alongside express, for one with 
 instance, registered before it. A route served without a framework is not credited by `.use`.
 
 A project whose routes are declared or mounted before its authentication middleware can now block.
-Against v1.22.0, 275 of the 3,724 routes on the calibration projects go from protected to open, all
+Against v1.22.1, 275 of the 3,724 routes on the calibration projects go from protected to open, all
 in the five projects below, and none from open to protected. Each of the five has one more blocking
 finding. Four of them were already blocked, so one verdict moves, hono-examples, to blocked:
 
@@ -1789,7 +1817,7 @@ finding. Four of them were already blocked, so one verdict moves, hono-examples,
 | outline | 23 | public pages (`/s/:shareId`, `/static`, `/locales`, embeds, sitemap, robots), `/_health`, 405 and 404 answers, OAuth `/revoke`, a client call read as a route, and one `PUT` whose middleware is on its fifth line |
 | mastodon | 3 | the streaming health route, registered on the app while the authentication is on the API router, and two mock-service-worker handlers in `app/javascript/testing/` |
 
-**After v1.22.0: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
+**After v1.22.1: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
 call in a string or a template's text, such as `'Paths.get("/srv/uploads", name)'` in a table of
 examples, is not a route, and a `.use(...)`, a setup call or a NestJS app there registers nothing.
 A template's `${...}` is still code. A comment or a regular expression in a route's or a `.use`'s

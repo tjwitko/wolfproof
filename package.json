@@ -1,6 +1,6 @@
 {
   "name": "wolfproof",
-  "version": "1.22.0",
+  "version": "1.22.1",
   "description": "Deterministic security controls that run against a project and return one verdict: clean, blocked, or could-not-run.",
   "type": "module",
   "main": "./bin/validate.mjs",
@@ -44,7 +44,7 @@
     "@tjwitko/dep-audit-mcp": "git+https://github.com/tjwitko/dep-audit-mcp.git#v1.2.0",
     "@tjwitko/identity-guard-mcp": "git+https://github.com/tjwitko/identity-guard-mcp.git#v1.0.5",
     "@tjwitko/secret-guard-mcp": "git+https://github.com/tjwitko/secret-guard-mcp.git#v1.1.0",
-    "@tjwitko/terraform-guard-mcp": "git+https://github.com/tjwitko/terraform-guard-mcp.git#v1.2.0",
+    "@tjwitko/terraform-guard-mcp": "git+https://github.com/tjwitko/terraform-guard-mcp.git#v1.3.0",
     "yaml": "^2.8.1"
   },
   "devDependencies": {
