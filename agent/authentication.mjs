@@ -39,7 +39,7 @@
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
-import { callArgs, inSpans, jsStringSpans, middlewareIndex } from "./js-middleware-order.mjs";
+import { callArgs, inSpans, jsCodeOnly, jsStringSpans, middlewareIndex } from "./js-middleware-order.mjs";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
@@ -155,6 +155,10 @@ export function skippedTestDir(rel) {
 // line -- `/*` in the middle of a line is as likely to sit in a string ("src/**/*.js") as to start a
 // comment.
 //
+// JavaScript and TypeScript are the exception: their comments are found by a lexer that knows where
+// strings and regular expressions are (jsCodeOnly), so every comment is blanked, wherever on its line
+// it starts, and a `//` in a string is left alone.
+//
 // Known limit: Python docstrings are strings, not comments, and are not blanked. A docstring quoting
 // a vulnerable comparison will still be read as one.
 const C_COMMENTS = { line: /^\s*\/\//, blockStart: /^\s*\/\*/, blockEnd: /\*\//, codeAfterEnd: true };
@@ -163,6 +167,7 @@ const RUBY_COMMENTS = { line: /^\s*#/, blockStart: /^=begin\b/, blockEnd: /^=end
 
 export function codeOnly(text, style) {
   if (!style) return text;
+  if (style.code) return style.code(text);
   const lines = text.split("\n");
   let inBlock = false;
   for (let i = 0; i < lines.length; i++) {
@@ -1137,7 +1142,8 @@ function useCredit(r, all, texts, ctx) {
 const jsAdapter = {
   name: "JavaScript/TypeScript",
   extensions: [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"],
-  comments: C_COMMENTS,
+  // Every comment, wherever it starts on its line, read by the same lexer that finds strings.
+  comments: { code: jsCodeOnly },
   // The example deliberately writes the path as an identifier rather than a quoted literal: this
   // string is source text in a file this same check may walk, and a quoted path followed by a
   // comma is exactly what JS_ROUTE_RE matches. Documenting a route shape must not declare one.

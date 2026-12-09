@@ -197,7 +197,7 @@ export function callArgs(text, open) {
 // checked.
 const JS_KEYWORD_BEFORE_EXPRESSION = /^(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/;
 
-export function jsStringSpans(text) {
+export function jsStringSpans(text, comments = null) {
   const spans = [];
   const n = text.length;
   const interpolations = []; // the brace depth outside each open `${`
@@ -222,12 +222,16 @@ export function jsStringSpans(text) {
     const c = text[i];
     if (c === "/" && text[i + 1] === "/") {
       const nl = text.indexOf("\n", i);
-      i = nl < 0 ? n : nl;
+      const end = nl < 0 ? n : nl;
+      if (comments) comments.push([i, end]);
+      i = end;
       continue;
     }
     if (c === "/" && text[i + 1] === "*") {
       const close = text.indexOf("*/", i + 2);
-      i = close < 0 ? n : close + 2;
+      const end = close < 0 ? n : close + 2;
+      if (comments) comments.push([i, end]);
+      i = end;
       continue;
     }
     if (c === "/" && !valueBefore) {
@@ -278,6 +282,24 @@ export function jsStringSpans(text) {
     i++;
   }
   return spans;
+}
+
+/**
+ * A JavaScript file's text with each comment's characters turned to spaces, its line breaks kept, so
+ * every offset and line number stays where it was. A comment anywhere on a line, not only one that
+ * starts it, is not code: `setup(); // app.use(requireAuth)` registers nothing. Comments are found as
+ * jsStringSpans finds them, so `//` in a string or a regular expression opens none.
+ */
+export function jsCodeOnly(text) {
+  const comments = [];
+  jsStringSpans(text, comments);
+  let out = "";
+  let at = 0;
+  for (const [from, to] of comments) {
+    out += text.slice(at, from) + text.slice(from, to).replace(/[^\n]/g, " ");
+    at = to;
+  }
+  return out + text.slice(at);
 }
 
 /** Whether `index` falls in one of the runs jsStringSpans gives, which are in order. */

@@ -9,7 +9,7 @@ import path from "path";
 import { spawnSync } from "child_process";
 
 import { checkAuthentication } from "./authentication.mjs";
-import { middlewareIndex, normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
+import { jsCodeOnly, middlewareIndex, normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
 
 /** Each route as "METHOD /path" -> what protects it, or null. */
 function credits(files) {
@@ -1015,6 +1015,35 @@ test("a .use registered two setup calls away is credited whatever order the file
     // Registered on two paths at once, each is carried to the call.
     assert.deepEqual(credits(chain(names, { use: "app.use(['/admin', '/users'], requireAuth);" })), { "DELETE /users/:id": before(`${names[2]}:2`) }, names.join(" ") + ", two paths");
   }
+});
+
+// A comment is not code wherever it starts on its line: a `.use`, a route or a route's middleware in
+// one after code, or in a block comment opened mid-line, registers nothing.
+test("a .use, a route or a word in a comment after code on its line is not read", () => {
+  const app = "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH;
+  const del = "app.delete('/users/:id', (req, res) => res.end());\n";
+  for (const [name, lines, expected] of [
+    ["a line comment after a call", "setupRoutes(); // app.use(requireAuth);\n", null],
+    ["a block comment opened mid-line, closed lines later", "setupRoutes(); /* disabled:\napp.use(requireAuth);\n*/\n", null],
+    ["a block comment on one line after a call", "setupRoutes(); /* app.use(requireAuth); */\n", null],
+    ["a .use after a block comment closes", "/* every route */ app.use(requireAuth);\n", before("server.js:4")],
+    ["a .use with a comment after it", "app.use(requireAuth); // every route\n", before("server.js:4")],
+    ["a .use after a string holding //", "const u = 'http://x'; app.use(requireAuth);\n", before("server.js:4")],
+    ["a .use after a regular expression holding //", "const re = /\\/\\//g; app.use(requireAuth);\n", before("server.js:4")],
+    ["a .use after a template holding //", "const u = `//${host}//`; app.use(requireAuth);\n", before("server.js:4")],
+  ]) {
+    assert.deepEqual(credits({ "server.js": app + lines + del }), { "DELETE /users/:id": expected }, name);
+  }
+  // A route written in a comment after code is not a route.
+  assert.deepEqual(credits({ "server.js": app + "app.use(requireAuth);\nsetup(); // app.get('/ghost/:id', (req, res) => res.end());\n" + del }), { "DELETE /users/:id": before("server.js:4") });
+  // A word in a comment in a route's handler is not middleware: Express's own test of a URL rewrite.
+  assert.deepEqual(credits({ "server.js": app + "app.get('/account/edit', function (req, res, next) {\n  req.user = { id: 12 }; // faux authenticated user\n  next();\n});\n" }), { "GET /account/edit": null });
+  // jsCodeOnly turns each comment to spaces and keeps its line breaks, and leaves `//` in a string,
+  // a regular expression or a template.
+  assert.equal(jsCodeOnly("a; // x\nb /* y\nz */ c"), "a;     \nb     \n     c");
+  const code = "u = \"http://x\"; re = /\\/\\//g; t = `//${h}//`; x = 1 / 2;";
+  assert.equal(jsCodeOnly(code + " // end"), code + "       ");
+  assert.equal(jsCodeOnly("// x\r\ny"), "     \ny");
 });
 
 // Two objects of one name in one file: a `router` made in each of two functions, an `app` parameter
