@@ -150,6 +150,41 @@ test("authentication another module registers on the app counts from where it is
   });
 });
 
+test("a .use, a setup call or a NestJS app written in a string registers nothing", () => {
+  const app = (order) => "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + order.join("\n") + "\n";
+  const route = "app.get('/records', (req, res) => res.json([]));";
+  for (const [name, text] of [
+    ["double quotes", 'const doc = "app.use(requireAuth);";'],
+    ["single quotes", "const doc = 'app.use(requireAuth);';"],
+    ["template lines", "const doc = `\napp.use(requireAuth);\n`;"],
+    ["after an interpolation", "const doc = `${name} app.use(requireAuth);`;"],
+  ]) {
+    assert.deepEqual(credits({ "server.js": app([text, route]) }), { "GET /records": null }, name);
+  }
+  // An interpolation is code, and so is what follows the string.
+  assert.deepEqual(credits({ "server.js": app(["const doc = `${app.use(requireAuth)}`;", route]) }), { "GET /records": before("server.js:4") });
+  assert.deepEqual(credits({ "server.js": app(["const doc = 'it\\'s'; app.use(requireAuth);", route]) }), { "GET /records": before("server.js:4") });
+  // A name used as a router or registered on in a string is still middleware in code.
+  for (const text of ["const doc = \"requireAuth.get('/x', h)\";", "const doc = 'requireAuth.use(x)';"]) {
+    assert.deepEqual(credits({ "server.js": app([text, "app.use(requireAuth);", route]) }), { "GET /records": before("server.js:5") }, text);
+  }
+  // A setup function called with the app in a string is not called.
+  const auth = "const passport = require('passport');\nmodule.exports = function (app) {\n  app.use(passport.authenticate('jwt', { session: false }));\n};\n";
+  const setup = (order) => "const express = require('express');\nconst setupAuth = require('./auth');\nconst a = require('./a');\nconst app = express();\n" + order.join("\n") + "\n";
+  assert.deepEqual(credits({ "server.js": setup(["const doc = 'setupAuth(app);';", "app.use('/a', a);"]), "auth.js": auth, "a.js": router("/ra") }), { "GET /ra": null });
+  assert.deepEqual(credits({ "server.js": setup(["setupAuth(app);", "app.use('/a', a);"]), "auth.js": auth, "a.js": router("/ra") }), { "GET /ra": before("auth.js:3") });
+  // NestJS: a listen in a string does not start the app, and an app made in a string is not one.
+  const ctl = "import { Controller, Get } from '@nestjs/common';\n@Controller('items')\nexport class ItemsController {\n  @Get()\n  list() { return []; }\n}\n";
+  const use = "  app.use(passport.authenticate('jwt', { session: false }));\n";
+  const nest = "import { NestFactory } from '@nestjs/core';\nasync function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n";
+  assert.deepEqual(
+    Object.values(credits({ "src/main.ts": nest + "  const doc = 'app.listen(3000)';\n" + use + "  await app.listen(3000);\n}\nbootstrap();\n", "src/items.controller.ts": ctl })),
+    ["app-wide authentication middleware"]
+  );
+  const made = "import { NestFactory } from '@nestjs/core';\nconst doc = 'const server = await NestFactory.create(AppModule);';\n";
+  assert.deepEqual(Object.values(credits({ "src/main.ts": made + use.replace("app.", "server."), "src/items.controller.ts": ctl })), [null]);
+});
+
 test("routes another module registers on the app are placed where it is called", () => {
   const routes = "module.exports = (app) => {\n  app.get('/reports', (req, res) => res.json([]));\n};\n";
   const app = (order) => "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + order.join("\n") + "\n";

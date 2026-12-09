@@ -425,6 +425,14 @@ const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patc
  */
 export function middlewareIndex(files) {
   const byRel = new Map(files.map((f) => [f.rel, f]));
+  // A `.use`, a setup call or a route written in a string is text: it registers nothing.
+  const spansOf = new Map();
+  const quoted = (f, index) => {
+    if (!spansOf.has(f.rel)) spansOf.set(f.rel, jsStringSpans(f.text));
+    return inSpans(spansOf.get(f.rel), index);
+  };
+  // Where a match whose pattern opens with `(?:^|[^\w$.])` starts: after that character.
+  const nameAt = (m) => m.index + (/^[^\w$]/.test(m[0]) ? 1 : 0);
   const resolve = (fromRel, spec) => {
     const base = path.posix.join(path.posix.dirname(fromRel), spec);
     const stem = base.replace(/\.(m|c)?js$/, "");
@@ -481,7 +489,7 @@ export function middlewareIndex(files) {
   for (const f of files) {
     ROUTE_OBJECT_RE.lastIndex = 0;
     let m;
-    while ((m = ROUTE_OBJECT_RE.exec(f.text))) routeObjects.add(keyOf(f.rel, m[1]));
+    while ((m = ROUTE_OBJECT_RE.exec(f.text))) if (!quoted(f, m.index)) routeObjects.add(keyOf(f.rel, m[1]));
   }
 
   const uses = new Map(); // key -> [{ rel, offset, prefix, at }] authentication registered on key
@@ -498,7 +506,7 @@ export function middlewareIndex(files) {
   for (const f of files) {
     USE_RE.lastIndex = 0;
     let m;
-    while ((m = USE_RE.exec(f.text))) registered.add(keyOf(f.rel, m[1]));
+    while ((m = USE_RE.exec(f.text))) if (!quoted(f, m.index)) registered.add(keyOf(f.rel, m[1]));
   }
 
   // The first parameter of the function a file defines as `name`, or null.
@@ -613,6 +621,7 @@ export function middlewareIndex(files) {
     USE_RE.lastIndex = 0;
     let m;
     while ((m = USE_RE.exec(f.text))) {
+      if (quoted(f, m.index)) continue;
       const open = m.index + m[0].length - 1;
       const body = callArgs(f.text, open);
       if (body === null) continue;
@@ -648,6 +657,7 @@ export function middlewareIndex(files) {
     CALL_RE.lastIndex = 0;
     let m;
     while ((m = CALL_RE.exec(f.text))) {
+      if (quoted(f, m.index)) continue;
       let target = null;
       let fn = null;
       if (m[2]) {
@@ -760,9 +770,11 @@ export function middlewareIndex(files) {
     NEST_APP_RE.lastIndex = 0;
     let m;
     while ((m = NEST_APP_RE.exec(f.text))) {
+      if (quoted(f, nameAt(m))) continue;
       const serve = new RegExp(`(?:^|[^\\w$.])${m[1].replace(/\$/g, "\\$")}\\s*\\.\\s*(?:listen|init)\\s*\\(`, "g");
       serve.lastIndex = m.index + m[0].length;
-      const at = serve.exec(f.text);
+      let at;
+      while ((at = serve.exec(f.text)) && quoted(f, nameAt(at)));
       nestApps.push({ key: scope(f.rel, m[1], `${f.rel}\0${m[1]}`, m.index), rel: f.rel, serving: at ? at.index : Infinity });
     }
   }
