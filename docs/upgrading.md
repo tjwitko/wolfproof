@@ -1795,6 +1795,17 @@ to get it. Two lines also say what to do. Go files in no module name the change 
 the Go image that failed because Docker's daemon is not running says to start it. Nothing that
 blocks, counts or exits changes.
 
+**After v1.22.1: the run ends with a summary table, one row per check.** Each row says what the
+check came to (blocking, could not run, clean, or not applicable) and how many lines of each kind it
+wrote above; the checks that wrote nothing share one row. The same rows are `summary` in the JSON,
+and the Action prints the table in the log and writes it to the job's summary page. The `AGENTS.md`
+section `wolfproof init` writes now asks an agent to report the result as one table with a row per
+blocking finding and per line that could not run, with its own reading of each (real, likely false
+positive, or unsure, quoting the code), and to name `wolfproof review` or the opt-out comment as the
+way to record a false positive rather than changing the code. Run `wolfproof init --upgrade` to get
+it. Every line the table counts is still printed above it, and nothing that blocks, counts or exits
+changes.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
