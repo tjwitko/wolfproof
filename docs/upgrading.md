@@ -1800,7 +1800,7 @@ it up (`auth.initialize()`, `auth.session()`), a session or token named for auth
 imported or destructured first in a `.use` of two or more arguments (`app.use(admin, requireAuth)`)
 is a path that cannot be read, unless it is middleware. A NestJS route counts for an authentication
 `app.use(...)` with no path on the app `NestFactory.create(...)` makes, on every such app where there
-are more than one, registered before that app's first `listen(...)` or `init(...)`; a Fastify route,
+are more than one (not counting an app made in a test file such as `test/app.e2e-spec.ts`), registered before that app's first `listen(...)` or `init(...)`; a Fastify route,
 or one in a file that imports Fastify or NestJS alongside express, for one with no path on its own
 instance, registered before it. A route served without a framework is not credited by `.use`.
 

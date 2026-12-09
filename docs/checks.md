@@ -96,7 +96,7 @@ router, a function another file exports, or middleware everyone uses imported or
 package that exports it (`import cors from 'cors'`, `const bodyParser = require('body-parser')`). A
 router mounted more than once counts as protected only when every mount is. Mounts are followed across files through `require` and `import`, and a function another file
 exports and is called with the app (`require('./routes')(app)`, `setupAuth(app)`) is placed where it
-is called. Between two files, the file that creates the app runs first: its `.use` comes before
+is called, and so is what a function it calls with the app registers, however many calls away. Between two files, the file that creates the app runs first: its `.use` comes before
 anything a file importing the app registers, and an importing file's `.use` comes after the routes
 the app's own file declares. That is so unless the creating file loads the importing file before its
 `.use`, by a `require` above it, by a static `import` (which runs before the file's own code), or by
@@ -131,7 +131,8 @@ or an `app` parameter of each of two setup functions, are told apart by the decl
 `var` to the name's next one, or over the body of the function whose parameter it is. A NestJS route counts as protected by
 an authentication `app.use(...)` with no path on the app `NestFactory.create(...)` makes, which Nest
 runs before every route it maps (on every app it makes, where there are more than one, since which
-app serves a controller is not read), when it is registered before the app's first `listen(...)` or
+app serves a controller is not read; an app made in a file named for a test, such as
+`test/app.e2e-spec.ts`, is not one of them), when it is registered before the app's first `listen(...)` or
 `init(...)`: Nest maps the routes then, so a `.use` after it protects none. A `.use` in a file that
 imports the app counts only when the file that makes the app does not start it. A Fastify route, and a route in a file that imports Fastify or NestJS
 as well as express, counts as protected by an authentication `.use(...)` with no path on its own
