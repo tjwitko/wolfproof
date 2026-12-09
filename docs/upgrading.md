@@ -8,7 +8,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 ```text
 $ ./node_modules/.bin/wolfproof --version
 wolfproof 1.22.0
-  terraform-guard  v1.2.0  node_modules @tjwitko/terraform-guard-mcp
+  terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
   identity-guard   v1.0.5  node_modules @tjwitko/identity-guard-mcp
@@ -1753,6 +1753,34 @@ of the project is scanned. A symbolic link to a directory is still not walked.
 | `public/sw.js -> packs/sw.js`, with `packs/` not built (mastodon) | skipped | skipped |
 
 A project that was exit 3 here can now pass, or block on what the scan finds.
+
+### After v1.22.0
+
+**After v1.22.0: a Terraform root whose `terraform init` this machine could not run is exit 3,
+naming the host and the fix.** A configuration whose modules or providers come from a private
+registry or mirror (an internal Artifactory, say) cannot be initialised on a machine with no token
+for that host. terraform-guard v1.2.0 left an empty `.terraform` behind, skipped init on the next
+call, and reported validate's "Module not installed" or "there is no package for … cached in
+.terraform/providers"; the gate printed that as a finding, one per root, and it read as a schema
+error in the project's own files. The pin moves to terraform-guard v1.3.0, which reports a failed
+init as init's failure: what could not be fetched, from which host, and whether the cause is this
+machine's (a credential, an untrusted certificate, no route) or the configuration's. The gate reads
+it:
+
+| `terraform init` failed because | v1.22.0 | now |
+|---|---|---|
+| the host wants a token (401, 403, "requires authentication credentials", a `git::` source asking for a username) | **exit 1**, validate's error as a finding, per root | **exit 3**, one line per host naming every root behind it and `TF_TOKEN_<host>` or a `credentials` block to set |
+| this machine does not trust the host's certificate | **exit 1**, as above | **exit 3**, naming the host and the trust store |
+| the host cannot be reached | **exit 1**, as above | **exit 3**, naming the host |
+| the version asked for does not exist | **exit 1** | **exit 1**, init's own error |
+| a reason terraform-guard does not name | **exit 1** | **exit 1** |
+
+What terraform-guard's source scan finds in the same root is still reported, as it needs no init.
+The line is not one the local pre-commit hook warns past: the project chooses its module sources, and
+one pointed at a host nobody can reach would otherwise pass the hook. Run where the host is reachable
+with the token set, or in CI with it set as a secret. Proxy and CA variables (`HTTPS_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE` and their kin) and `SSH_AUTH_SOCK` now reach `terraform`, so a machine
+that reaches its registry through a proxy can initialise from the gate as it does from a shell.
 
 ## Keeping current
 

@@ -240,6 +240,15 @@ so. Commit a lockfile to make the result authoritative.
 no credentials the plan-based rules cannot run, and the gate says the configuration is UNSCANNED
 rather than clean. The credential-free source scan still runs.
 
+**"terraform init could not fetch … from <host>"** — the configuration's modules or providers come
+from a registry, mirror or git host this machine could not use: it wants a token, presents a
+certificate this machine does not trust, or cannot be reached. No plan-based rule ran, and the run is
+exit 3. The configuration is not at fault, so do not edit it. For a token, set `TF_TOKEN_<host>`, with
+each period in the host written `_` and each hyphen `__` (`artifactory.example.com` is
+`TF_TOKEN_artifactory_example_com`), or add a `credentials "<host>"` block to the Terraform CLI
+configuration; for a `git::` source, give git a credential for the host. In CI, set the token as a
+secret in the job's environment. Behind a proxy, `HTTPS_PROXY` and `NO_PROXY` reach `terraform`.
+
 **A check reports "not checked" and you expected it to run** — the task file did not state that
 requirement in a form the check reads. See [The task file](task-file.md).
 
