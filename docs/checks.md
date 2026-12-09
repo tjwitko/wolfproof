@@ -77,7 +77,11 @@ In JavaScript and TypeScript, a call shaped like an Express route that is an HTT
 read as one: a call whose value is waited for (`await api.post(...)`, `yield`, `.then(...)`), or one
 that passes nothing after the path that could be a handler, only strings, numbers, and object or array
 literals with no function in them. A request passing a name after the path (`api.post(path, payload)`)
-is still read as a route, since the name could be a handler.
+is still read as a route, since the name could be a handler. A route, a `.use(...)`, a setup call with
+the app or a NestJS app written in a string or in a template's text is text, and is not read; a
+template's `${...}` is code. A quoted string ends at its line's end as well as at its quote, so text
+that is not a string but reads as opening one, such as an apostrophe in JSX text, holds no more than
+the rest of its line.
 
 In JavaScript and TypeScript, authentication middleware added with `.use(...)` counts for a route
 only when it is registered before the route, which is when Express, Koa and Hono run it: on the

@@ -1754,6 +1754,43 @@ of the project is scanned. A symbolic link to a directory is still not walked.
 
 A project that was exit 3 here can now pass, or block on what the scan finds.
 
+### After v1.22.0
+
+**After v1.22.0: `.use(...)` authentication middleware counts for the routes registered after it.**
+In JavaScript and TypeScript, a route counts as protected by `app.use(requireAuth)`, `router.use(...)`
+or a path-scoped `app.use('/api', requireAuth)` only when the middleware is registered before the
+route, on the route's object or on every object its router is mounted on, as Express, Koa and Hono
+run it. The finding's note says where: "authentication middleware registered before it
+(server.js:12)". [What it checks](checks.md) lists what is followed (mounts across files,
+`require('./routes')(app)`, koa-mount, Hono's `app.route`, the order in which the app's file loads
+others) and what is not (a router mounted from a computed path gets no credit), and which names count
+as authentication middleware: one that says it checks a request and nothing else (`requireAuth`,
+`authMiddleware`, `jwtAuth`, `authenticateToken`, `verifyToken`), not a rate limiter for the sign-in
+routes (`authLimiter`) or a function that reads who is signed in (`attachAuthUser`). A NestJS route
+counts for an authentication `app.use(...)` with no path on the app `NestFactory.create(...)` makes,
+registered before that app's first `listen(...)` or `init(...)`; a Fastify route, or one in a file that
+imports Fastify or NestJS alongside express, for one with no path on its own instance, registered
+before it. A route served without a framework is not credited by `.use`.
+
+A project whose routes are declared or mounted before its authentication middleware can now block.
+Against v1.22.0, 248 of the 3,724 routes on the calibration projects go from protected to open, and
+none from open to protected. `calibration:routes` counts 275 routes open in five projects, and one
+verdict moves, hono-examples, to blocked:
+
+| Project | Now open | Why |
+|---|---|---|
+| hono-examples | 37 | only `/auth/*` is behind `basicAuth` |
+| juice-shop | 183 | 4 upload routes in `server.ts` declared before its first authentication `.use`; 97 in `data/static/codefixes/`, snippets of `server.ts`; 82 whose only `.use` before them is `verify.jwtChallenges()` or `security.updateAuthenticatedUsers()`, which watch for solved challenges and record who is signed in, and call `next()` for every request |
+| mcp-sdk | 29 | example servers' routes with no authentication middleware (the branches without OAuth), and the OAuth `authorize` and metadata handlers |
+| outline | 23 | public pages (`/s/:shareId`, `/static`, `/locales`, embeds, sitemap, robots), `/_health`, 405 and 404 answers, OAuth `/revoke`, a client call read as a route, and one `PUT` whose middleware is on its fifth line |
+| mastodon | 3 | the streaming health route, registered on the app while the authentication is on the API router, and two mock-service-worker handlers in `app/javascript/testing/` |
+
+**After v1.22.0: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
+call in a string or a template's text, such as `'Paths.get("/srv/uploads", name)'` in a table of
+examples, is not a route, and a `.use(...)`, a setup call or a NestJS app there registers nothing.
+A template's `${...}` is still code. No calibration route moves; this repository's own fix-hint table
+held the one route it took away.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
