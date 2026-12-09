@@ -79,6 +79,25 @@ A file that changed while it was copied (`file changed as we read it`), as when 
 watcher writes during the run: run the gate again once nothing is writing to the tree. A partial copy
 is never built, so neither passes.
 
+**`exit 3` and "docker is not installed or not on PATH, so the Go build did not run"** — the Go build
+compiles the project inside a `golang` container, at the Go release its `go.mod` asks for, and does
+not use a Go installed on the machine. With no `docker` command, nothing Go was built; every other
+check still ran. Install Docker (Docker Desktop, or Colima and the `docker` CLI on a Mac), or put the
+directory that holds `docker` on the PATH the gate runs with: a pre-commit hook started by an editor
+or a git GUI often has a shorter PATH than your shell, without `/usr/local/bin` or `/opt/homebrew/bin`.
+GitHub's Ubuntu runners have Docker, so in CI the build runs. The pre-commit hook lets a commit through
+with a warning when this line, or another part of the gate the machine lacks, is the only thing that
+could not run; anything else that could not run still blocks the commit.
+
+**`exit 3` and "could not obtain golang:… — Cannot connect to the Docker daemon", or "docker did not
+answer within 300s while obtaining golang:…"** — `docker` is installed, but the image could not be
+pulled, so nothing Go was built. The first means the daemon is not running: start Docker Desktop, or
+`colima start`. The second means Docker stopped answering. On a Mac the usual cause is the
+credential helper waiting on a keychain dialog that nobody has seen: look for the dialog, or restart
+Docker. If the link is only slow, the first pull of a Go image is several hundred megabytes; pull it
+once by hand (`docker pull golang:<version>`, the image the line names) or raise
+`WOLFPROOF_DOCKER_TIMEOUT_MS`. Both lines block the pre-commit hook, as they do in CI.
+
 **`go BUILD ERRORS`: "cannot load module … listed in go.work file", or "the go.work lists no
 modules"** — with a `go.work` at the root, the Go build builds each module it uses, as `go list -m`
 lists them, inside a copy of the project. The gate builds only what is inside the project: a `use`
