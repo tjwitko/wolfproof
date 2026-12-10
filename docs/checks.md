@@ -554,7 +554,9 @@ Control: dep-audit (`osv-scanner`).
 
 **Blocks on:** high or critical CVEs, one blocking line per vulnerable package, naming every
 advisory against it with its score and summary, whether the project declares the package itself,
-and the versions that fix it; the first line gives the total and dep-audit's guidance. A
+the files it was found in and the versions that fix it; the first line gives the total and dep-audit's
+guidance. A package in several lockfiles or manifests is one line, and an advisory against it is
+listed and counted once. A
 manifest that declares dependencies with no lockfile the
 scanner can read. A lockfile covers the manifest beside it, and one in a directory above it only
 where that directory names the manifest's as a member of its workspace: `workspaces` in its

@@ -1821,8 +1821,10 @@ Before, the lockfile scan's findings were one blocking line holding the first 1,
 dep-audit's answer and the fixed versions of fifteen packages, and the lines for a `package.json`
 with no lockfile, NuGet references and pins osv-scanner does not read named fifteen findings each.
 Now each vulnerable package is its own line: every advisory against it with its score and summary,
-whether the project declares it, where it was found when that is a file, and the versions that fix
-it. The first line gives the total and the scan's advice. `BLOCKING` counts vulnerable packages
+whether the project declares it, the files it was found in, and the versions that fix it. A package
+in several lockfiles or manifests is one line, and an advisory against it is listed and counted once,
+where a package in two lockfiles was counted twice. The first line gives the total and the scan's
+advice. `BLOCKING` counts vulnerable packages
 where it counted one line per scan; each finding was already a `records` entry. What blocks and
 the exit code do not change.
 
