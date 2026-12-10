@@ -94,6 +94,10 @@ such as one imported or destructured (`app.use(admin, requireAuth)`), is a path 
 and the middleware after it counts for no route, unless the name is authentication middleware, a
 router, a function another file exports, or middleware everyone uses imported or required from a
 package that exports it (`import cors from 'cors'`, `const bodyParser = require('body-parser')`). A
+name written like a path's (`API_PREFIX`, `adminPath`) and not bound to a string is a path that cannot
+be read, wherever it is made, unless it is a router, a function another file exports, or
+authentication middleware named in more than one word (`JWT_AUTH`, `AUTH_GUARD`); one word in
+capitals (`AUTH`, `JWT`) is read as a path. A
 router mounted more than once counts as protected only when every mount is. Mounts are followed across files through `require` and `import`, and a function another file
 exports and is called with the app (`require('./routes')(app)`, `setupAuth(app)`) is placed where it
 is called, and so is what a function it calls with the app registers, however many calls away. Between two files, the file that creates the app runs first: its `.use` comes before
