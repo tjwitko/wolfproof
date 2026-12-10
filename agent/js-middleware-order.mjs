@@ -721,7 +721,15 @@ export function middlewareIndex(files) {
       if (def && def !== "function" && depth < 2 && /^['"`[]/.test(def.init)) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
       if (def === "function") return null;
       if (commonFromPackage(rel, m[1])) return null;
-      if (PATHY(m[1])) return [UNREAD];
+      // A name like a path's (`API_PREFIX`, `adminPath`) is a path this cannot read, unless it is a
+      // router, a function another file exports, or authentication middleware named in more than one
+      // word: a constant in capitals is as often middleware (`JWT_AUTH`, `AUTH_GUARD`). A path constant
+      // names no check (`AUTH_PATH`), and one word in capitals (`AUTH`, `JWT`) may be either, so it is
+      // read as a path.
+      if (PATHY(m[1])) {
+        if (routerArg(rel, m[1]) || importedFunction(rel, m[1]) || (m[1].includes("_") && isAuthMiddleware(rel, m[1]))) return null;
+        return [UNREAD];
+      }
       // A value made here by something that is not middleware: `const p = path.join('/', 'admin')`.
       if (def && depth < 2 && !isAuthMiddleware(rel, m[1]) && !routerArg(rel, m[1])) return pathArg(rel, def.init.replace(/[\s;]+$/, ""), 2, depth + 1);
       // A name made elsewhere (imported, destructured, a parameter) is middleware when it is

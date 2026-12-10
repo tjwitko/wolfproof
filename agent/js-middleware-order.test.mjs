@@ -389,6 +389,41 @@ test("a path this cannot read covers no route; one it can read covers its own", 
   assert.deepEqual(credits({ "server.js": E + "const a = require('./a');\napp.use('/api', requireAuth);\napp.use(API_PREFIX, a);\n", "a.js": a }), { "GET /x": null });
 });
 
+test("a name like a path's first in a .use is middleware when it is a router, a function another file exports, or authentication middleware in more than one word", () => {
+  const head = "const express = require('express');\nconst app = express();\nconst router = express.Router();\n" + REQUIRE_AUTH;
+  const ROUTE = "router.get('/users/:id', (req, res) => res.json({}));\n";
+  // On its own, `app.use(X, router)`; after a `.use` scoped to `/users`, which reaches the router only
+  // when X is not a path.
+  const read = (def, X, extra = {}) => [
+    credits({ ...extra, "server.js": head + def + ROUTE + `app.use(${X}, router);\n` })["GET /users/:id"],
+    credits({ ...extra, "server.js": head + def + ROUTE + "app.use('/users', requireAuth);\n" + `app.use(${X}, router);\n` })["GET /users/:id"],
+  ];
+  // Authentication middleware: the route is protected by it.
+  assert.deepEqual(read("const { requireJwt } = require('./auth');\nconst JWT_AUTH = requireJwt();\n", "JWT_AUTH", { "auth.js": "exports.requireJwt = () => (req, res, next) => next();\n" }), [before("server.js:8"), before("server.js:9")]);
+  assert.deepEqual(read("const passport = require('passport');\nconst AUTH_GUARD = passport.authenticate('jwt', { session: false });\n", "AUTH_GUARD"), [before("server.js:8"), before("server.js:9")]);
+  assert.deepEqual(read("const { REQUIRE_AUTH } = require('@corp/auth');\n", "REQUIRE_AUTH"), [before("server.js:7"), before("server.js:8")]);
+  const guards = { "guards.js": "export function AUTH_GUARD(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\n" };
+  assert.deepEqual(read("import { AUTH_GUARD } from './guards';\n", "AUTH_GUARD", guards), [before("server.js:7"), before("server.js:8")]);
+  // Other middleware, or a router: the router is mounted where the scoped `.use` reaches it.
+  assert.deepEqual(read("import { CORS_OPTIONS } from './cors';\n", "CORS_OPTIONS", { "cors.js": "export function CORS_OPTIONS(req, res, next) { next(); }\n" }), [null, before("server.js:7")]);
+  assert.deepEqual(read("const V1_ROUTER = express.Router();\nV1_ROUTER.get('/v', (req, res) => res.json({}));\n", "V1_ROUTER"), [null, before("server.js:8")]);
+  assert.deepEqual(read("const adminRoute = express.Router();\nadminRoute.get('/r', (req, res) => res.json({}));\n", "adminRoute"), [null, before("server.js:8")]);
+  // A path, or one word in capitals, or a constant made by middleware that is not authentication:
+  // read as a path, which the scoped `.use` does not reach.
+  for (const [def, X, extra] of [
+    ["const API_PREFIX = process.env.PREFIX;\n", "API_PREFIX"],
+    ["const AUTH_PATH = process.env.AUTH_PATH;\n", "AUTH_PATH"],
+    ["const config = require('./config');\nconst AUTH = config.authPath;\n", "AUTH", { "config.js": "module.exports = { authPath: '/users' };\n" }],
+    ["const { JWT } = require('@corp/paths');\n", "JWT"],
+    ["const { AUTH_PREFIX } = require('@corp/paths');\n", "AUTH_PREFIX"],
+    ["const AUTH_TOKEN = getToken();\n", "AUTH_TOKEN"],
+    ["const AUTH_LOGGER = makeLogger();\n", "AUTH_LOGGER"],
+    ["const session = require('express-session');\nconst AUTH_GUARD = session({ secret: process.env.S });\n", "AUTH_GUARD"],
+  ]) {
+    assert.deepEqual(read(def, X, extra), [null, null], X);
+  }
+});
+
 test("a bare name is middleware by what it is bound to", () => {
   const app = (head, use) => "import express from 'express';\n" + head + "const app = express();\n" + use + "\napp.get('/auth/me', (req, res) => res.json({}));\napp.get('/data', (req, res) => res.json([]));\n";
   // Routers by an alias this cannot follow: not middleware, whatever their name says.
