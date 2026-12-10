@@ -248,6 +248,13 @@ test("under --pre-commit, a config-named control saying a part this machine lack
     assert.equal(machineClassOf(line), "gitleaks-absent");
     assert.equal(doc.localWarning, false);
     assert.equal(doc.processExit, 3);
+    // Nor is it called this machine's in the output: the project chose that control.
+    const advice = doc.couldNotRunAdvice[doc.couldNotRun.indexOf(line)];
+    assert.deepEqual([advice.line, advice.onThisMachine, advice.note], [line, false, null]);
+    const text = cli("--pre-commit");
+    const at = text.stdout.indexOf(line);
+    assert.ok(at >= 0, text.stdout.slice(0, 2000));
+    assert.doesNotMatch(text.stdout.slice(at).split("\n")[1], /on this machine, not in the project/);
   });
   const elsewhere = mkdtempSync(path.join(tmpdir(), "localwarn-guard-"));
   try {
@@ -258,6 +265,17 @@ test("under --pre-commit, a config-named control saying a part this machine lack
       const doc = JSON.parse(hook.stdout);
       assert.ok(doc.couldNotRun.some((c) => NO_GITLEAKS.test(c)), doc.couldNotRun.join("\n"));
       assert.equal(doc.localWarning, true);
+      // Each line has its reading, in order, and this one is this machine's: an agent reading the JSON
+      // or the text is told not to change the project to get past it.
+      assert.equal(doc.couldNotRunAdvice.length, doc.couldNotRun.length);
+      const i = doc.couldNotRun.findIndex((c) => NO_GITLEAKS.test(c));
+      assert.equal(doc.couldNotRunAdvice[i].line, doc.couldNotRun[i]);
+      assert.equal(doc.couldNotRunAdvice[i].onThisMachine, true);
+      assert.equal(doc.couldNotRunAdvice[i].class, "gitleaks-absent");
+      const text = cli({ SECRETGUARD_SERVER: path.join(elsewhere, "guard.mjs") }, "--pre-commit");
+      const at = text.stdout.indexOf(doc.couldNotRun[i]);
+      assert.ok(at >= 0, text.stdout.slice(0, 2000));
+      assert.match(text.stdout.slice(at), /^[^\n]+\n {5}on this machine, not in the project\. Do not change the project to get past this line\.\n/);
     });
   } finally {
     rmSync(elsewhere, { recursive: true, force: true });

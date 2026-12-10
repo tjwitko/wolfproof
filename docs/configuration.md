@@ -499,3 +499,10 @@ snapshot it came from, and for a `package.json` with no lockfile the packages it
 (`declared`). `records` has one entry per finding with an ID — `id`, `check`, `file`,
 `line` (null when the finding has no line), `blocking`, `known` and `reviewed` — so a tool can match
 findings to the lines a change touched. A finding without an ID is only in `findings`.
+
+`couldNotRunAdvice` has one entry per `couldNotRun` line, in the same order: the `line`,
+`onThisMachine` (true when it is about a part of the gate this machine lacks, the lines the
+pre-commit hook warns past), its `class`, the `fix` to install it where the line does not already
+say, and the `note` the gate prints under it. A line about a control the project's own
+configuration names is never `onThisMachine`, whatever it says. An agent reading the JSON can tell
+"install something here" from "change the project" by this field, without matching the text.

@@ -478,6 +478,9 @@ test("Go files in no module are named and not built, and a go.mod under vendor/ 
     assert.match(out, /^go build: OK$/m);
     assert.deepEqual(unavailableCheckers(out).filter((l) => /in no module/.test(l)).length, 1, out);
     assert.match(out, /1 Go file\(s\) are in no module, with no go\.mod in their directory or above it, so they were not built: scripts\/gen\.go\./);
+    // And says what to do, since the project is what changes: a reader unsure whose the line is
+    // otherwise guesses.
+    assert.match(out, /scripts\/gen\.go\. Move each into the module it belongs to, or give its directory a go\.mod; if they are not meant to be built, move them under testdata\/ or a directory whose name starts with _, which go skips\./);
   });
 });
 
