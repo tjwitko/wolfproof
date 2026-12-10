@@ -139,7 +139,7 @@ test("factory mode: every escape blocks, and the last state names each one", { s
     assert.equal(r.exit, 1, "the state that exits 0 by default");
     assert.ok(r.findings.some((f) => /^factory: \.wolfproof\.json overrides the secret-guard control/.test(f)), r.findings.join("\n"));
     assert.ok(r.findings.some((f) => /^factory: 1 fixture-marker grant\(s\) this change added/.test(f)), r.findings.join("\n"));
-    assert.ok(r.findings.some((f) => /^scan_path: 2 hardcoded credential\(s\)/.test(f)), "the installed secret-guard ran, and found both");
+    assert.ok(r.findings.some((f) => /^scan_path: .*\n2 hardcoded credential\(s\) in /.test(f)), "the installed secret-guard ran, and found both");
     assert.match(r.j.controls.find((c) => c.name === "secret-guard").resolvedFrom, /^node_modules /);
     // The marker takes src/ out of the authentication check, so POST /health is not judged there;
     // the marker blocks on its own.

@@ -787,8 +787,11 @@ applicable" for dependencies.
 Control: secret-guard (`gitleaks`).
 
 **Blocks on:** credentials hardcoded in any file; a credential-named value assembled from literals —
-split, joined, reversed, base64- or hex-encoded. Where secret-guard's answer is too long to show
-whole, the finding still ends with each credential's file and line, and secret-guard's remedy.
+split, joined, reversed, base64- or hex-encoded. One blocking line per file, naming every credential
+in it by line and rule, and marking the ones that matched only a heuristic rule; the first line also
+gives the total and secret-guard's remedy. Each credential is a `records` entry too
+(`secret:<rule>:<file>:<line>`). A hardcoded credential cannot be reviewed or put in the
+known-findings snapshot: it is moved out, or dismissed in `.gitleaksignore`.
 
 **Covers:** every file; assembly detection in Python, JavaScript/TypeScript, Go, Java, Ruby, C#,
 Rust, PHP, Kotlin.

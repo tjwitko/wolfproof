@@ -118,10 +118,12 @@ test("credentials in files the scan now reads block in both modes, each counted"
     const { plain, factory } = modes(r);
     assert.equal(plain.code, 1, `default mode: ${JSON.stringify(plain.messages)}`);
     assert.equal(factory.code, 1, `factory mode: ${JSON.stringify(factory.messages)}`);
-    // Each file holds one credential, so three is each of them read. The message is cut at 1,200
-    // characters and need not reach the third file's name.
+    // Each file holds one credential, so three is each of them read, each file on its own line.
     for (const run of [plain, factory]) {
-      assert.ok(run.messages.some((m) => m.startsWith("scan_path: 3 hardcoded credential")), JSON.stringify(run.messages));
+      for (const file of ["art.svg", "bootstrap.js", "go.sum"]) {
+        assert.ok(run.messages.some((m) => m.startsWith(`scan_path: ${file}: 1 hardcoded credential(s) — line 1 (`)), `${file}: ${JSON.stringify(run.messages)}`);
+      }
+      assert.ok(run.messages.some((m) => m.includes("\n3 hardcoded credential(s) in 3 file(s)")), JSON.stringify(run.messages));
     }
   } finally {
     r.done();

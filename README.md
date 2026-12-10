@@ -77,12 +77,21 @@ validators run : build_check, terraform_plan(terraform), check_dependencies, imm
 
 BLOCKING        : 2
 
-  - scan_path: 1 hardcoded credential(s): src/config.js:14 aws-access-key
+  - scan_path: src/config.js: 1 hardcoded credential(s) — line 14 (aws-access-token).
+    1 hardcoded credential(s) in 1 file(s), one line per file.
+    Move the value out of the file ...
   - authentication: POST /webhook has no authentication ...
 
 advisory        : 3
   · tests: ran under node --test — 19 of 19 passed in 1.4s (limit 120s).
   ...
+
+SUMMARY
+  check              result          detail
+  secrets            BLOCKING        1 blocking
+  authentication     BLOCKING        1 blocking, 1 advisory
+  tests              clean           1 advisory
+  14 checks          clean           build, Terraform plan, dependencies, immutability, ...
 ```
 
 How to read it:
@@ -95,6 +104,10 @@ How to read it:
   rest.
 - A **blocking** finding fails the run (exit 1). An **advisory** is reported and does not.
 - A check that **could not run** is neither: the run exits 3 and names it.
+- The **summary** at the end has one row per check: what it came to, and how many lines of each
+  kind it wrote above. It says what the gate found, not whether a finding is a false positive; that
+  is a reader's call, and [`wolfproof review`](docs/configuration.md#reviewed-findings) is where to
+  record one.
 
 ---
 
