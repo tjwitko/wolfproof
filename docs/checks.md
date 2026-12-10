@@ -820,7 +820,9 @@ Validator: `build_check`.
 Go is built in the official `golang` image for the `go` line of the root `go.mod` (and `go.work`):
 the newest Go release line when the line asks for that or an older one, and exactly the version it
 names when it asks for a newer one. A `go` line that is not a release number, or names a Go with no
-image, is a check that could not run. The project is mounted read-only and built in a copy, so
+image, is a check that could not run. The image is pulled only when this machine does not have it, so a
+tag such as `golang:1.27` stays at the patch release first pulled until you pull it again; a CI runner
+starts with no images and always pulls. The project is mounted read-only and built in a copy, so
 `go mod tidy` and `go build` write nothing into it. A copy that cannot be made whole, such as one with a
 file or directory the container cannot read, or a file that changes while it is copied, is a check that
 could not run: nothing is built ([troubleshooting](troubleshooting.md)). With a `go.work` at the root,
