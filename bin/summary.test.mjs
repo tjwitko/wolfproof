@@ -33,7 +33,7 @@ function project(files, fn) {
   git("commit", "-qm", "x");
   const { CI: _ci, GITHUB_ACTIONS: _gha, ...base } = process.env;
   const cli = (...args) => {
-    const r = spawnSync(process.execPath, [CLI, path.join(d, "proj"), ...args], { encoding: "utf8", env: { ...base, PATH: `${bin}:/usr/bin:/bin` }, timeout: 180_000 });
+    const r = spawnSync(process.execPath, [CLI, path.join(d, "proj"), ...args], { encoding: "utf8", env: { ...base, PATH: bin }, timeout: 180_000 });
     return { code: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
   };
   try {
