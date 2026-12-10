@@ -77,7 +77,9 @@ validators run : build_check, terraform_plan(terraform), check_dependencies, imm
 
 BLOCKING        : 2
 
-  - scan_path: 1 hardcoded credential(s): src/config.js:14 aws-access-key
+  - scan_path: src/config.js: 1 hardcoded credential(s) — line 14 (aws-access-token).
+    1 hardcoded credential(s) in 1 file(s), one line per file.
+    Move the value out of the file ...
   - authentication: POST /webhook has no authentication ...
 
 advisory        : 3

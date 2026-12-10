@@ -498,7 +498,8 @@ blocking findings a review could name, the ones `wolfproof review` lists as `BLO
 snapshot it came from, and for a `package.json` with no lockfile the packages it declares
 (`declared`). `records` has one entry per finding with an ID — `id`, `check`, `file`,
 `line` (null when the finding has no line), `blocking`, `known` and `reviewed` — so a tool can match
-findings to the lines a change touched. A finding without an ID is only in `findings`.
+findings to the lines a change touched. A finding without an ID is only in `findings`. Each
+hardcoded credential has one (`secret:<rule>:<file>:<line>`), which no review or snapshot accepts.
 
 `summary` has one row per check that ran, wrote a line, or had nothing to examine: `check` (its ID),
 `name` (as printed), `result` (`BLOCKING`, `COULD NOT RUN`, `CRASHED`, `clean` or `not
