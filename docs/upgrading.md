@@ -1784,6 +1784,53 @@ that reaches its registry through a proxy can initialise from the gate as it doe
 
 ### After v1.22.1
 
+**After v1.22.1: `.use(...)` authentication middleware counts for the routes registered after it.**
+In JavaScript and TypeScript, a route counts as protected by `app.use(requireAuth)`, `router.use(...)`
+or a path-scoped `app.use('/api', requireAuth)` only when the middleware is registered before the
+route, on the route's object or on every object its router is mounted on, as Express, Koa and Hono
+run it. The finding's note says where: "authentication middleware registered before it
+(server.js:12)". [What it checks](checks.md) lists what is followed (mounts across files,
+`require('./routes')(app)`, koa-mount, Hono's `app.route`, the order in which the app's file loads
+others) and what is not (a router mounted from a computed path gets no credit), and which names count
+as authentication middleware: one that says it checks a request and nothing else (`requireAuth`,
+`authMiddleware`, `jwtAuth`, `authenticateToken`, `verifyToken`), not a rate limiter for the sign-in
+routes (`authLimiter`), a function that reads who is signed in (`attachAuthUser`), a member that sets
+it up (`auth.initialize()`, `auth.session()`), a session or token named for authentication
+(`authSession`, `authToken`), or a member of an object that gathers routers (`routes.auth`). A name
+imported or destructured first in a `.use` of two or more arguments (`app.use(admin, requireAuth)`)
+is a path that cannot be read, unless it is middleware. A NestJS route counts for an authentication
+`app.use(...)` with no path on the app `NestFactory.create(...)` makes, on every such app where there
+are more than one (not counting an app made in a test file such as `test/app.e2e-spec.ts`), registered before that app's first `listen(...)` or `init(...)`; a Fastify route,
+or one in a file that imports Fastify or NestJS alongside express, for one with no path on its own
+instance, registered before it. A route served without a framework is not credited by `.use`.
+
+A project whose routes are declared or mounted before its authentication middleware can now block.
+Against v1.22.1, 275 of the 3,724 routes on the calibration projects go from protected to open, all
+in the five projects below, and none from open to protected. Each of the five has one more blocking
+finding. Four of them were already blocked, so one verdict moves, hono-examples, to blocked:
+
+| Project | Now open | Why |
+|---|---|---|
+| hono-examples | 37 | only `/auth/*` is behind `basicAuth` |
+| juice-shop | 183 | 4 upload routes in `server.ts` declared before its first authentication `.use`; 97 in `data/static/codefixes/`, snippets of `server.ts`; 82 whose only `.use` before them is `verify.jwtChallenges()` or `security.updateAuthenticatedUsers()`, which watch for solved challenges and record who is signed in, and call `next()` for every request |
+| mcp-sdk | 29 | example servers' routes with no authentication middleware (the branches without OAuth), and the OAuth `authorize` and metadata handlers |
+| outline | 23 | public pages (`/s/:shareId`, `/static`, `/locales`, embeds, sitemap, robots), `/_health`, 405 and 404 answers, OAuth `/revoke`, a client call read as a route, and one `PUT` whose middleware is on its fifth line |
+| mastodon | 3 | the streaming health route, registered on the app while the authentication is on the API router, and two mock-service-worker handlers in `app/javascript/testing/` |
+
+**After v1.22.1: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
+call in a string or a template's text, such as `'Paths.get("/srv/uploads", name)'` in a table of
+examples, is not a route, and a `.use(...)`, a setup call or a NestJS app there registers nothing.
+A template's `${...}` is still code. A comment or a regular expression in a route's or a `.use`'s
+arguments is stepped over, so a quote in one opens nothing and a route's middleware is read to the end
+of its own call. No calibration route moves; this repository's own fix-hint table held the one route
+it took away.
+
+**After v1.22.1: a JavaScript comment is not read as code wherever it starts on its line.** A comment
+after code, or a block comment opened after code, is blanked as a comment that starts its line is: a
+`.use(...)` or a route there registers nothing, and a word there is not a route's middleware. One
+calibration route moves, in Express's own tests: `GET /account/edit` read as protected by the word
+"authenticated" in `// faux authenticated user`, and is now open.
+
 **After v1.22.1: a could-not-run line about this machine says so, and what to install.** A line
 about a part of the gate this machine lacks (Docker for the Go build, Semgrep, gitleaks, a test
 runner, and the others the pre-commit hook warns past) is followed by "on this machine, not in the
