@@ -39,6 +39,7 @@
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
+import { callArgs, inSpans, jsCodeOnly, jsStringSpans, middlewareIndex } from "./js-middleware-order.mjs";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
@@ -154,6 +155,10 @@ export function skippedTestDir(rel) {
 // line -- `/*` in the middle of a line is as likely to sit in a string ("src/**/*.js") as to start a
 // comment.
 //
+// JavaScript and TypeScript are the exception: their comments are found by a lexer that knows where
+// strings and regular expressions are (jsCodeOnly), so every comment is blanked, wherever on its line
+// it starts, and a `//` in a string is left alone.
+//
 // Known limit: Python docstrings are strings, not comments, and are not blanked. A docstring quoting
 // a vulnerable comparison will still be read as one.
 const C_COMMENTS = { line: /^\s*\/\//, blockStart: /^\s*\/\*/, blockEnd: /\*\//, codeAfterEnd: true };
@@ -162,6 +167,7 @@ const RUBY_COMMENTS = { line: /^\s*#/, blockStart: /^=begin\b/, blockEnd: /^=end
 
 export function codeOnly(text, style) {
   if (!style) return text;
+  if (style.code) return style.code(text);
   const lines = text.split("\n");
   let inBlock = false;
   for (let i = 0; i < lines.length; i++) {
@@ -1056,11 +1062,12 @@ function reachableBodies(startBody, home) {
 const RESERVED_CALL =
   /^(if|for|while|switch|catch|return|typeof|await|new|function|require|import|Promise|Object|Array|String|Number|Boolean|JSON|Math|Date|Error|Buffer|Map|Set|console|process|parseInt|parseFloat|test|expect|describe|it)$/;
 
-function nodeHttpRoutes(text, lineAt) {
+function nodeHttpRoutes(text, lineAt, quoted = () => false) {
   const out = [];
   NODE_HTTP_DISPATCH.lastIndex = 0;
   let m;
   while ((m = NODE_HTTP_DISPATCH.exec(text))) {
+    if (quoted(m.index)) continue;
     const method = m[1].toUpperCase();
     const condition = m[2];
     const blockStart = m.index + m[0].length - 1;
@@ -1110,10 +1117,33 @@ function nodeHttpRoutes(text, lineAt) {
   return out;
 }
 
+// `.use(...)` authentication middleware, for one route. A route placed on an object (`app.get`,
+// `router.post`) is reached only by middleware registered before it, on its object or on every mount
+// of its router. A NestJS route by the `.use` of the app NestFactory.create makes, which Nest runs
+// before every route it maps; any other route not placed (Fastify's, or one in a file that imports
+// Fastify or NestJS) by the `.use` of its own instance before it (agent/js-middleware-order.mjs).
+const useIndexes = new WeakMap();
+function useCredit(r, all, texts, ctx) {
+  if (!r.object && !r.unplaced) return null;
+  if (!useIndexes.has(texts)) {
+    useIndexes.set(texts, middlewareIndex(texts.map((text, i) => ({ rel: ctx.rels?.[i] ?? String(i), text }))));
+  }
+  const index = useIndexes.get(texts);
+  if (r.unplaced) {
+    const { nest, object, offset, rel } = r.unplaced;
+    if (nest) return index.nestWide() ? "app-wide authentication middleware" : null;
+    const at = object ? index.sameInstance(rel, object, offset) : null;
+    return at ? `authentication middleware registered before it (${at})` : null;
+  }
+  const at = index.creditFor(r.rel, r.object, r.offset, r.route);
+  return at ? `authentication middleware registered before it (${at})` : null;
+}
+
 const jsAdapter = {
   name: "JavaScript/TypeScript",
   extensions: [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"],
-  comments: C_COMMENTS,
+  // Every comment, wherever it starts on its line, read by the same lexer that finds strings.
+  comments: { code: jsCodeOnly },
   // The example deliberately writes the path as an identifier rather than a quoted literal: this
   // string is source text in a file this same check may walk, and a quoted path followed by a
   // comma is exactly what JS_ROUTE_RE matches. Documenting a route shape must not declare one.
@@ -1130,18 +1160,35 @@ const jsAdapter = {
   },
   frameworkOf: (text, texts) => frameworkIn(text, texts, JS_FRAMEWORKS),
 
-  routes(text) {
+  routes(text, texts = [text], ctx = {}) {
+    // NestJS and Fastify routes are not placed, nor those of a file that imports either alongside
+    // express: see useCredit.
+    const own = JS_FRAMEWORKS.filter(([, re]) => re.test(text)).map(([name]) => name);
+    const fw = own.length ? null : frameworkIn(text, texts, JS_FRAMEWORKS);
+    const unplaced = own.some((n) => n !== "Express") || fw === "NestJS" || fw === "Fastify";
+    const placed = (object, offset) => (object && ctx.rel && !unplaced ? { object, offset, rel: ctx.rel } : {});
+    // Not placed: a NestJS route by Nest's own `.use`, any other by its instance's (useCredit).
+    const notPlaced = (object, offset, nest = false) => (ctx.rel ? { unplaced: { nest, object, offset, rel: ctx.rel } } : {});
     const lines = text.split("\n");
     const lineAt = (index) => text.slice(0, index).split("\n").length;
     const out = [];
+    const spans = jsStringSpans(text);
+    const quoted = (index) => inSpans(spans, index);
 
     JS_ROUTE_RE.lastIndex = 0;
     let m;
     while ((m = JS_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       if (isRequestNotRoute(text, m)) continue;
       // Everything from the path to the end of the call is where route middleware lives. Bounded
       // so a long handler body cannot drag an unrelated `auth` mention into the decision.
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 300).split("\n").slice(0, 4).join("\n");
+      // And bounded by the call's closing parenthesis: the line after the route is not its middleware,
+      // and an `app.use(requireAuth)` there is registered after the route and never runs for it.
+      const open = m.index + m[0].indexOf("(");
+      const args = callArgs(text, open);
+      const start = m.index + m[0].length;
+      const end = args === null ? start + 300 : Math.min(start + 300, open + 2 + args.length);
+      const tail = text.slice(start, end).split("\n").slice(0, 4).join("\n");
       out.push({
         method: m[2].toUpperCase(),
         route: m[4],
@@ -1149,13 +1196,17 @@ const jsAdapter = {
         context: tail,
         inlineBodies: inlineHandlerBodies(text, m.index),
         line: lineAt(m.index),
+        // Where it is registered, for the middleware registered before it (js-middleware-order.mjs).
+        ...placed(m[1], m.index),
+        ...(unplaced ? notPlaced(m[1], m.index) : {}),
       });
     }
 
-    out.push(...nodeHttpRoutes(text, lineAt));
+    out.push(...nodeHttpRoutes(text, lineAt, quoted));
 
     JS_FASTIFY_ROUTE_RE.lastIndex = 0;
     while ((m = JS_FASTIFY_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       const body = m[1];
       const url = body.match(/\burl\s*:\s*(['"`])(\/[^'"`]*)\1/);
       const method = body.match(/\bmethod\s*:\s*(['"`])(\w+)\1/);
@@ -1167,11 +1218,13 @@ const jsAdapter = {
         context: body,
         line: lineAt(m.index),
         framework: "Fastify",
+        ...notPlaced(/([A-Za-z_$][\w$]*)\s*\.\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index + 1))?.[1], m.index),
       });
     }
 
     JS_CHAIN_ROUTE_RE.lastIndex = 0;
     while ((m = JS_CHAIN_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       const route = m[2];
       const chain = m[3];
       const line = lineAt(m.index);
@@ -1192,12 +1245,15 @@ const jsAdapter = {
           context: v[2],
           inlineBodies: inlineHandlerBodies(text, chainStart + v.index),
           line,
+          ...placed(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index),
+          ...(unplaced ? notPlaced(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index) : {}),
         });
       }
     }
 
     JS_NEST_ROUTE_RE.lastIndex = 0;
     while ((m = JS_NEST_ROUTE_RE.exec(text))) {
+      if (quoted(m.index)) continue;
       const line = lineAt(m.index);
       // Guards sit above the route decorator, below it, or above the class. TypeScript applies a
       // method's decorators in any order, and `@Get()` then `@UseGuards(...)` read as open when only
@@ -1212,6 +1268,7 @@ const jsAdapter = {
         context: [...before, ...after].join("\n"),
         line,
         framework: "NestJS",
+        ...notPlaced(null, m.index, true),
       });
     }
 
@@ -1219,11 +1276,7 @@ const jsAdapter = {
   },
 
   globalAuth(all, texts = [all], ctx = {}) {
-    // `app.use(...)` mounting a router takes a path first; requiring the auth word inside the call
-    // keeps `app.use("/api", router)` and `app.use(cors())` out of this.
-    if (/\.\s*use\s*\(\s*[^)]{0,160}?(authenticat|authoriz|requireAuth|ensureAuth|isAuthenticated|checkAuth|jwt|passport|verifyToken|authMiddleware|\bauth\b)/i.test(all)) {
-      return "app-wide authentication middleware";
-    }
+    // `.use(...)` middleware is judged route by route, by where it is registered (routeAuth below).
     // Not in an autoload `autohooks` file, whose hooks reach only its own directory: they are judged
     // route by route (authentication-fastify.mjs), and read here they credited every route in the project.
     const appWide = texts.filter((_, i) => !AUTOHOOKS_FILE.test(path.posix.basename(ctx.rels?.[i] || ""))).join("\n");
@@ -1245,7 +1298,9 @@ const jsAdapter = {
     return routeHandlerBodies(r, all);
   },
 
-  routeAuth(r, all) {
+  routeAuth(r, all, texts = [all], ctx = {}) {
+    const used = useCredit(r, all, texts, ctx);
+    if (used) return used;
     if (/@UseGuards\s*\(/.test(r.context)) return "a route guard";
     // A machine sender proves identity by signing the payload, not with a bearer token. Taught to
     // the Python adapter after a webhook receiver was wrongly reported open, and not to this one,

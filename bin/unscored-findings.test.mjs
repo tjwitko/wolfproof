@@ -95,7 +95,7 @@ test("a finding with no severity score blocks where a high one would, and is not
     try {
       const r = p.gate();
       assert.equal(r.code, 1, `${label}: ${r.out}`);
-      assert.match(r.findings, /^check_dependencies: 1 finding\(s\) with no severity score \(treated as blocking\)[^:\n]*:$/m, label);
+      assert.match(r.findings, /^1 finding\(s\) with no severity score \(treated as blocking\)[^\n]*, in 1 package\(s\), one line per package\./m, label);
       // Never "high": none of them has a score.
       assert.doesNotMatch(r.findings, /at or above high/, label);
       assert.match(r.findings, /STUB-example-com-noscore/, label);
@@ -110,7 +110,7 @@ test("beside a scored finding, the count says how many have no score, through th
   try {
     const r = p.gate();
     assert.equal(r.code, 1, r.out);
-    assert.match(r.findings, /^check_dependencies: 2 finding\(s\)[^(:\n]* \(1 at or above high severity, 1 with no severity score; treated as blocking\):$/m);
+    assert.match(r.findings, /^2 finding\(s\)[^(\n]* \(1 at or above high severity, 1 with no severity score; treated as blocking\), in 2 package\(s\), one line per package\./m);
   } finally {
     p.done();
   }
@@ -119,7 +119,7 @@ test("beside a scored finding, the count says how many have no score, through th
   try {
     const r = q.gate();
     assert.equal(r.code, 1, r.out);
-    assert.match(r.findings, /^check_dependencies: 1 finding\(s\) at or above high severity[^(:\n]*:$/m);
+    assert.match(r.findings, /^1 finding\(s\) at or above high severity[^(\n]*, in 1 package\(s\), one line per package\./m);
     assert.doesNotMatch(r.findings, /no severity score/);
   } finally {
     q.done();
@@ -177,7 +177,7 @@ test("a mixed count beside findings a snapshot set aside names both kinds and th
     assert.equal(r.code, 1, r.out);
     assert.match(
       r.findings,
-      /^check_dependencies: 2 finding\(s\)[^(:\n]* \(1 at or above high severity, 1 with no severity score; treated as blocking\) \(1 more set aside, listed separately\):$/m
+      /^2 finding\(s\)[^(\n]* \(1 at or above high severity, 1 with no severity score; treated as blocking\) \(1 more set aside, listed separately\), in 2 package\(s\), one line per package\./m
     );
     assert.doesNotMatch(r.findings, /STUB-example-com-vuln\b(?!two)/);
   } finally {

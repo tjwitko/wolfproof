@@ -135,7 +135,7 @@ test("a line that is not read is named beside what the others require, through t
 test("a requirements.txt that is a link, and a pin in a file osv-scanner does not read, are checked, through the CLI", () => {
   const link = gate({ "real/deps.txt": "jinja2==2.4.1\n", "app.py": "print(1)\n" }, { links: { "requirements.txt": "real/deps.txt" } });
   // A pin is what pip installs, so its findings block (requirements-exact-pins.test.mjs).
-  assert.match(link.findings.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity in requirements files osv-scanner does not read, which pin them with == — jinja2@2\.4\.1 in requirements\.txt: STUB-jinja2/m, link.out.slice(0, 900));
+  assert.match(link.findings.join("\n"), /^check_dependencies: PyPI\/jinja2@2\.4\.1 in requirements\.txt: 1 advisory — STUB-jinja2[^\n]*\n1 finding\(s\) at or above high severity in requirements files osv-scanner does not read, which pin them with ==, in 1 package\(s\)/m, link.out.slice(0, 900));
   const dir = gate({ "requirements.txt": "six==1.16.0\n", "requirements/dev.txt": "jinja2==2.4.1\n", "app.py": "print(1)\n" });
   assert.match(dir.findings.join("\n"), /STUB-jinja2/);
   // One its scan reported is not reported twice.
