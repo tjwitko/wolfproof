@@ -1806,6 +1806,16 @@ way to record a false positive rather than changing the code. Run `wolfproof ini
 it. Every line the table counts is still printed above it, and nothing that blocks, counts or exits
 changes.
 
+**After v1.22.1: the secret scan names every credential it found, one blocking line per file.**
+Before, every credential was one blocking line holding the first 1,200 characters of secret-guard's
+answer and at most fifteen locations: a project with 153 credentials showed fifteen, and nothing
+listed the rest. Now each file with a credential is its own line, naming each credential's line and
+rule and marking the ones that matched only a heuristic rule, and the first line gives the total
+and secret-guard's remedy. `BLOCKING` counts files with credentials where it counted 1, and each
+credential is a `records` entry (`secret:<rule>:<file>:<line>`). What blocks and the exit code do
+not change. The `AGENTS.md` section says a credential has no review and that dismissing one in
+`.gitleaksignore` is the user's to do; `wolfproof init --upgrade` gets it.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

@@ -66,6 +66,9 @@ only to make it go away. Where the gate offers a way to record the decision, nam
 step: `wolfproof review . <id> --reason "..."` for an injection or authentication finding (the
 output says when there are any), or, for workload identity, the opt-out comment shown above.
 The user decides; the record keeps the reason, and later runs list the finding as reviewed.
+A hardcoded credential has no review: the secret scan prints one line per file, and a file's
+credentials can share one row. Dismissing one as a false positive is the user's to do, in
+`.gitleaksignore` as the scan's remedy says; do not write that file yourself.
 
 **End your summary with what the gate did not establish.** Before anything else you say about the
 result, list every check that reported "did NOT run", "NOT EXECUTED", or "not checked", and every
