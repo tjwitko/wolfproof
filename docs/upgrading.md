@@ -1863,6 +1863,28 @@ credential is a `records` entry (`secret:<rule>:<file>:<line>`). What blocks and
 not change. The `AGENTS.md` section says a credential has no review and that dismissing one in
 `.gitleaksignore` is the user's to do; `wolfproof init --upgrade` gets it.
 
+**After v1.22.1: the dependency scan names every vulnerable package, one blocking line each.**
+Before, the lockfile scan's findings were one blocking line holding the first 1,200 characters of
+dep-audit's answer and the fixed versions of fifteen packages, and the lines for a `package.json`
+with no lockfile, NuGet references and pins osv-scanner does not read named fifteen findings each.
+Now each vulnerable package is its own line: every advisory against it with its score and summary,
+whether the project declares it, the files it was found in, and the versions that fix it. A package
+in several lockfiles or manifests is one line, and an advisory against it is listed and counted once,
+where a package in two lockfiles was counted twice. The first line gives the total and the scan's
+advice. `BLOCKING` counts vulnerable packages
+where it counted one line per scan; each finding was already a `records` entry. What blocks and
+the exit code do not change.
+
+**After v1.22.1: the Go build pulls its image only when this machine does not have it.** It
+pulled on every run, and a pull asks the registry even for an image already here. On Docker Desktop
+that goes through the credential helper, which can wait on a dialog nobody sees, so every Go build
+sat out `WOLFPROOF_DOCKER_TIMEOUT_MS` and could not run, with the image on the machine. Now the
+gate asks Docker for the image first (`docker image inspect`) and pulls only when it is missing. A
+tag such as `golang:1.27` stays at the patch release first pulled until you `docker pull` it again;
+a CI runner starts with no images, so in CI nothing changes. A Docker that stops answering when
+asked for the image is could-not-run, "…while looking for golang:… on this machine". What blocks,
+counts or exits does not change.
+
 **After v1.22.1: a constant in capitals first in a `.use(...)` is middleware when it is authentication
 middleware.** In JavaScript and TypeScript, `app.use(JWT_AUTH, router)` and `app.use(AUTH_GUARD,
 router)`, where the constant is made by authentication middleware, imported from a package under a
