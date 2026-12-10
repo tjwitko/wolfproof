@@ -1782,6 +1782,19 @@ with the token set, or in CI with it set as a secret. Proxy and CA variables (`H
 `NO_PROXY`, `SSL_CERT_FILE` and their kin) and `SSH_AUTH_SOCK` now reach `terraform`, so a machine
 that reaches its registry through a proxy can initialise from the gate as it does from a shell.
 
+### After v1.22.1
+
+**After v1.22.1: a could-not-run line about this machine says so, and what to install.** A line
+about a part of the gate this machine lacks (Docker for the Go build, Semgrep, gitleaks, a test
+runner, and the others the pre-commit hook warns past) is followed by "on this machine, not in the
+project", what to install where the line does not already say, and "Do not change the project to
+get past this line." The note is in `couldNotRunAdvice` in the JSON, which the Action prints too, so
+CI says what the CLI says. The `AGENTS.md` section `wolfproof init` writes gains a paragraph telling
+an agent to tell the user what to install and leave the code alone. Run `wolfproof init --upgrade`
+to get it. Two lines also say what to do. Go files in no module name the change to make. A pull of
+the Go image that failed because Docker's daemon is not running says to start it. Nothing that
+blocks, counts or exits changes.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
