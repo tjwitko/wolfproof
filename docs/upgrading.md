@@ -1885,6 +1885,15 @@ a CI runner starts with no images, so in CI nothing changes. A Docker that stops
 asked for the image is could-not-run, "…while looking for golang:… on this machine". What blocks,
 counts or exits does not change.
 
+**After v1.22.1: a constant in capitals first in a `.use(...)` is middleware when it is authentication
+middleware.** In JavaScript and TypeScript, `app.use(JWT_AUTH, router)` and `app.use(AUTH_GUARD,
+router)`, where the constant is made by authentication middleware, imported from a package under a
+name of more than one word, or a function another file exports, count for the router's routes as
+`app.use(jwtAuth, router)` does. A name written like a path's is middleware when it is a router or a
+function another file exports, of any case (`adminRoute`). A path constant (`API_PREFIX`,
+`AUTH_PATH`), one word in capitals (`AUTH`, `JWT`) and a constant made by other middleware are still
+read as paths. No calibration route moves.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
