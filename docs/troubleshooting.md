@@ -91,13 +91,16 @@ could not run; anything else that could not run still blocks the commit. The gat
 machine, not in the project" under this line, and `couldNotRunAdvice` in the JSON says the same.
 
 **`exit 3` and "could not obtain golang:… — Cannot connect to the Docker daemon", or "docker did not
-answer within 300s while obtaining golang:…"** — `docker` is installed, but the image could not be
-pulled, so nothing Go was built. The first means the daemon is not running: start Docker Desktop, or
-`colima start`. The second means Docker stopped answering. On a Mac the usual cause is the
-credential helper waiting on a keychain dialog that nobody has seen: look for the dialog, or restart
-Docker. If the link is only slow, the first pull of a Go image is several hundred megabytes; pull it
-once by hand (`docker pull golang:<version>`, the image the line names) or raise
-`WOLFPROOF_DOCKER_TIMEOUT_MS`. Both lines block the pre-commit hook, as they do in CI.
+answer within 300s while obtaining golang:…" or "…while looking for golang:… on this machine"** —
+`docker` is installed, but the image could not be found or pulled, so nothing Go was built. The first
+means the daemon is not running: start Docker Desktop, or `colima start`. The others mean Docker
+stopped answering. The gate pulls the image only when this machine does not have it, so the pull,
+and the credential helper it goes through, comes once per Go version. On a Mac a pull that stops
+answering is usually the credential helper waiting on a keychain or permission dialog that nobody
+has seen: look for the dialog, or restart Docker. If the link is only slow, the first pull of a Go
+image is several hundred megabytes; pull it once by hand (`docker pull golang:<version>`, the image
+the line names) or raise `WOLFPROOF_DOCKER_TIMEOUT_MS`. Pulling by hand is also how to move a tag
+such as `golang:1.27` to its newest patch release on this machine. Both lines block the pre-commit hook, as they do in CI.
 
 **`go BUILD ERRORS`: "cannot load module … listed in go.work file", or "the go.work lists no
 modules"** — with a `go.work` at the root, the Go build builds each module it uses, as `go list -m`

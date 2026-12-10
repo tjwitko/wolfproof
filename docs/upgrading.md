@@ -1875,6 +1875,16 @@ advice. `BLOCKING` counts vulnerable packages
 where it counted one line per scan; each finding was already a `records` entry. What blocks and
 the exit code do not change.
 
+**After v1.22.1: the Go build pulls its image only when this machine does not have it.** It
+pulled on every run, and a pull asks the registry even for an image already here. On Docker Desktop
+that goes through the credential helper, which can wait on a dialog nobody sees, so every Go build
+sat out `WOLFPROOF_DOCKER_TIMEOUT_MS` and could not run, with the image on the machine. Now the
+gate asks Docker for the image first (`docker image inspect`) and pulls only when it is missing. A
+tag such as `golang:1.27` stays at the patch release first pulled until you `docker pull` it again;
+a CI runner starts with no images, so in CI nothing changes. A Docker that stops answering when
+asked for the image is could-not-run, "…while looking for golang:… on this machine". What blocks,
+counts or exits does not change.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

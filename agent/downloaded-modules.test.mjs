@@ -81,7 +81,8 @@ test("a file the project commits there is read as its own", () => {
     const out = buildCheck(dir);
     assert.match(out, /python SYNTAX ERRORS[\s\S]*a\.py/);
     assert.match(out, /javascript SYNTAX ERRORS:\n.*b\.js/);
-    assert.deepEqual(args("docker").slice(0, 2), ["pull", "-q"]);
+    assert.deepEqual(args("docker").slice(0, 2), ["image", "inspect"], "the Go build started: it looks for its image first");
+    assert.ok(args("docker").includes("pull"), "an image this machine does not have is pulled");
     assert.ok(!args("ruff").some((a) => a.includes(".external_modules")), "ruff was told to leave out a committed file");
   });
 });
