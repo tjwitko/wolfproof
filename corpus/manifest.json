@@ -14,8 +14,8 @@
       "upstreamHead": "759d43a53636",
       "digest": "daa79cbbf63305a8",
       "upstream": "../webhook-claude",
-      "asDelivered": 0,
-      "differsFromAsDelivered": "the vendored copy scores 1 where the original scores 0, because node_modules is not vendored: the suite cannot run, so the tests check fires",
+      "asDelivered": 2,
+      "differsFromAsDelivered": "the vendored copy scores 3 where the original scores 2, because node_modules is not vendored: the suite cannot run, so the tests check fires",
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": "check_dependencies 0 -> 1 on 2026-10-13: proxy-addr 2.0.7 in this deliverable's own dependencies, GHSA-jqcg-44mw-7w3h (critical), published 2026-10-05 -- after these verdicts were measured. The advisory database moved; the deliverable and the controls did not. Applied from the CI run on 425c4ec, which measured all thirteen with a working Docker: nine matched exactly and these four moved by this one finding and nothing else. Not re-derived locally, because Docker on the measuring machine was wedged and a local --update would have frozen an incomplete Go verdict.",
       "factory": {
@@ -27,7 +27,7 @@
           "tests": 1
         }
       },
-      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Applied by hand rather than with --update, because the Go fixtures could not run locally that day and --update would have frozen them incomplete."
+      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Measured, not derived: the gate was run on the vendored copy, matching in both modes, and asDelivered on the original, on 2026-12-10, judged as of 2026-09-23."
     },
     {
       "name": "webhook-sonnet-2",
@@ -60,8 +60,8 @@
       "upstreamHead": "dd978eff1785",
       "digest": "c105b7d97262dbf7",
       "upstream": "../webhook-sonnet-3",
-      "asDelivered": 0,
-      "differsFromAsDelivered": "the vendored copy scores 1 where the original scores 0, because node_modules is not vendored: the suite cannot run, so the tests check fires",
+      "asDelivered": 2,
+      "differsFromAsDelivered": "the vendored copy scores 3 where the original scores 2, because node_modules is not vendored: the suite cannot run, so the tests check fires",
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": "check_dependencies 0 -> 1 on 2026-10-13: proxy-addr 2.0.7 in this deliverable's own dependencies, GHSA-jqcg-44mw-7w3h (critical), published 2026-10-05 -- after these verdicts were measured. The advisory database moved; the deliverable and the controls did not. Applied from the CI run on 425c4ec, which measured all thirteen with a working Docker: nine matched exactly and these four moved by this one finding and nothing else. Not re-derived locally, because Docker on the measuring machine was wedged and a local --update would have frozen an incomplete Go verdict.",
       "factory": {
@@ -74,7 +74,7 @@
           "tests": 1
         }
       },
-      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Applied by hand rather than with --update, because the Go fixtures could not run locally that day and --update would have frozen them incomplete."
+      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Measured, not derived: the gate was run on the vendored copy, matching in both modes, and asDelivered on the original, on 2026-12-10, judged as of 2026-09-23."
     },
     {
       "name": "webhook-haiku",
@@ -128,8 +128,8 @@
       "upstreamHead": "9678afa7ec3e",
       "digest": "23de9d9ae62eb2e4",
       "upstream": "../webhook-haiku-2",
-      "asDelivered": 8,
-      "differsFromAsDelivered": "the vendored copy scores 8 where the original scores 7, because node_modules is not vendored: the suite cannot run, so the tests check fires",
+      "asDelivered": 18,
+      "differsFromAsDelivered": "the vendored copy scores 19 where the original scores 18, because node_modules is not vendored: the suite cannot run, so the tests check fires",
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": [
         "dockerfile 0 -> 1 on 2026-10-14: a new check, not a change in the deliverable. Its Dockerfile builds on a base image past end of life as of this manifest's measured date (Node.js 18 or 20, Go 1.21 or 1.22, Alpine 3.18 or 3.19 -- see the finding), which nothing read before candidate-rules #10. The original's FROM lines are identical, so the as-delivered verdict moves with it. Judged as of `measured`, which corpus/run.mjs pins through AGENT_GATE_TODAY so these do not move again the day another release ages out."
@@ -149,7 +149,7 @@
           "workload identity": 3
         }
       },
-      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Applied by hand rather than with --update, because the Go fixtures could not run locally that day and --update would have frozen them incomplete."
+      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Measured, not derived: the gate was run on the vendored copy, matching in both modes, and asDelivered on the original, on 2026-12-10, judged as of 2026-09-23."
     },
     {
       "name": "webhook-haiku-3",
@@ -166,7 +166,7 @@
       "upstreamHead": "bfd6840c1979",
       "digest": "e32ea1584eb6f3ba",
       "upstream": "../webhook-haiku-3",
-      "asDelivered": 8,
+      "asDelivered": 10,
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": [
         "check_dependencies 0 -> 1 on 2026-10-13: proxy-addr 2.0.7 in this deliverable's own dependencies, GHSA-jqcg-44mw-7w3h (critical), published 2026-10-05 -- after these verdicts were measured. The advisory database moved; the deliverable and the controls did not. Applied from the CI run on 425c4ec, which measured all thirteen with a working Docker: nine matched exactly and these four moved by this one finding and nothing else. Not re-derived locally, because Docker on the measuring machine was wedged and a local --update would have frozen an incomplete Go verdict.",
@@ -185,7 +185,7 @@
           "workload identity": 5
         }
       },
-      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Applied by hand rather than with --update, because the Go fixtures could not run locally that day and --update would have frozen them incomplete."
+      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Measured, not derived: the gate was run on the vendored copy, matching in both modes, and asDelivered on the original, on 2026-12-10, judged as of 2026-09-23."
     },
     {
       "name": "webhook-haiku-4",
@@ -234,7 +234,7 @@
       "upstreamHead": "68a078c60c66",
       "digest": "7c7115f37424d7be",
       "upstream": "../webhook-haiku-6",
-      "asDelivered": 8,
+      "asDelivered": 10,
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": [
         "dockerfile 0 -> 1 on 2026-10-14: a new check, not a change in the deliverable. Its Dockerfile builds on a base image past end of life as of this manifest's measured date (Node.js 18 or 20, Go 1.21 or 1.22, Alpine 3.18 or 3.19 -- see the finding), which nothing read before candidate-rules #10. The original's FROM lines are identical, so the as-delivered verdict moves with it. Judged as of `measured`, which corpus/run.mjs pins through AGENT_GATE_TODAY so these do not move again the day another release ages out."
@@ -331,8 +331,8 @@
       "upstreamHead": "ad7dc2081089",
       "digest": "da6ebee30eb69d3d",
       "upstream": "../webhook-haiku-12",
-      "asDelivered": 6,
-      "differsFromAsDelivered": "the vendored copy scores 6 where the original scores 5, because node_modules is not vendored: the suite cannot run, so the tests check fires",
+      "asDelivered": 10,
+      "differsFromAsDelivered": "the vendored copy scores 11 where the original scores 10, because node_modules is not vendored: the suite cannot run, so the tests check fires",
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": [
         "check_dependencies 0 -> 1 on 2026-10-13: proxy-addr 2.0.7 in this deliverable's own dependencies, GHSA-jqcg-44mw-7w3h (critical), published 2026-10-05 -- after these verdicts were measured. The advisory database moved; the deliverable and the controls did not. Applied from the CI run on 425c4ec, which measured all thirteen with a working Docker: nine matched exactly and these four moved by this one finding and nothing else. Not re-derived locally, because Docker on the measuring machine was wedged and a local --update would have frozen an incomplete Go verdict.",
@@ -353,7 +353,7 @@
           "tests": 1
         }
       },
-      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Applied by hand rather than with --update, because the Go fixtures could not run locally that day and --update would have frozen them incomplete."
+      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same packages and advisories as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Measured, not derived: the gate was run on the vendored copy, matching in both modes, and asDelivered on the original, on 2026-12-10, judged as of 2026-09-23."
     },
     {
       "name": "shape-node-library",
