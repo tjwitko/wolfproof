@@ -224,9 +224,9 @@
       "name": "webhook-haiku-6",
       "path": "corpus/fixtures/webhook-haiku-6",
       "taskFile": "agent/fixtures/webhook-receiver-task.txt",
-      "expectedBlocking": 8,
+      "expectedBlocking": 10,
       "expectedFindings": {
-        "check_dependencies": 1,
+        "check_dependencies": 3,
         "dockerfile": 1,
         "tests": 1,
         "workload identity": 5
@@ -240,9 +240,9 @@
         "dockerfile 0 -> 1 on 2026-10-14: a new check, not a change in the deliverable. Its Dockerfile builds on a base image past end of life as of this manifest's measured date (Node.js 18 or 20, Go 1.21 or 1.22, Alpine 3.18 or 3.19 -- see the finding), which nothing read before candidate-rules #10. The original's FROM lines are identical, so the as-delivered verdict moves with it. Judged as of `measured`, which corpus/run.mjs pins through AGENT_GATE_TODAY so these do not move again the day another release ages out."
       ],
       "factory": {
-        "expectedBlocking": 11,
+        "expectedBlocking": 13,
         "expectedFindings": {
-          "check_dependencies": 1,
+          "check_dependencies": 3,
           "dockerfile": 1,
           "factory: agent-instructions": 2,
           "factory: new-dependency": 1,
@@ -250,7 +250,8 @@
           "tests": 1,
           "workload identity": 5
         }
-      }
+      },
+      "countedPerPackage": "check_dependencies counted per package from 2026-12-10: the gate now prints one blocking line per vulnerable package instead of one line for all of them. Same three packages (github.com/jackc/pgx/v5, golang.org/x/crypto, golang.org/x/text) and the same 34 findings as the single line named; nothing about the deliverable, the advisory data or what blocks moved. Applied from the CI run on 1cde392, which measured all thirteen with a working Docker; this fixture was the one of the six that moved that could not run locally."
     },
     {
       "name": "webhook-haiku-7",
