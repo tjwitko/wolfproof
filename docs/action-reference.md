@@ -32,6 +32,9 @@ For setting the gate up as a required check, start with the README's
 | `blocking` | number of blocking findings |
 | `result` | path to the machine-readable JSON |
 
+The summary table the CLI ends with is printed in the log as well, and written to the job's summary
+page as a Markdown table, so the run page shows each check's result without opening the log.
+
 `blocked` and `incomplete` both fail the build, and they are reported distinctly on purpose. Use
 `outcome` if you want to treat them differently — for example, retrying an `incomplete` run on a
 runner that has the missing scanner, which is never the right response to `blocked`.

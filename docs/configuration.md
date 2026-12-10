@@ -500,6 +500,13 @@ snapshot it came from, and for a `package.json` with no lockfile the packages it
 `line` (null when the finding has no line), `blocking`, `known` and `reviewed` — so a tool can match
 findings to the lines a change touched. A finding without an ID is only in `findings`.
 
+`summary` has one row per check that ran, wrote a line, or had nothing to examine: `check` (its ID),
+`name` (as printed), `result` (`BLOCKING`, `COULD NOT RUN`, `CRASHED`, `clean` or `not
+applicable`), `detail`, and the counts behind them: `blocking`, `couldNotRun`, `onThisMachine`,
+`advisory`, `reviewed`, `known`, and `parts` (a check run once per Terraform root counts each). The
+counts add up to the lists: each blocking line, advisory and could-not-run line is on exactly one
+row. The CLI prints the same rows last, with the checks that wrote nothing folded into one line.
+
 `couldNotRunAdvice` has one entry per `couldNotRun` line, in the same order: the `line`,
 `onThisMachine` (true when it is about a part of the gate this machine lacks, the lines the
 pre-commit hook warns past), its `class`, the `fix` to install it where the line does not already

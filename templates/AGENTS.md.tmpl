@@ -50,6 +50,23 @@ than removing the finding. Prose in a document the gate does not read is not an 
 where the rule cannot apply, never where the fix is merely inconvenient — a reason that is not true
 of this project is worse than the finding it hides.
 
+**Report the result to the user as one table.** The gate ends with a `SUMMARY` table, one row per
+check. Below it, give one row per blocking finding and per line that could not run:
+
+| Check | Finding (file:line) | Real or false positive? | Why | Next step |
+|---|---|---|---|---|
+
+Take the rows from the `BLOCKING` list, or from `records` in the `--json` output, which gives each
+finding's check, file and line. "Real or false positive?" is your reading: real, likely false
+positive, or unsure. Put the code that decides it in "Why", quoted, not paraphrased. For a line
+that could not run, write "on this machine" or "in the project" there instead, as the line says.
+
+A finding you read as a false positive still blocks, and stays in the table. Do not change the code
+only to make it go away. Where the gate offers a way to record the decision, name it as the next
+step: `wolfproof review . <id> --reason "..."` for an injection or authentication finding (the
+output says when there are any), or, for workload identity, the opt-out comment shown above.
+The user decides; the record keeps the reason, and later runs list the finding as reviewed.
+
 **End your summary with what the gate did not establish.** Before anything else you say about the
 result, list every check that reported "did NOT run", "NOT EXECUTED", or "not checked", and every
 blocking finding you are leaving. Exit 0 means nothing is blocking — not that everything was

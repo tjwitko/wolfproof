@@ -69,6 +69,7 @@ const { parseReviews, reviewableLine, reviewedRecord, staleReviewsLine, REVIEW_F
 const { parseKnown, knownRecord, knownLine, staleKnownLine, KNOWN_FILE } = await import("../lib/known.mjs").catch(notLoaded);
 const { optionProblems } = await import("../lib/cli-flags.mjs").catch(notLoaded);
 const { machineClassOf, couldNotRunAdvice } = await import("../lib/could-not-run-classes.mjs").catch(notLoaded);
+const { summaryRows, summaryLines } = await import("../lib/summary.mjs").catch(notLoaded);
 import { classifyAdvisory, actionFor, ACTIONS, COULD_NOT_RUN, INFO, NOT_CHECKED } from "../lib/advisory-classes.mjs";
 import { exitCodeChosen, exitWhenWritten, exiting, writeBeforeExit } from "../lib/exit-when-written.mjs";
 
@@ -623,6 +624,12 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
     const projectChosen = chosenByConfig({ controls, configFile, unreachable, silent, couldNotRun });
     const localWarning = localWarningFor({ preCommit, ci: runningInCi(env), factory, incomplete, configError, projectChosen, couldNotRun, failures: r.failures });
     const verdict = incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN;
+    const advice = couldNotRun.map((line) => couldNotRunAdvice(line, { chosen: projectChosen.map((p) => p.line).filter(Boolean) }));
+    // One row per check, printed last (lib/summary.mjs): the run at a glance, from the lines above.
+    const summary = summaryRows({
+      ran: r.ran, failures: r.failures, advisories: r.advisories, couldNotRun, inapplicable, records: r.records || [],
+      checkOf: r.checkOf, advice, unreachable: [...unreachable, ...silent], configError,
+    });
     return {
       factory: factoryReport,
       projectDir,
@@ -653,7 +660,8 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       // The same lines, each with whether it is about this machine rather than the project, and what to
       // do: the reading an agent needs to tell "install something here" from "change the code". A line
       // about a control the project's configuration names is the project's, whatever its class.
-      couldNotRunAdvice: couldNotRun.map((line) => couldNotRunAdvice(line, { chosen: projectChosen.map((p) => p.line).filter(Boolean) })),
+      couldNotRunAdvice: advice,
+      summary,
       inapplicable,
       exempt: r.exempt || [],
       reviewed: r.reviewed || [],
@@ -839,6 +847,9 @@ function human(result) {
   if (reviewable) out.push(`reviewable      : ${reviewableLine(reviewable, result.projectArg ?? result.projectDir, viaCodeql)}\n`);
   out.push(`advisory        : ${result.advisories.length || "none"}\n`);
   for (const a of result.advisories) out.push(`  · ${a}\n`);
+  // Last, so it is what the reader sees when the run ends. Every line it counts is printed above.
+  const table = summaryLines(result.summary || []);
+  if (table.length) out.push(`${table.join("\n")}\n`);
   if (result.localWarning) out.push(LOCAL_WARNING);
   return out.join("\n");
 }
@@ -911,6 +922,8 @@ function machine(result) {
       // Parallel to couldNotRun: whether each line is about this machine rather than the project, its
       // class, the fix, and the note both renderers print under it (lib/could-not-run-classes.mjs).
       couldNotRunAdvice: result.couldNotRunAdvice || [],
+      // One row per check (lib/summary.mjs): check, name, result, detail, and the counts behind them.
+      summary: result.summary || [],
       notApplicable: result.inapplicable,
       exempt: result.exempt,
       reviewed: (result.reviewed || []).map(({ line, ...r }) => r),
