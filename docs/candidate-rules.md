@@ -3148,6 +3148,58 @@ where a high one would be, and a snapshot can hold it. It is never called high. 
 - *Calibration.* No verdict moved: each calibration project that gained such findings was already
   blocked on scored ones. The upgrade note lists them.
 
+### 47. JavaScript `.use(...)` authentication credited routes registered before it — fixed in v1.23.0
+
+An authentication `app.use(...)` or `router.use(...)` counted for every route in the project, wherever
+it was written. Express, Koa and Hono run middleware in the order it is registered, so a router
+mounted before the authentication middleware answers its routes without it. Those routes were open
+and were reported as protected by "app-wide authentication middleware".
+
+**Measured** on v1.22.1, with the authentication check: `server.js` holding
+`app.use('/api', router); app.use(requireAuth);` and `routes.js` holding
+`router.get('/reports', ...)` read `GET /reports` as protected.
+
+**Fixed:** a route counts as protected by a `.use` only when it is registered before the route, on the
+route's own object or on every object its router is mounted on. The finding's note names where
+("authentication middleware registered before it (server.js:12)"). [What it checks](checks.md) lists
+the mounts that are followed and the names that count as authentication middleware. The
+reproduction above reads `GET /reports` as open. With `app.use(requireAuth)` written before the
+mount, it reads as protected, as before.
+
+- *Calibration.* 275 routes in five projects went from protected to open, and none the other way.
+  One verdict moved: hono-examples is now blocked. The upgrade note has the table.
+
+### 48. A NestJS or Fastify route credited by a `.use(...)` anywhere in the project — fixed in v1.23.0
+
+Where a route's own object had no authentication `.use`, a route the check could not place on an
+Express app, such as a NestJS controller's or a Fastify route, fell back to any authentication `.use`
+anywhere in the project. That included one in a file nothing loads, and one belonging to another
+framework.
+
+**Measured** on v1.22.1, with the authentication check: a Fastify `server.js` with
+`POST /admin/users/:id/delete` and no authentication reads the route as open. Adding a file
+`scripts/old-express.js`, which nothing requires, holding `app.use(requireAuth)` made the route
+read as protected.
+
+**Fixed:** the fallback is gone. A NestJS route counts only for a pathless authentication `.use` on
+the app `NestFactory.create(...)` makes, registered before it starts serving. A Fastify route counts
+only for a pathless authentication `.use` on its own instance, registered before it. The
+reproduction above reads the route as open, with the Express file or without it.
+
+### 49. Authentication middleware written in a JavaScript string credited routes — fixed in v1.23.0
+
+The check read `.use(...)` calls, setup calls and NestJS apps by their text, including text inside a
+string. So `const doc = "app.use(requireAuth);";` above `app.get('/records', ...)` read `/records` as
+protected by "authentication middleware registered before it". A template literal did the same, and
+so did a setup call written in a string (`'setupAuth(app);'`).
+
+**Measured** on v1.22.1, with the authentication check: each of the three forms above read
+`GET /records` as protected.
+
+**Fixed:** a `.use`, a setup call, a NestJS app or a route inside a string or a template's text
+registers nothing. A template's `${...}` is still code. Each of the three forms reads `/records` as
+open. The same `.use` written as code still protects it.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
