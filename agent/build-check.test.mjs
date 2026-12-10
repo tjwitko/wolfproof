@@ -184,13 +184,20 @@ test("an image already on this machine is not pulled again", () => {
   // credential helper, which can wait on a dialog nobody sees. In "cached" mode the fake has the
   // image and its pull never answers: a build that pulls anyway ends as could-not-run.
   project(GO_PROJECT, (dir) =>
-    withFakeDocker("cached", () => {
-      const started = Date.now();
-      const out = buildCheck(dir);
-      assert.ok(Date.now() - started < 10_000, "waited on a pull it did not need");
-      assert.ok(!out.includes(UNAVAILABLE), `the build did not run:\n${out}`);
-      assert.doesNotMatch(out, /did not answer within/);
-    })
+    // Two calls must answer inside the timeout here, the lookup and the build: 6s, as for hang-run,
+    // so that a fake slow to start under full-suite load is not taken for a pull that hung. A pull
+    // that did run would hang to the timeout and end as could-not-run, which the next lines catch.
+    withFakeDocker(
+      "cached",
+      () => {
+        const started = Date.now();
+        const out = buildCheck(dir);
+        assert.ok(Date.now() - started < 10_000, "waited on a pull it did not need");
+        assert.ok(!out.includes(UNAVAILABLE), `the build did not run:\n${out}`);
+        assert.doesNotMatch(out, /did not answer within/);
+      },
+      6000
+    )
   );
 });
 
