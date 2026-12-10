@@ -66,7 +66,7 @@ test("a finding in a requirement pinned with == blocks with no lockfile, through
     const r = gate({ "requirements.txt": `${line}\n`, ...APP });
     assert.equal(r.code, 1, `${line}: ${r.out.slice(0, 900)}`);
     assert.equal(r.findings.length, 1, line);
-    assert.match(r.findings[0], /^check_dependencies: 1 finding\(s\) at or above high severity:\n[\s\S]*STUB-jinja2/, line);
+    assert.match(r.findings[0], /^check_dependencies: PyPI\/[Jj]inja2@2\.4\.1(\.0)?(, declared by this project)?: 1 advisory — STUB-jinja2[^\n]*\n1 finding\(s\) at or above high severity, in 1 package\(s\)/, line);
     assert.doesNotMatch(r.advisories.join("\n"), /NOT BLOCKING/, line);
   }
   // Under another directory, and in a requirements file by another name.
@@ -80,7 +80,7 @@ test("a finding in a requirement pinned with == blocks with no lockfile, through
 test("what a pin requires is not pinned by it, and stays an advisory, through the CLI", () => {
   const r = gate({ "requirements.txt": "sphinx==4.0.0\n", ...APP });
   assert.equal(r.code, 1, r.out.slice(0, 900));
-  assert.match(r.findings.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity in packages a requirements file pins with ==, or a go\.mod of go 1\.17 or later requires:\n[\s\S]*STUB-sphinx/m);
+  assert.match(r.findings.join("\n"), /^check_dependencies: PyPI\/sphinx@4\.0\.0[^\n]*: 1 advisory — STUB-sphinx[^\n]*\n1 finding\(s\) at or above high severity in packages a requirements file pins with ==, or a go\.mod of go 1\.17 or later requires, in 1 package\(s\)/m);
   assert.doesNotMatch(r.findings.join("\n"), /STUB-jinja2/);
   assert.match(r.advisories.join("\n"), /^check_dependencies: 1 finding\(s\) at or above high severity — NOT BLOCKING: no lockfile, [\s\S]*these are in packages none pins at that version: PyPI\/jinja2@2\.9\.6: STUB-jinja2\./m);
   // The transitive one is not pinned by another file's pin at another version either.
@@ -88,8 +88,9 @@ test("what a pin requires is not pinned by it, and stays an advisory, through th
   assert.match(other.advisories.join("\n"), /none pins at that version: PyPI\/jinja2@2\.9\.6/);
   // And a pin of it at that version makes it one.
   const same = gate({ "requirements.txt": "sphinx==4.0.0\njinja2==2.9.6\n", ...APP });
-  assert.equal(same.findings.length, 1);
-  assert.match(same.findings[0], /STUB-sphinx[\s\S]*STUB-jinja2|STUB-jinja2[\s\S]*STUB-sphinx/);
+  assert.equal(same.findings.length, 2, same.findings.join("\n"));
+  assert.match(same.findings.join("\n"), /^check_dependencies: PyPI\/jinja2@2\.9\.6[^\n]*STUB-jinja2/m);
+  assert.match(same.findings.join("\n"), /^check_dependencies: PyPI\/sphinx@4\.0\.0[^\n]*STUB-sphinx/m);
   assert.doesNotMatch(same.advisories.join("\n"), /NOT BLOCKING/);
 });
 
