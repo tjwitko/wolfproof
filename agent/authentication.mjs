@@ -1465,7 +1465,7 @@ const javaAdapter = {
         line: m.line,
         methodSpec,
         body: methodBlock(text, m.start),
-        auth: chainRuleFor(texts, method, m.route),
+        auth: chainRuleFor(texts, method, m.route, m.pathUnread),
       };
     });
   },

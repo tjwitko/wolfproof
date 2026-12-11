@@ -2,7 +2,10 @@
 // is in authentication-kotlin.mjs, whose rule reader this shares.
 //
 // Routes: a class-level @RequestMapping is the prefix of the routes declared in that class, and is
-// not a route itself. A mapping with no path (`@GetMapping`) is the class's own path.
+// not a route itself. A mapping with no path (`@GetMapping`) is the class's own path. A class path
+// written as anything but string literals (`@RequestMapping(BASE_PATH)`) is not read: its routes are
+// reported with the expression in its place (`/<BASE_PATH>/{id}`), and a filter chain credits them only
+// where it would require authentication for every path.
 //
 // Filter chains: each method that returns a SecurityFilterChain (or SecurityWebFilterChain), and each
 // `configure(HttpSecurity)`, is one chain, with its authorization rules in the order written. Rules
@@ -42,7 +45,13 @@ function annotationAt(text, masked, at, nameEnd) {
     const named = /^\s*(\w+)\s*=(?!=)\s*/.exec(raw);
     const from = a + (named ? named[0].length : raw.length - raw.trimStart().length);
     if (!raw.trim()) continue;
-    args.push({ name: named ? named[1] : null, literals: literalsIn(text, masked, from, b), raw: text.slice(from, b).trim() });
+    args.push({
+      name: named ? named[1] : null,
+      literals: literalsIn(text, masked, from, b),
+      raw: text.slice(from, b).trim(),
+      // Nothing but string literals, alone or in an array: `"/a"`, `{"/a", "/b"}`.
+      onlyLiterals: !masked.slice(from, b).replace(/"[^"]*"|'[^']*'/g, "").replace(/[\s{},]/g, ""),
+    });
   }
   return { end: close + 1, args };
 }
@@ -101,12 +110,16 @@ export function javaMappings(text, texts = [text]) {
   for (const m of masked.matchAll(MAPPING)) {
     const { end, args } = annotationAt(text, masked, m.index, m.index + m[0].length);
     const pathArgs = args.filter((a) => !a.name || a.name === "value" || a.name === "path");
-    // A path given as a constant cannot be read; such a mapping is left out, as it always was.
-    if (pathArgs.some((a) => !a.literals.length)) continue;
     const paths = pathArgs.flatMap((a) => a.literals);
     const on = annotated(masked, end);
-    if (on.kind === "type") types.push({ from: on.from, to: on.to, prefix: paths[0] ?? null });
-    else members.push({ ...verbOf(m[1], args), paths: paths.length ? paths : [null], start: m.index, end });
+    if (on.kind === "type") {
+      const unread = pathArgs.filter((a) => !a.onlyLiterals);
+      types.push({ from: on.from, to: on.to, prefix: unread.length ? `<${unread.map((a) => a.raw).join(", ")}>` : paths[0] ?? null, unread: unread.length > 0 });
+      continue;
+    }
+    // A method's path given as a constant cannot be read; such a mapping is left out, as it always was.
+    if (pathArgs.some((a) => !a.literals.length)) continue;
+    members.push({ ...verbOf(m[1], args), paths: paths.length ? paths : [null], start: m.index, end });
   }
   // Every type in the file, mapped or not: a nested class is a controller of its own, and takes no
   // prefix from the class around it.
@@ -119,7 +132,15 @@ export function javaMappings(text, texts = [text]) {
   for (const mm of members) {
     const owner = types.filter((t) => t.from < mm.start && mm.start < t.to).sort((a, b) => a.to - a.from - (b.to - b.from))[0];
     // Only the first path, as before: a mapping with several is one route in the count.
-    out.push({ method: mm.method, methodSpec: mm.methodSpec, route: joinPath(owner ? owner.prefix : null, mm.paths[0]), start: mm.start, end: mm.end, line: lineAt(text, mm.start) });
+    out.push({
+      method: mm.method,
+      methodSpec: mm.methodSpec,
+      route: joinPath(owner ? owner.prefix : null, mm.paths[0]),
+      ...(owner && owner.unread ? { pathUnread: true } : {}),
+      start: mm.start,
+      end: mm.end,
+      line: lineAt(text, mm.start),
+    });
   }
   return out;
 }
@@ -174,15 +195,16 @@ export function springChains(files) {
   return chains;
 }
 
-// What protects `method route` in the project's filter chains, or null.
-export function chainRuleFor(texts, method, route) {
+// What protects `method route` in the project's filter chains, or null. With `pathUnread`, the route's
+// path is not known, so every chain may take it and every rule may match it.
+export function chainRuleFor(texts, method, route, pathUnread = false) {
   const { chains } = index(texts);
   const probe = route.replace(/\{[^}]*\}/g, "x");
-  const applies = chains.filter((c) => !c.narrowed || !c.scope || c.scope.some((p) => antToRegex(p).test(probe)));
+  const applies = chains.filter((c) => pathUnread || !c.narrowed || !c.scope || c.scope.some((p) => antToRegex(p).test(probe)));
   if (!applies.length) return null;
   let first = null;
   for (const c of applies) {
-    const rule = securityRuleFor(c, method, route);
+    const rule = securityRuleFor(c, method, pathUnread ? null : route);
     if (!rule) return null;
     first = first || rule;
   }

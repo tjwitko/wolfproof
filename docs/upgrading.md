@@ -1915,6 +1915,15 @@ A project that passed because no route was read, as spring-realworld did, can no
 its configuration permits. A project whose configuration was more than 400 characters long can now
 pass.
 
+In Java and Kotlin, a path rule whose paths are not string literals
+(`requestMatchers(PUBLIC_PATHS).permitAll()`, `authorize(PUBLIC_PATHS, permitAll)`) may match any
+route that reaches it, so a permit of that kind opens every route the rules before it do not decide,
+where it was skipped. A class whose `@RequestMapping` path is not string literals
+(`@RequestMapping(BASE_PATH)`) has its routes reported with that expression for the path
+(`/<BASE_PATH>/{id}`), where they were reported without it, and a filter chain protects them only
+where it requires authentication before it permits any path. Either can move a project from passing
+to blocked. No calibration route moves.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
