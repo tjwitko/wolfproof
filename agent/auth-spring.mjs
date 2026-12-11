@@ -150,7 +150,10 @@ export function javaMappings(text, texts = [text]) {
 // ---------------------------------------------------------------------------------------------
 
 const CHAIN_METHOD = /\b(?:SecurityFilterChain|SecurityWebFilterChain)\s+\w+\s*\(|\bvoid\s+configure\s*\(\s*(?:final\s+)?HttpSecurity\b/g;
-const NARROWED = /\.\s*(securityMatcher|securityMatchers|requestMatcher|antMatcher|mvcMatcher|regexMatcher)\s*\(|\.\s*requestMatchers\s*\(\s*\)/g;
+// The calls that narrow a chain, on the HttpSecurity builder. A matcher's own static factory
+// (`AntPathRequestMatcher.antMatcher("/h2-console/**")`, as written inside `requestMatchers(...)` or
+// `ignoringRequestMatchers(...)`) names a path for a rule, not the chain's scope.
+const NARROWED = /(?<!RequestMatcher\s*)\.\s*(securityMatcher|securityMatchers|requestMatcher|antMatcher|mvcMatcher|regexMatcher)\s*\(|\.\s*requestMatchers\s*\(\s*\)/g;
 
 function chainScope(text, masked, from, to) {
   const calls = [...masked.slice(from, to).matchAll(NARROWED)];

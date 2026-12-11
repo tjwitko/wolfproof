@@ -269,8 +269,10 @@ beside the mapping, or by the security configuration. Each method that returns a
 its own, with its path rules taken in order as Spring takes them; rules written outside such a method
 make one chain more. A route counts as protected only when every chain that can take it requires
 authentication or a role for it, since which chain Spring tries first is not read. A chain that
-names the requests it takes (`securityMatcher("/api/**")`, `antMatcher("/api/**")`) can take the
-routes its patterns match, and every route when its patterns are not literals. Two applications in
+names the requests it takes (`securityMatcher("/api/**")`, `antMatcher("/api/**")` on the
+`HttpSecurity` builder) can take the routes its patterns match, and every route when its patterns are
+not literals; a matcher's own factory inside a rule (`AntPathRequestMatcher.antMatcher(...)`) does not
+narrow the chain. Two applications in
 one tree are read as one, so a path one of them permits is open in both. In Java and Kotlin, a route
 that answers every method is opened by a rule permitting one method, and is not protected by a rule
 requiring authentication for one method alone. A rule whose paths are not string literals

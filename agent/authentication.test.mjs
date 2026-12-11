@@ -753,6 +753,49 @@ public class ${name} {
   }
 });
 
+test("java: a matcher's static factory inside a rule does not narrow the chain", () => {
+  const strict = (before = "") => `@Configuration
+public class Strict {
+  @Bean
+  public SecurityFilterChain chain(HttpSecurity http) throws Exception {
+    return http${before}.authorizeHttpRequests(auth -> auth.anyRequest().authenticated()).build();
+  }
+}
+`;
+  const open = (scope, rules) => `@Configuration
+@Order(1)
+public class Console {
+  @Bean
+  public SecurityFilterChain console(HttpSecurity http) throws Exception {
+    return http${scope}.authorizeHttpRequests(auth -> auth${rules}).build();
+  }
+}
+`;
+  const api = '@RestController\npublic class Api {\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n  @GetMapping("/h2-console/login")\n  public void console() {}\n}\n';
+  // One chain for every request, with the factory in its CSRF exceptions: it protects every route.
+  assert.deepEqual(
+    javaRoutes({ "src/Strict.java": strict('.csrf(c -> c.ignoringRequestMatchers(AntPathRequestMatcher.antMatcher("/h2-console/**")))'), "src/Api.java": api }),
+    ["DELETE /api/users/{id} protected", "GET /h2-console/login protected"]
+  );
+  // A chain that permits the factory's path and then every request takes every route, so it opens them.
+  assert.deepEqual(
+    javaRoutes({
+      "src/Strict.java": strict(),
+      "src/Console.java": open("", '.requestMatchers(AntPathRequestMatcher.antMatcher("/h2-console/**")).permitAll().anyRequest().permitAll()'),
+      "src/Api.java": api,
+    }),
+    ["DELETE /api/users/{id} open", "GET /h2-console/login open"]
+  );
+  // On the builder, it narrows: the chain takes only the console.
+  for (const scope of ['.securityMatcher("/h2-console/**")', '.antMatcher("/h2-console/**")']) {
+    assert.deepEqual(
+      javaRoutes({ "src/Strict.java": strict(), "src/Console.java": open(scope, ".anyRequest().permitAll()"), "src/Api.java": api }),
+      ["DELETE /api/users/{id} protected", "GET /h2-console/login open"],
+      scope
+    );
+  }
+});
+
 test("ruby: a Sinatra route without a before filter fails", () => {
   const { failures } = run({ "app.rb": "post '/logs' do\n  Log.create(params)\nend\n" }, authenticationFailures);
   assert.equal(failures.length, 1);
