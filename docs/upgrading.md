@@ -1907,7 +1907,7 @@ requires authentication for it.
 
 | The project (calibration) | v1.23.0 | now |
 |---|---|---|
-| WebGoat: two applications, each with a chain requiring authentication after a permitted list | 193 routes, 189 open | 245 routes, 7 open: the paths the two configurations permit |
+| WebGoat: two applications, each with a chain requiring authentication after a permitted list | 193 routes, 189 open | 254 routes, 12 open: the 7 paths the two configurations permit, and 5 service mappings whose paths are constants, under a chain that permits paths before it requires authentication |
 | spring-realworld: `@RequestMapping(path = ...)` and `@GetMapping` with no path | 0 routes | 19 routes, 7 open: the reads, sign-up and sign-in it permits; **blocked**, as its Kotlin port is |
 | spring-petclinic: `@RequestMapping("/owners/{ownerId}")` on the class | 18 routes | 17: the class mapping is not a route |
 

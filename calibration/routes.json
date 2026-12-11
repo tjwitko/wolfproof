@@ -1,6 +1,6 @@
 {
   "about": "Real applications whose routes the authentication check reads, each pinned to a full commit or a published package, with the counts it gives them frozen. See calibration/routes.mjs.",
-  "measured": "2026-12-09",
+  "measured": "2026-12-11",
   "apps": [
     {
       "name": "bitwarden",
@@ -226,8 +226,8 @@
       "name": "webgoat",
       "from": "manifest",
       "expected": {
-        "routes": 245,
-        "open": 7,
+        "routes": 254,
+        "open": 12,
         "exempt": 0,
         "unread": 0,
         "blocking": 1
