@@ -123,7 +123,7 @@ export function javaMappings(text, texts = [text]) {
     const on = annotated(masked, end);
     const unread = unreadPath(pathArgs);
     if (on.kind === "type") {
-      types.push({ from: on.from, to: on.to, prefix: unread || (paths[0] ?? null), unread: Boolean(unread) });
+      types.push({ from: on.from, to: on.to, prefixes: unread ? [unread] : paths.length ? paths : [null], unread: Boolean(unread) });
       continue;
     }
     members.push({ ...verbOf(m[1], args), paths: unread ? [unread] : paths.length ? paths : [null], unread: Boolean(unread), start: m.index, end });
@@ -133,21 +133,25 @@ export function javaMappings(text, texts = [text]) {
   for (const m of masked.matchAll(/\b(?:class|interface|record|enum)\s+[A-Za-z_$][\w$]*/g)) {
     const open = masked.indexOf("{", m.index);
     const close = open < 0 ? -1 : matchClose(masked, open, "{", "}");
-    if (close > 0 && !types.some((t) => t.from === open)) types.push({ from: open, to: close, prefix: null });
+    if (close > 0 && !types.some((t) => t.from === open)) types.push({ from: open, to: close, prefixes: [null] });
   }
   const out = [];
   for (const mm of members) {
     const owner = types.filter((t) => t.from < mm.start && mm.start < t.to).sort((a, b) => a.to - a.from - (b.to - b.from))[0];
-    // Only the first path, as before: a mapping with several is one route in the count.
-    out.push({
-      method: mm.method,
-      methodSpec: mm.methodSpec,
-      route: joinPath(owner ? owner.prefix : null, mm.paths[0]),
-      ...((owner && owner.unread) || mm.unread ? { pathUnread: true } : {}),
-      start: mm.start,
-      end: mm.end,
-      line: lineAt(text, mm.start),
-    });
+    // One route for each path the mapping names, under each of its class's: a rule may open one of them.
+    for (const prefix of owner ? owner.prefixes : [null]) {
+      for (const p of mm.paths) {
+        out.push({
+          method: mm.method,
+          methodSpec: mm.methodSpec,
+          route: joinPath(prefix, p),
+          ...((owner && owner.unread) || mm.unread ? { pathUnread: true } : {}),
+          start: mm.start,
+          end: mm.end,
+          line: lineAt(text, mm.start),
+        });
+      }
+    }
   }
   return out;
 }

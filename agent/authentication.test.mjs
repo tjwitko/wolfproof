@@ -849,6 +849,43 @@ public class SecurityConfig {
   }
 });
 
+test("java and kotlin: a mapping with several paths is a route for each, under each of its class's paths", () => {
+  const config = `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth.requestMatchers("/api/public/**", "/public/**").permitAll().anyRequest().authenticated()).build();
+  }
+}
+`;
+  assert.deepEqual(
+    javaRoutes({
+      "src/SecurityConfig.java": config,
+      "src/Users.java": '@RestController\n@RequestMapping("/api")\npublic class Users {\n  @DeleteMapping({"/users/{id}", "/public/users/{id}"})\n  public void delete() {}\n}\n',
+    }),
+    ["DELETE /api/public/users/{id} open", "DELETE /api/users/{id} protected"]
+  );
+  assert.deepEqual(
+    javaRoutes({
+      "src/SecurityConfig.java": config,
+      "src/Users.java":
+        '@RestController\n@RequestMapping(value = {"/v1", "/public"})\npublic class Users {\n  @GetMapping(path = {"/users/{id}", "/people/{id}"})\n  public void user() {}\n}\n',
+    }),
+    ["GET /public/people/{id} open", "GET /public/users/{id} open", "GET /v1/people/{id} protected", "GET /v1/users/{id} protected"]
+  );
+
+  const report = run(
+    {
+      "src/main/kotlin/Api.kt": '@RestController\n@RequestMapping(["/v1", "/public"])\nclass Users {\n    @GetMapping("/users/{id}")\n    fun user() = 1\n}\n',
+      "src/main/kotlin/SecurityConfig.kt":
+        "@Configuration\nclass SecurityConfig {\n@Bean\nfun filterChain(http: HttpSecurity): SecurityFilterChain = http\n    .authorizeHttpRequests {\n" +
+        '        it.requestMatchers("/public/**").permitAll()\n            .anyRequest().authenticated()\n    }\n    .build()\n}\n',
+    },
+    checkAuthentication
+  );
+  assert.deepEqual(routesOf(report), { "GET /v1/users/{id}": "a security rule requiring authenticated", "GET /public/users/{id}": null });
+});
+
 test("ruby: a Sinatra route without a before filter fails", () => {
   const { failures } = run({ "app.rb": "post '/logs' do\n  Log.create(params)\nend\n" }, authenticationFailures);
   assert.equal(failures.length, 1);

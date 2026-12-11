@@ -263,7 +263,8 @@ a modular app — a filter counts for every route in the project.
 
 In Java, a Spring route's path joins its class's `@RequestMapping` to its own (a mapping with no
 path is the class's path, and a nested class takes no prefix from the one around it), and its method
-is the one `method =` names. It counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed`
+is the one `method =` names. A mapping that names several paths is a route for each, under each path
+its class names, in Java and Kotlin. It counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed`
 beside the mapping, or by the security configuration. Each method that returns a
 `SecurityFilterChain` or `SecurityWebFilterChain`, and each `configure(HttpSecurity)`, is a chain of
 its own, with its path rules taken in order as Spring takes them; rules written outside such a method

@@ -231,7 +231,7 @@ function springRoutes(index, file) {
     const cls = fn.cls;
     const classMapping = cls && cls.annotations.find((a) => a.name === "RequestMapping");
     const unreadPrefix = classMapping ? unreadPath(classMapping) : null;
-    const prefix = unreadPrefix || (classMapping ? mappingPaths(classMapping)[0] : null);
+    const prefixes = unreadPrefix ? [unreadPrefix] : classMapping ? mappingPaths(classMapping) : [null];
     const auth =
       fn.annotations.map((a) => annotationProtects(index, a)).find(Boolean) ||
       (cls && cls.annotations.map((a) => annotationProtects(index, a)).find(Boolean)) ||
@@ -239,7 +239,8 @@ function springRoutes(index, file) {
     for (const a of mappings) {
       const unreadOwn = unreadPath(a);
       const unread = unreadPrefix || unreadOwn;
-      for (const p of unreadOwn ? [unreadOwn] : mappingPaths(a)) {
+      // One route for each path, under each of the class's.
+      for (const [prefix, p] of prefixes.flatMap((prefix) => (unreadOwn ? [unreadOwn] : mappingPaths(a)).map((p) => [prefix, p]))) {
         const { method, methodSpec } = mappingVerb(a);
         const route = joinPath([prefix, p]);
         out.push({

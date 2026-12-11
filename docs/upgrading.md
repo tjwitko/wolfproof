@@ -1922,7 +1922,9 @@ where it was skipped. A path, the class's or the method's, that is not string li
 (`@RequestMapping(BASE_PATH)`, `@GetMapping(API + "/users")`) or holds a property placeholder
 (`"${api.prefix}/users"`) is reported with that expression for the path (`/<BASE_PATH>/{id}`), where
 the route was reported by its literal part, without its class's path, or not at all; a filter chain
-protects it only where it requires authentication before it permits any path. Either can move a project from passing
+protects it only where it requires authentication before it permits any path. A mapping that names
+several paths (`@GetMapping({"/a", "/public/a"})`), or sits in a class that does, is a route for each,
+where only the first path was read. Either can move a project from passing
 to blocked. No calibration route moves.
 
 ## Keeping current
