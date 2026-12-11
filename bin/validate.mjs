@@ -68,7 +68,8 @@ const { NO_UNREAD_ANSWER, secretGuardUnread } = await import("../lib/secret-guar
 const { parseReviews, reviewableLine, reviewedRecord, staleReviewsLine, REVIEW_FILE } = await import("../lib/reviewed.mjs").catch(notLoaded);
 const { parseKnown, knownRecord, knownLine, staleKnownLine, KNOWN_FILE } = await import("../lib/known.mjs").catch(notLoaded);
 const { optionProblems } = await import("../lib/cli-flags.mjs").catch(notLoaded);
-const { machineClassOf } = await import("../lib/could-not-run-classes.mjs").catch(notLoaded);
+const { machineClassOf, couldNotRunAdvice } = await import("../lib/could-not-run-classes.mjs").catch(notLoaded);
+const { summaryRows, summaryLines } = await import("../lib/summary.mjs").catch(notLoaded);
 import { classifyAdvisory, actionFor, ACTIONS, COULD_NOT_RUN, INFO, NOT_CHECKED } from "../lib/advisory-classes.mjs";
 import { exitCodeChosen, exitWhenWritten, exiting, writeBeforeExit } from "../lib/exit-when-written.mjs";
 
@@ -620,14 +621,15 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
 
     const incomplete =
       unreachable.length > 0 || silent.length > 0 || couldNotRun.length > 0 || Boolean(configError);
-    // A control the project's own config names (controls.<name>) that did not run: the config can
-    // point a control at a file that does not exist, or at one that never answers, and the work under
-    // check can edit the config. That is the project switching a check off, so it is never a warning.
-    const projectChosen = [...unreachable, ...silent].filter((u) =>
-      controls.find((c) => c.name === u.name)?.source?.startsWith(`${configFile} controls.`)
-    );
-    const localWarning = localWarningFor({ preCommit, factory, incomplete, configError, projectChosen, couldNotRun, failures: r.failures });
+    const projectChosen = chosenByConfig({ controls, configFile, unreachable, silent, couldNotRun });
+    const localWarning = localWarningFor({ preCommit, ci: runningInCi(env), factory, incomplete, configError, projectChosen, couldNotRun, failures: r.failures });
     const verdict = incomplete ? EXIT.INCOMPLETE : r.failures.length ? EXIT.BLOCKED : EXIT.CLEAN;
+    const advice = couldNotRun.map((line) => couldNotRunAdvice(line, { chosen: projectChosen.map((p) => p.line).filter(Boolean) }));
+    // One row per check, printed last (lib/summary.mjs): the run at a glance, from the lines above.
+    const summary = summaryRows({
+      ran: r.ran, failures: r.failures, advisories: r.advisories, couldNotRun, inapplicable, records: r.records || [],
+      checkOf: r.checkOf, advice, unreachable: [...unreachable, ...silent], configError,
+    });
     return {
       factory: factoryReport,
       projectDir,
@@ -655,6 +657,11 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       unreachable,
       silent,
       couldNotRun,
+      // The same lines, each with whether it is about this machine rather than the project, and what to
+      // do: the reading an agent needs to tell "install something here" from "change the code". A line
+      // about a control the project's configuration names is the project's, whatever its class.
+      couldNotRunAdvice: advice,
+      summary,
       inapplicable,
       exempt: r.exempt || [],
       reviewed: r.reviewed || [],
@@ -681,15 +688,32 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
  * The local hook only: part of the gate could not run, every part that could not run is a part of
  * the gate this machine lacks (lib/could-not-run-classes.mjs), and nothing that ran blocks, so the
  * commit goes through with a warning. Decided by how the gate was run (--pre-commit, which the hook
- * passes and factory mode refuses). Everything else that could not run blocks as it does in CI: a
+ * passes and factory mode refuses), and not where the environment says it is CI, which gets CI's
+ * verdict whatever flag it passed. Everything else that could not run blocks as it does in CI: a
  * file too large to read, a scan that timed out, a suite that did not finish, a check that crashed,
  * a control the project's configuration names, a configuration that could not be read. The work
  * under check can bring each of those about. CI runs without --pre-commit, so the same tree is exit
  * 3 there whatever the reason.
  */
-export function localWarningFor({ preCommit, factory, incomplete, configError, projectChosen = [], couldNotRun = [], failures = [] }) {
+export function localWarningFor({ preCommit, ci = false, factory, incomplete, configError, projectChosen = [], couldNotRun = [], failures = [] }) {
   const machineOnly = couldNotRun.every((c) => machineClassOf(c) !== null);
-  return Boolean(preCommit && !factory && incomplete && !configError && projectChosen.length === 0 && machineOnly && failures.length === 0);
+  return Boolean(preCommit && !ci && !factory && incomplete && !configError && projectChosen.length === 0 && machineOnly && failures.length === 0);
+}
+
+/**
+ * What did not run because of a control the project's own config names (controls.<name>): the
+ * config can point a control at a file that does not exist, at one that never answers, or at one
+ * that answers with whatever it likes, and the work under check can edit the config. So such a
+ * control that did not run, and every could-not-run line about a tool it provides, whatever class
+ * the line has, is the project switching a check off, and never a warning.
+ */
+export function chosenByConfig({ controls = [], configFile, unreachable = [], silent = [], couldNotRun = [] }) {
+  const named = controls.filter((c) => c.source?.startsWith(`${configFile} controls.`));
+  const fromNamed = (line) => named.some((c) => (c.provides || []).some((tool) => line.startsWith(`${tool}:`) || line.startsWith(`${tool}(`)));
+  return [
+    ...[...unreachable, ...silent].filter((u) => named.some((c) => c.name === u.name)),
+    ...couldNotRun.filter(fromNamed).map((line) => ({ line })),
+  ];
 }
 
 /** Whether the environment says it is CI: CI or GITHUB_ACTIONS set, to anything but false or 0. */
@@ -698,8 +722,9 @@ export function runningInCi(env) {
 }
 
 export const CI_PRE_COMMIT_WARNING =
-  "wolfproof: WARNING: --pre-commit is for the local pre-commit hook, and this looks like CI. Under it a\n" +
-  "           check that could not run exits 0 instead of 3. Run the gate in CI without --pre-commit.";
+  "wolfproof: WARNING: --pre-commit is for the local pre-commit hook, and this looks like CI, so it is\n" +
+  "           ignored for the verdict: a check that could not run exits 3, as in CI. Run the gate in CI\n" +
+  "           without --pre-commit.";
 
 // What the local hook prints when it lets a commit through that part of the gate could not check.
 export const LOCAL_WARNING =
@@ -766,7 +791,11 @@ function human(result) {
 
   if (result.couldNotRun.length) {
     out.push(`!! ${result.couldNotRun.length} CHECK(S) COULD NOT RUN — this run is INCOMPLETE`);
-    for (const c of result.couldNotRun) out.push(`   - ${c}`);
+    for (const [i, c] of result.couldNotRun.entries()) {
+      out.push(`   - ${c}`);
+      const note = result.couldNotRunAdvice?.[i]?.note;
+      if (note) out.push(`     ${note}`);
+    }
     out.push("   The code was not checked. That is not the same as the code being fine.");
     out.push("");
   }
@@ -818,6 +847,9 @@ function human(result) {
   if (reviewable) out.push(`reviewable      : ${reviewableLine(reviewable, result.projectArg ?? result.projectDir, viaCodeql)}\n`);
   out.push(`advisory        : ${result.advisories.length || "none"}\n`);
   for (const a of result.advisories) out.push(`  · ${a}\n`);
+  // Last, so it is what the reader sees when the run ends. Every line it counts is printed above.
+  const table = summaryLines(result.summary || []);
+  if (table.length) out.push(`${table.join("\n")}\n`);
   if (result.localWarning) out.push(LOCAL_WARNING);
   return out.join("\n");
 }
@@ -887,6 +919,11 @@ function machine(result) {
       toolchain: result.toolchain,
       validatorsRun: result.ran,
       couldNotRun: result.couldNotRun,
+      // Parallel to couldNotRun: whether each line is about this machine rather than the project, its
+      // class, the fix, and the note both renderers print under it (lib/could-not-run-classes.mjs).
+      couldNotRunAdvice: result.couldNotRunAdvice || [],
+      // One row per check (lib/summary.mjs): check, name, result, detail, and the counts behind them.
+      summary: result.summary || [],
       notApplicable: result.inapplicable,
       exempt: result.exempt,
       reviewed: (result.reviewed || []).map(({ line, ...r }) => r),
@@ -1023,7 +1060,9 @@ async function main() {
     usageExit("--pre-commit is the local hook's, and factory mode has no hook: a check that could not run is exit 3 there, as in CI");
   }
   // A workflow is the project's own file, so it could pass the flag and get exit 0 where CI should
-  // stop. Said, not refused: the variables that say "CI" are the project's to set as well.
+  // stop. Where the environment says CI, the flag does not change the verdict (localWarningFor), and
+  // this says so. Not a usage error: a pre-commit service that runs the hook in CI gets CI's verdict,
+  // not a crash.
   if (preCommit && runningInCi(process.env)) console.error(CI_PRE_COMMIT_WARNING);
   if (factoryFlag && !factoryOptions.base) {
     usageExit("--factory needs --base=<ref>, the commit the change under test is compared with: a pull request's base, or the commit before a push");

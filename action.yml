@@ -367,7 +367,13 @@ runs:
           // is actually read -- a check that could not run, a tool with nothing in scope, and a
           // directory the project exempted were indistinguishable from silence. That is the
           // failure this control set exists to remove, in its own output.
-          for (const c of r.couldNotRun || []) console.log(`COULD NOT RUN : ${c}`);
+          // With the same note the CLI prints under a line about this machine (lib/could-not-run-classes.mjs
+          // onThisMachineNote): the note is in the document, so the two renderers cannot word it apart.
+          for (const [i, c] of (r.couldNotRun || []).entries()) {
+            console.log(`COULD NOT RUN : ${c}`);
+            const a = (r.couldNotRunAdvice || [])[i];
+            if (a && a.onThisMachine) console.log(`                ${a.note}`);
+          }
           if (r.coverage) console.log(`NOT READ      : ${r.coverage}`);
           for (const i of r.notApplicable || []) console.log(`not applicable: ${i.tool} — ${i.why}`);
           for (const e of r.exempt || []) console.log(`exempt        : ${e.path} — ${e.reason} (${e.marker})`);
@@ -405,6 +411,18 @@ runs:
           const rv = { n: r.blocking ? (r.reviewable || []).length : 0, project: process.env.REVIEW_PROJECT || ".", codeql: (r.reviewable || []).some((id) => id.startsWith("codeql:")) };
           if (rv.n) console.log(`reviewable    : ${rv.n} ${rv.codeql ? "injection, authentication or CodeQL" : "injection or authentication"} finding${rv.n === 1 ? "" : "s"} above can be marked reviewed once read — wolfproof review ${rv.project}${rv.codeql ? " --codeql" : ""} lists ${rv.n === 1 ? "its ID" : "their IDs"}\n`);
           for (const a of r.advisories) console.log(`  . ${a.message}\n`);
+          // The summary table, from the rows in the document and with the code the CLI prints it with
+          // (lib/summary.mjs, loaded from this action), so the two cannot word it apart. On the run
+          // page, it goes to the job summary as a Markdown table too.
+          const rows = r.summary || [];
+          if (rows.length && process.env.GITHUB_ACTION_PATH) {
+            import(require("url").pathToFileURL(require("path").join(process.env.GITHUB_ACTION_PATH, "lib", "summary.mjs")).href)
+              .then(({ summaryLines, summaryMarkdown }) => {
+                console.log(summaryLines(rows).join("\n"));
+                if (process.env.GITHUB_STEP_SUMMARY) require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### wolfproof\n\n${summaryMarkdown(rows)}`);
+              })
+              .catch((err) => console.log(`(the summary table could not be printed: ${err.message})`));
+          }
         ' "$RESULT" || echo "(could not render the result; the JSON is at $RESULT)"
 
         echo "result=$RESULT" >> "$GITHUB_OUTPUT"

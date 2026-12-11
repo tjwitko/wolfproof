@@ -145,7 +145,9 @@ function withFakeDocker(mode, fn, timeoutMs = 1500) {
     docker,
     "#!/bin/sh\n" +
       'case "$1" in\n' +
-      `  pull) [ "${mode}" = hang-pull ] && { trap '' TERM; while :; do sleep 1; done; }; exit 0 ;;\n` +
+      // `image inspect` says the image is not here unless the mode says it is, so the pull runs.
+      `  image) [ "${mode}" = hang-inspect ] && { trap '' TERM; while :; do sleep 1; done; }; [ "${mode}" = cached ] && exit 0; exit 1 ;;\n` +
+      `  pull) [ "${mode}" = hang-pull ] || [ "${mode}" = cached ] && { trap '' TERM; while :; do sleep 1; done; }; exit 0 ;;\n` +
       `  run)  [ "${mode}" = hang-run ] && { trap '' TERM; while :; do sleep 1; done; }; exit 0 ;;\n` +
       "esac\nexit 0\n"
   );
@@ -172,6 +174,41 @@ test("a docker pull that stops answering ends as could-not-run, not a hang", () 
       assert.ok(took < 10_000, `returned in ${took}ms rather than waiting on docker`);
       assert.ok(out.includes(UNAVAILABLE), "reported as a check that could not run");
       assert.match(out, /did not answer within/);
+      assert.equal(unavailableCheckers(out).length > 0, true, "which the gate turns into exit 3");
+    })
+  );
+});
+
+test("an image already on this machine is not pulled again", () => {
+  // A pull goes to the registry even for an image that is here, and on Docker Desktop through the
+  // credential helper, which can wait on a dialog nobody sees. In "cached" mode the fake has the
+  // image and its pull never answers: a build that pulls anyway ends as could-not-run.
+  project(GO_PROJECT, (dir) =>
+    // Two calls must answer inside the timeout here, the lookup and the build: 6s, as for hang-run,
+    // so that a fake slow to start under full-suite load is not taken for a pull that hung. A pull
+    // that did run would hang to the timeout and end as could-not-run, which the next lines catch.
+    withFakeDocker(
+      "cached",
+      () => {
+        const started = Date.now();
+        const out = buildCheck(dir);
+        assert.ok(Date.now() - started < 10_000, "waited on a pull it did not need");
+        assert.ok(!out.includes(UNAVAILABLE), `the build did not run:\n${out}`);
+        assert.doesNotMatch(out, /did not answer within/);
+      },
+      6000
+    )
+  );
+});
+
+test("a docker that stops answering when asked for the image ends as could-not-run", () => {
+  project(GO_PROJECT, (dir) =>
+    withFakeDocker("hang-inspect", () => {
+      const started = Date.now();
+      const out = buildCheck(dir);
+      assert.ok(Date.now() - started < 10_000, "waited on docker past its timeout");
+      assert.ok(out.includes(UNAVAILABLE));
+      assert.match(out, /did not answer within \d+s while looking for golang:[\d.]+ on this machine/);
       assert.equal(unavailableCheckers(out).length > 0, true, "which the gate turns into exit 3");
     })
   );

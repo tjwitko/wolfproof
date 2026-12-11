@@ -84,11 +84,12 @@ test("go lines are read the way go.mod writes them", () => {
   assert.deepEqual(goLines("module x\n// go 1.30\ntoolchain go1.29\n"), []);
 });
 
-// The image goes to the real check. A fake `docker` on PATH records every call it gets.
+// The image goes to the real check. A fake `docker` on PATH records every call it gets, and has no
+// image, so the check looks for it and then pulls it.
 function withRecordingDocker(fn) {
   const bin = mkdtempSync(path.join(tmpdir(), "recdocker-"));
   const log = path.join(bin, "calls");
-  writeFileSync(path.join(bin, "docker"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 0\n`);
+  writeFileSync(path.join(bin, "docker"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n[ "$1" = image ] && exit 1\nexit 0\n`);
   chmodSync(path.join(bin, "docker"), 0o755);
   const saved = process.env.PATH;
   process.env.PATH = `${bin}${path.delimiter}${saved}`;
@@ -107,7 +108,8 @@ test("build_check pulls and builds in the image the go.mod asks for", () => {
   project({ "go.mod": "module x\n\ngo 1.22\n", "main.go": MAIN }, (dir) =>
     withRecordingDocker((calls) => {
       assert.match(buildCheck(dir), /go build: OK/);
-      const [pull, run] = calls();
+      const [inspect, pull, run] = calls();
+      assert.equal(inspect, `image inspect --format {{.Id}} golang:${newest}`);
       assert.equal(pull, `pull -q golang:${newest}`);
       assert.ok(run.includes(` golang:${newest} `), run);
       assert.doesNotMatch(calls().join("\n"), /golang:1\.22\b/);
@@ -116,7 +118,7 @@ test("build_check pulls and builds in the image the go.mod asks for", () => {
   project({ "go.mod": "module x\n\ngo 9.1.2\n", "main.go": MAIN }, (dir) =>
     withRecordingDocker((calls) => {
       buildCheck(dir);
-      assert.equal(calls()[0], "pull -q golang:9.1.2");
+      assert.equal(calls()[1], "pull -q golang:9.1.2");
     })
   );
 });
@@ -127,7 +129,7 @@ test("build_check mounts the project read-only and builds a copy", () => {
   project({ "go.mod": "module x\n\ngo 1.27\n", "main.go": MAIN }, (dir) =>
     withRecordingDocker((calls) => {
       buildCheck(dir);
-      const run = calls()[1];
+      const run = calls().find((c) => c.startsWith("run "));
       assert.ok(run.includes(`-v ${dir}:/src:ro `), run);
       assert.doesNotMatch(run, /-w \/src\b/);
       // Every step of the copy succeeds or the build does not start: no pipe, and no `;` before the build.
@@ -153,7 +155,7 @@ test("a version with no image is could-not-run, not build errors", () => {
   // A go line for a Go not yet released names a tag that does not exist.
   project({ "go.mod": "module x\n\ngo 9.1\n", "main.go": MAIN }, (dir) => {
     const bin = mkdtempSync(path.join(tmpdir(), "nopull-"));
-    writeFileSync(path.join(bin, "docker"), '#!/bin/sh\n[ "$1" = pull ] && { echo "manifest for golang:9.1 not found" >&2; exit 1; }\nexit 0\n');
+    writeFileSync(path.join(bin, "docker"), '#!/bin/sh\n[ "$1" = image ] && exit 1\n[ "$1" = pull ] && { echo "manifest for golang:9.1 not found" >&2; exit 1; }\nexit 0\n');
     chmodSync(path.join(bin, "docker"), 0o755);
     const saved = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${saved}`;
@@ -478,6 +480,9 @@ test("Go files in no module are named and not built, and a go.mod under vendor/ 
     assert.match(out, /^go build: OK$/m);
     assert.deepEqual(unavailableCheckers(out).filter((l) => /in no module/.test(l)).length, 1, out);
     assert.match(out, /1 Go file\(s\) are in no module, with no go\.mod in their directory or above it, so they were not built: scripts\/gen\.go\./);
+    // And says what to do, since the project is what changes: a reader unsure whose the line is
+    // otherwise guesses.
+    assert.match(out, /scripts\/gen\.go\. Move each into the module it belongs to, or give its directory a go\.mod; if they are not meant to be built, move them under testdata\/ or a directory whose name starts with _, which go skips\./);
   });
 });
 
@@ -526,7 +531,7 @@ test("a module below the root asks for its own Go", () => {
   project({ ...COMMUNITY, "services/community/go.mod": "module example.com/community\n\ngo 9.1.2\n" }, (dir) =>
     withRecordingDocker((calls) => {
       buildCheck(dir);
-      assert.equal(calls()[0], "pull -q golang:9.1.2");
+      assert.equal(calls()[1], "pull -q golang:9.1.2");
     })
   );
   const LINES2 = { golang: [{ cycle: "1.27" }] };

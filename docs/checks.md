@@ -65,6 +65,9 @@ listed.
 The finding names the fix for the framework each open route is written in, and only forms this
 check credits. A Flask route on a class is told about a `before_request` hook, on the app or on the
 blueprint its `Api` is mounted on, since a check in its methods or a decorator on one is not read.
+A Go route is told the form for Gin, Echo, chi or gorilla/mux when its file imports one, and plain
+`net/http` otherwise; an Express one, that app-wide middleware goes before the routes and routers
+it covers, since Express runs middleware in the order it is registered.
 
 **Covers:** Python (FastAPI, Flask), JavaScript/TypeScript (Express, Fastify, NestJS), Go
 (`net/http`, chi, gin, echo, gorilla), Java (Spring), Ruby (Sinatra), C# (ASP.NET Core
@@ -74,7 +77,78 @@ In JavaScript and TypeScript, a call shaped like an Express route that is an HTT
 read as one: a call whose value is waited for (`await api.post(...)`, `yield`, `.then(...)`), or one
 that passes nothing after the path that could be a handler, only strings, numbers, and object or array
 literals with no function in them. A request passing a name after the path (`api.post(path, payload)`)
-is still read as a route, since the name could be a handler.
+is still read as a route, since the name could be a handler. A route, a `.use(...)`, a setup call with
+the app or a NestJS app written in a string or in a template's text is text, and is not read; a
+template's `${...}` is code. A quoted string ends at its line's end as well as at its quote, so text
+that is not a string but reads as opening one, such as an apostrophe in JSX text, holds no more than
+the rest of its line.
+
+In JavaScript and TypeScript, authentication middleware added with `.use(...)` counts for a route
+only when it is registered before the route, which is when Express, Koa and Hono run it: on the
+route's own object (`app`, a router) before the route is declared, or on the object a router is
+mounted on before the router is mounted (`app.use('/api', api)`, `app.use(router.routes())`,
+koa-mount's `mount(path, router)`, Hono's `app.route(path, sub)`), or written before the router in
+the mount itself (`app.use('/api', requireAuth, api)`). A path given to `.use` limits it to the
+routes under that path. A name first in a `.use` of two or more arguments that is made elsewhere,
+such as one imported or destructured (`app.use(admin, requireAuth)`), is a path that cannot be read,
+and the middleware after it counts for no route, unless the name is authentication middleware, a
+router, a function another file exports, or middleware everyone uses imported or required from a
+package that exports it (`import cors from 'cors'`, `const bodyParser = require('body-parser')`). A
+name written like a path's (`API_PREFIX`, `adminPath`) and not bound to a string is a path that cannot
+be read, wherever it is made, unless it is a router, a function another file exports, or
+authentication middleware named in more than one word (`JWT_AUTH`, `AUTH_GUARD`); one word in
+capitals (`AUTH`, `JWT`) is read as a path. A
+router mounted more than once counts as protected only when every mount is. Mounts are followed across files through `require` and `import`, and a function another file
+exports and is called with the app (`require('./routes')(app)`, `setupAuth(app)`) is placed where it
+is called, and so is what a function it calls with the app registers, however many calls away. Between two files, the file that creates the app runs first: its `.use` comes before
+anything a file importing the app registers, and an importing file's `.use` comes after the routes
+the app's own file declares. That is so unless the creating file loads the importing file before its
+`.use`, by a `require` above it, by a static `import` (which runs before the file's own code), or by
+loading a file that loads it in turn: then the importing file's routes are registered first, and the
+`.use` does not count for them. A router whose mount is not read, such as one loaded from a computed
+path or in a loop, gets no credit from `.use` anywhere else. The middleware is named by its argument
+as far as its parameter list (`passport.authenticate(...)`, `requireAuth`, `jwt(...)`, Hono's
+`basicAuth` and `bearerAuth`), so an inline function's body is not read for the name. A name counts
+when it says it checks a request and nothing else: an authentication word, with at most a verb asking
+for it before it (`requireAuth`, `ensureAuthenticated`, `isAuthenticated`, `checkJwt`), a kind of
+credential before it (`basicAuth`, `jwtAuth`, `apiKeyAuth`) and a word for middleware after it
+(`authMiddleware`, `authRequired`, `jwtCheck`); a name starting with `authenticate` or `authorize`
+(`authenticateToken`, `authorizeRoles`); or a token or session verified (`verifyToken`). A name with
+any other word does something else with authentication and does not count: a rate limiter for the
+sign-in routes (`authLimiter`), or a function that reads who is signed in and turns no one away
+(`attachAuthUser`, `populateAuthContext`). A kind of credential after the authentication word names
+the credential and not a check (`authSession`, `authToken`), unless a verb or `guard`, `required` or
+`check` says so (`verifyAuthToken`, `authTokenGuard`). A value counts by its name or by what made it,
+and never when it is made by middleware everyone uses or by a member that sets authentication up
+(`const authSession = session({ ... })`, `const passportSession = passport.session()`). A call or
+member is named by the last name in it, or by the object for a member such as `auth.required`, and
+a member of an object that gathers routers (`routes.auth`, `controllers.auth`, `api.auth`,
+`v1.auth`) is a router, not middleware. A member that sets authentication up
+(`auth.initialize()`, `auth.init()`, `auth.session()`, `auth.setup()`) does not count, on any object;
+express-unless's `auth.unless({ path })`, the check with those paths excepted, does. A name with an
+error, logging, audit, extraction or `optional` word (`jwtErrorHandler`, `logAuthenticationAttempts()`,
+`extractJwt()`, `auth.optional`) does not count, nor an Express error handler, nor any of passport but
+`passport.authenticate`. A router mounted at `/auth`, or a name ending like a router's, is a router,
+not middleware. Two objects of one name in one file, such as a `router` made in each of two functions
+or an `app` parameter of each of two setup functions, are told apart by the declaration in scope: a
+`.use` on one counts only for routes in the span of the same declaration, from a `const`, `let` or
+`var` to the name's next one, or over the body of the function whose parameter it is. A NestJS route counts as protected by
+an authentication `app.use(...)` with no path on the app `NestFactory.create(...)` makes, which Nest
+runs before every route it maps (on every app it makes, where there are more than one, since which
+app serves a controller is not read; an app made in a file named for a test, such as
+`test/app.e2e-spec.ts`, is not one of them), when it is registered before the app's first `listen(...)` or
+`init(...)`: Nest maps the routes then, so a `.use` after it protects none. A `.use` in a file that
+imports the app counts only when the file that makes the app does not start it. A Fastify route, and a route in a file that imports Fastify or NestJS
+as well as express, counts as protected by an authentication `.use(...)` with no path on its own
+instance, before it: in the route's own file, or in the file that creates the instance. Fastify plugins
+are not followed, so a `.use` on the instance a plugin is registered on does not count for the
+plugin's routes. A `.use` on any other app, object or instance counts for none of these routes. A
+route's own middleware is read between its path
+and the end of its call, never from the line after it. A comment or a regular expression in a
+route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing. In JavaScript and
+TypeScript a comment is not code wherever it starts on its line: `setupRoutes(); // app.use(requireAuth)`
+registers nothing, and nor does a `.use` in a block comment opened after code, while a `//` in a
+string, a regular expression or a template opens no comment.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its
@@ -532,10 +606,24 @@ cpp-httplib, Crow, Drogon.
 `sast` runs Semgrep with this project's own rules. Only the rules that trace data from an HTTP
 request to the dangerous call block. A URL whose scheme and host are fixed in the code, with request
 data only in the path, is not SSRF and is not reported. Neither `.semgrepignore` nor an inline
-`# nosemgrep` hides code from it. Semgrep is given the files in batches, and a batch it does not
-finish in 5 minutes is split and tried again, with smaller batches after it. Files that still do not finish are named, with what
-the rest of the scan found, and the run exits 3
-([troubleshooting](troubleshooting.md)).
+`# nosemgrep` hides code from it. A file that is a symbolic link is scanned as the file it points to,
+once, when that file is in the project and named as code, and a finding is reported at that file.
+This holds for a link into a directory the other checks skip, such as `node_modules` or a declared
+fixture: code the project links to as its own is code it runs, so the linked file is scanned and can
+block. A link to a file outside the project, or to one not named as code, is named as not checked, and
+the run exits 3. A symbolic link to a directory is not walked, as in every other check. Semgrep is
+given the files in batches, and a batch it does not finish in 5 minutes is split and tried again,
+with smaller batches after it. Files that still do not finish are named, with what the rest of the
+scan found, and the run exits 3 ([troubleshooting](troubleshooting.md)). A file Semgrep refuses as a
+target, such as one removed while the gate runs, is named the same way, and the rest of its batch is
+scanned again.
+
+A finding of SQL injection, command injection, path traversal or SSRF ends with the safe form in
+each language it was found in: `db.Query("... = $1", name)` for Go's SQL, for example. Each form
+is the line the rule's own samples (`agent/sast-samples`) mark as one it does not flag. An SSRF
+form fixes the host, and request data in the path still chooses the path and query on it, so each
+adds that the value is checked against an allow-list, and names the standard library's encoding
+where there is one.
 
 **How it is calibrated.** The [calibration corpus](development.md#the-calibration-corpus) holds the
 rules to known answers at pinned commits:
@@ -550,7 +638,12 @@ rules to known answers at pinned commits:
 
 Control: dep-audit (`osv-scanner`).
 
-**Blocks on:** high or critical CVEs; a manifest that declares dependencies with no lockfile the
+**Blocks on:** high or critical CVEs, one blocking line per vulnerable package, naming every
+advisory against it with its score and summary, whether the project declares the package itself,
+the files it was found in and the versions that fix it; the first line gives the total and dep-audit's
+guidance. A package in several lockfiles or manifests is one line, and an advisory against it is
+listed and counted once. A
+manifest that declares dependencies with no lockfile the
 scanner can read. A lockfile covers the manifest beside it, and one in a directory above it only
 where that directory names the manifest's as a member of its workspace: `workspaces` in its
 `package.json` or `packages` in `pnpm-workspace.yaml` for npm, yarn, pnpm and bun, and
@@ -717,7 +810,11 @@ applicable" for dependencies.
 Control: secret-guard (`gitleaks`).
 
 **Blocks on:** credentials hardcoded in any file; a credential-named value assembled from literals —
-split, joined, reversed, base64- or hex-encoded.
+split, joined, reversed, base64- or hex-encoded. One blocking line per file, naming every credential
+in it by line and rule, and marking the ones that matched only a heuristic rule; the first line also
+gives the total and secret-guard's remedy. Each credential is a `records` entry too
+(`secret:<rule>:<file>:<line>`). A hardcoded credential cannot be reviewed or put in the
+known-findings snapshot: it is moved out, or dismissed in `.gitleaksignore`.
 
 **Covers:** every file; assembly detection in Python, JavaScript/TypeScript, Go, Java, Ruby, C#,
 Rust, PHP, Kotlin.
@@ -813,7 +910,9 @@ Validator: `build_check`.
 Go is built in the official `golang` image for the `go` line of the root `go.mod` (and `go.work`):
 the newest Go release line when the line asks for that or an older one, and exactly the version it
 names when it asks for a newer one. A `go` line that is not a release number, or names a Go with no
-image, is a check that could not run. The project is mounted read-only and built in a copy, so
+image, is a check that could not run. The image is pulled only when this machine does not have it, so a
+tag such as `golang:1.27` stays at the patch release first pulled until you pull it again; a CI runner
+starts with no images and always pulls. The project is mounted read-only and built in a copy, so
 `go mod tidy` and `go build` write nothing into it. A copy that cannot be made whole, such as one with a
 file or directory the container cannot read, or a file that changes while it is copied, is a check that
 could not run: nothing is built ([troubleshooting](troubleshooting.md)). With a `go.work` at the root,

@@ -7,8 +7,8 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.21.1
-  terraform-guard  v1.2.0  node_modules @tjwitko/terraform-guard-mcp
+wolfproof 1.23.0
+  terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
   identity-guard   v1.0.5  node_modules @tjwitko/identity-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.21.1
-- uses: tjwitko/wolfproof@v1.21.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.0
+- uses: tjwitko/wolfproof@v1.23.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.21.1
+npm install --save-dev github:tjwitko/wolfproof#v1.23.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -1654,9 +1654,9 @@ One finding can go: a helper that overwrites its parameter before the sink (`cmd
 `os.system(cmd)`) was summarised as one that injects it, and a call to it with request data blocked. It
 no longer does. None of the 34 projects had one.
 
-### After v1.21.1
+### In v1.22.0
 
-**After v1.21.1: test suites and Go modules below the root are found and run there.** The `tests`
+**In v1.22.0: test suites and Go modules below the root are found and run there.** The `tests`
 check looked for `go.mod`, `pom.xml`, `build.gradle`, `package.json`, `Cargo.toml`, `composer.json`
 and `Gemfile` only at the root, so a project that keeps its services in directories of their own was
 exit 3 on every run: "the tests are Go and there is no go.mod", "there is no pom.xml or build.gradle".
@@ -1687,7 +1687,7 @@ after another, so the longest a `tests` check can take grows with the number of 
 twelve Gradle builds below the root, as ktor-samples has, can take up to 24 minutes where it took at
 most two. Set the limit lower, or give CI's job a timeout of its own, if that is too long.
 
-**After v1.21.1: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
+**In v1.22.0: a Jinja or Django template named `.js` is no longer a syntax error.** `build_check`
 ran `node --check` on every `.js` file, and a template's `{% … %}` tags fail it. pyload's themes keep
 ten such files under `templates/js/`, and the project blocked on them on every commit; the only way
 past was a fixture marker, which takes the directory out of every check. A file under a `templates/`
@@ -1695,7 +1695,7 @@ directory that `node --check` fails at a template statement tag is now named in 
 syntax-checked, and does not block; one that fails anywhere else is still a syntax error. On pyload the ten are named and its other nine `.js` files are
 checked and pass.
 
-**After v1.21.1: the pre-commit hook lets through, with a warning, a commit that part of the gate
+**In v1.22.0: the pre-commit hook lets through, with a warning, a commit that part of the gate
 this machine lacks could not check.** Under `--pre-commit`, which only the hook passes, a run where
 the only parts that could not run are ones this machine does not have (a scanner, toolchain or test
 runner not installed; the list is in [configuration.md](configuration.md#the-pre-commit-hook)) and
@@ -1704,16 +1704,199 @@ and catches it: the Action, the stanza's command and factory mode exit 3 on the 
 report's verdict does not move: `exitCode` stays 3, with `incomplete: true` and its could-not-run
 list, and the new `processExit: 0` and `localWarning: true` say what the hook's process returned.
 Every report now carries `processExit`, equal to `exitCode` except in that case. Only the git hook
-passes `--pre-commit`; CI must not, and the gate warns on stderr when it runs with `CI` or
-`GITHUB_ACTIONS` set. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
+passes `--pre-commit`; CI must not, and where `CI` or `GITHUB_ACTIONS` is set the gate ignores the
+flag for the verdict, exits 3 as CI does, and says so on stderr. The AGENTS.md stanza gains a paragraph telling the agent that a `WARNING` from
 the hook is not a clean commit; `init --upgrade` writes it. Still
 blocked in the hook with exit 3, as in CI: everything else that could not run (a file too large to
 read, a scan that timed out, a suite that did not finish, a check that crashed, a control the
-project's configuration names), a blocking finding, a configuration the gate could not read, and a
+project's configuration names that did not run or answered with anything the gate could not use), a blocking finding, a configuration the gate could not read, and a
 gate that failed or is not installed. `--pre-commit --factory` is now a usage error. No hook needs replacing:
 the gate decides, and `init --upgrade` only refreshes the hook's comment.
 
-**After v1.21.1: Java routes take their class's path, and each Spring Security filter chain is read
+**In v1.22.0: a blocking finding says how to fix it in the project's own language and
+framework.** Text only: no verdict, count or exit code moves. A SQL injection, command injection,
+path traversal or SSRF finding ends with the safe form in each language it was found in, taken from
+the rules' own samples; an SSRF form adds that the value in the path is checked against an
+allow-list. A dependency finding ends with the version that fixes each package, and a
+secret finding with each credential's file and line and secret-guard's remedy: both were cut off
+before, where the control's answer ran past 1,200 characters. The authentication finding names the
+form for Gin, Echo, chi or gorilla/mux, or plain `net/http`, where it named Go middleware in
+general, and says the check in a handler verifies the credential; for Java it names the
+`SecurityFilterChain` rule that covers the route; for Express it says app-wide middleware goes
+before the routes and routers it covers; and for Flask it says a check at the top of the view
+confirms the caller is signed in or their credential verifies. A reader matching the old wording of
+those four lines will need to change.
+
+**In v1.22.0: `init` writes what the gate blocks on into the AGENTS.md stanza.** A section,
+"What the gate blocks on here", ends the stanza: authentication, injection, credentials and
+dependencies, each with the forms it accepts in the languages and frameworks `init` finds in the
+project, the same forms the findings name. A project with no source yet gets the rules without
+forms. `init --upgrade` writes it into an existing stanza, and writes it again after a language is
+added. A copy of the template used elsewhere has a new `{{RULES}}` placeholder to fill or remove.
+
+**In v1.22.0: a symbolic link no longer stops the injection check.** The gate gives Semgrep each
+file by name, and Semgrep refuses a target that is itself a symbolic link ("Invalid scanning root …
+is a symbolic link"). One such file failed the whole call, so a project with a single symlinked
+source file was exit 3, "nothing was checked for injection", with no finding from any file. A file
+deleted while the gate ran did the same. Now a link to a file in the project, named as code, is
+scanned as that file, once, and a finding is reported there. A link into `node_modules`, `vendor` or a
+declared fixture counts the same way, so the linked file can block. A link to a file outside the
+project, or to one not named as code, is named on its own line as not checked, and the run still
+exits 3 on it alone. A file Semgrep refuses for any other reason is named the same way, and the rest
+of the project is scanned. A symbolic link to a directory is still not walked.
+
+| The project | v1.21.1 | now |
+|---|---|---|
+| `link.py -> app.py` beside `app.py` | **exit 3**, nothing checked for injection | `app.py` scanned once; its findings block |
+| `lib.py -> node_modules/x/lib.py` | **exit 3** | the linked file is scanned and reported at `node_modules/x/lib.py` |
+| `shared.py -> /elsewhere/shared.py` | **exit 3**, nothing checked | **exit 3**, `shared.py` named; the rest scanned and reported |
+| `public/sw.js -> packs/sw.js`, with `packs/` not built (mastodon) | skipped | skipped |
+
+A project that was exit 3 here can now pass, or block on what the scan finds.
+
+### In v1.22.1
+
+**In v1.22.1: a Terraform root whose `terraform init` this machine could not run is exit 3,
+naming the host and the fix.** A configuration whose modules or providers come from a private
+registry or mirror (an internal Artifactory, say) cannot be initialised on a machine with no token
+for that host. terraform-guard v1.2.0 left an empty `.terraform` behind, skipped init on the next
+call, and reported validate's "Module not installed" or "there is no package for … cached in
+.terraform/providers"; the gate printed that as a finding, one per root, and it read as a schema
+error in the project's own files. The pin moves to terraform-guard v1.3.0, which reports a failed
+init as init's failure: what could not be fetched, from which host, and whether the cause is this
+machine's (a credential, an untrusted certificate, no route) or the configuration's. The gate reads
+it:
+
+| `terraform init` failed because | v1.22.0 | now |
+|---|---|---|
+| the host wants a token (401, 403, "requires authentication credentials", a `git::` source asking for a username) | **exit 1**, validate's error as a finding, per root | **exit 3**, one line per host naming every root behind it and `TF_TOKEN_<host>` or a `credentials` block to set |
+| this machine does not trust the host's certificate | **exit 1**, as above | **exit 3**, naming the host and the trust store |
+| the host cannot be reached | **exit 1**, as above | **exit 3**, naming the host |
+| the version asked for does not exist | **exit 1** | **exit 1**, init's own error |
+| a reason terraform-guard does not name | **exit 1** | **exit 1** |
+
+What terraform-guard's source scan finds in the same root is still reported, as it needs no init.
+The line is not one the local pre-commit hook warns past: the project chooses its module sources, and
+one pointed at a host nobody can reach would otherwise pass the hook. Run where the host is reachable
+with the token set, or in CI with it set as a secret. Proxy and CA variables (`HTTPS_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE` and their kin) and `SSH_AUTH_SOCK` now reach `terraform`, so a machine
+that reaches its registry through a proxy can initialise from the gate as it does from a shell.
+
+### In v1.23.0
+
+**In v1.23.0: `.use(...)` authentication middleware counts for the routes registered after it.**
+In JavaScript and TypeScript, a route counts as protected by `app.use(requireAuth)`, `router.use(...)`
+or a path-scoped `app.use('/api', requireAuth)` only when the middleware is registered before the
+route, on the route's object or on every object its router is mounted on, as Express, Koa and Hono
+run it. The finding's note says where: "authentication middleware registered before it
+(server.js:12)". [What it checks](checks.md) lists what is followed (mounts across files,
+`require('./routes')(app)`, koa-mount, Hono's `app.route`, the order in which the app's file loads
+others) and what is not (a router mounted from a computed path gets no credit), and which names count
+as authentication middleware: one that says it checks a request and nothing else (`requireAuth`,
+`authMiddleware`, `jwtAuth`, `authenticateToken`, `verifyToken`), not a rate limiter for the sign-in
+routes (`authLimiter`), a function that reads who is signed in (`attachAuthUser`), a member that sets
+it up (`auth.initialize()`, `auth.session()`), a session or token named for authentication
+(`authSession`, `authToken`), or a member of an object that gathers routers (`routes.auth`). A name
+imported or destructured first in a `.use` of two or more arguments (`app.use(admin, requireAuth)`)
+is a path that cannot be read, unless it is middleware. A NestJS route counts for an authentication
+`app.use(...)` with no path on the app `NestFactory.create(...)` makes, on every such app where there
+are more than one (not counting an app made in a test file such as `test/app.e2e-spec.ts`), registered before that app's first `listen(...)` or `init(...)`; a Fastify route,
+or one in a file that imports Fastify or NestJS alongside express, for one with no path on its own
+instance, registered before it. A route served without a framework is not credited by `.use`.
+
+A project whose routes are declared or mounted before its authentication middleware can now block.
+Against v1.22.1, 275 of the 3,724 routes on the calibration projects go from protected to open, all
+in the five projects below, and none from open to protected. Each of the five has one more blocking
+finding. Four of them were already blocked, so one verdict moves, hono-examples, to blocked:
+
+| Project | Now open | Why |
+|---|---|---|
+| hono-examples | 37 | only `/auth/*` is behind `basicAuth` |
+| juice-shop | 183 | 4 upload routes in `server.ts` declared before its first authentication `.use`; 97 in `data/static/codefixes/`, snippets of `server.ts`; 82 whose only `.use` before them is `verify.jwtChallenges()` or `security.updateAuthenticatedUsers()`, which watch for solved challenges and record who is signed in, and call `next()` for every request |
+| mcp-sdk | 29 | example servers' routes with no authentication middleware (the branches without OAuth), and the OAuth `authorize` and metadata handlers |
+| outline | 23 | public pages (`/s/:shareId`, `/static`, `/locales`, embeds, sitemap, robots), `/_health`, 405 and 404 answers, OAuth `/revoke`, a client call read as a route, and one `PUT` whose middleware is on its fifth line |
+| mastodon | 3 | the streaming health route, registered on the app while the authentication is on the API router, and two mock-service-worker handlers in `app/javascript/testing/` |
+
+**In v1.23.0: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
+call in a string or a template's text, such as `'Paths.get("/srv/uploads", name)'` in a table of
+examples, is not a route, and a `.use(...)`, a setup call or a NestJS app there registers nothing.
+A template's `${...}` is still code. A comment or a regular expression in a route's or a `.use`'s
+arguments is stepped over, so a quote in one opens nothing and a route's middleware is read to the end
+of its own call. No calibration route moves; this repository's own fix-hint table held the one route
+it took away.
+
+**In v1.23.0: a JavaScript comment is not read as code wherever it starts on its line.** A comment
+after code, or a block comment opened after code, is blanked as a comment that starts its line is: a
+`.use(...)` or a route there registers nothing, and a word there is not a route's middleware. One
+calibration route moves, in Express's own tests: `GET /account/edit` read as protected by the word
+"authenticated" in `// faux authenticated user`, and is now open.
+
+**In v1.23.0: a could-not-run line about this machine says so, and what to install.** A line
+about a part of the gate this machine lacks (Docker for the Go build, Semgrep, gitleaks, a test
+runner, and the others the pre-commit hook warns past) is followed by "on this machine, not in the
+project", what to install where the line does not already say, and "Do not change the project to
+get past this line." The note is in `couldNotRunAdvice` in the JSON, which the Action prints too, so
+CI says what the CLI says. The `AGENTS.md` section `wolfproof init` writes gains a paragraph telling
+an agent to tell the user what to install and leave the code alone. Run `wolfproof init --upgrade`
+to get it. Two lines also say what to do. Go files in no module name the change to make. A pull of
+the Go image that failed because Docker's daemon is not running says to start it. Nothing that
+blocks, counts or exits changes.
+
+**In v1.23.0: the run ends with a summary table, one row per check.** Each row says what the
+check came to (blocking, could not run, clean, or not applicable) and how many lines of each kind it
+wrote above; the checks that wrote nothing share one row. The same rows are `summary` in the JSON,
+and the Action prints the table in the log and writes it to the job's summary page. The `AGENTS.md`
+section `wolfproof init` writes now asks an agent to report the result as one table with a row per
+blocking finding and per line that could not run, with its own reading of each (real, likely false
+positive, or unsure, quoting the code), and to name `wolfproof review` or the opt-out comment as the
+way to record a false positive rather than changing the code. Run `wolfproof init --upgrade` to get
+it. Every line the table counts is still printed above it, and nothing that blocks, counts or exits
+changes.
+
+**In v1.23.0: the secret scan names every credential it found, one blocking line per file.**
+Before, every credential was one blocking line holding the first 1,200 characters of secret-guard's
+answer and at most fifteen locations: a project with 153 credentials showed fifteen, and nothing
+listed the rest. Now each file with a credential is its own line, naming each credential's line and
+rule and marking the ones that matched only a heuristic rule, and the first line gives the total
+and secret-guard's remedy. `BLOCKING` counts files with credentials where it counted 1, and each
+credential is a `records` entry (`secret:<rule>:<file>:<line>`). What blocks and the exit code do
+not change. The `AGENTS.md` section says a credential has no review and that dismissing one in
+`.gitleaksignore` is the user's to do; `wolfproof init --upgrade` gets it.
+
+**In v1.23.0: the dependency scan names every vulnerable package, one blocking line each.**
+Before, the lockfile scan's findings were one blocking line holding the first 1,200 characters of
+dep-audit's answer and the fixed versions of fifteen packages, and the lines for a `package.json`
+with no lockfile, NuGet references and pins osv-scanner does not read named fifteen findings each.
+Now each vulnerable package is its own line: every advisory against it with its score and summary,
+whether the project declares it, the files it was found in, and the versions that fix it. A package
+in several lockfiles or manifests is one line, and an advisory against it is listed and counted once,
+where a package in two lockfiles was counted twice. The first line gives the total and the scan's
+advice. `BLOCKING` counts vulnerable packages
+where it counted one line per scan; each finding was already a `records` entry. What blocks and
+the exit code do not change.
+
+**In v1.23.0: the Go build pulls its image only when this machine does not have it.** It
+pulled on every run, and a pull asks the registry even for an image already here. On Docker Desktop
+that goes through the credential helper, which can wait on a dialog nobody sees, so every Go build
+sat out `WOLFPROOF_DOCKER_TIMEOUT_MS` and could not run, with the image on the machine. Now the
+gate asks Docker for the image first (`docker image inspect`) and pulls only when it is missing. A
+tag such as `golang:1.27` stays at the patch release first pulled until you `docker pull` it again;
+a CI runner starts with no images, so in CI nothing changes. A Docker that stops answering when
+asked for the image is could-not-run, "…while looking for golang:… on this machine". What blocks,
+counts or exits does not change.
+
+**In v1.23.0: a constant in capitals first in a `.use(...)` is middleware when it is authentication
+middleware.** In JavaScript and TypeScript, `app.use(JWT_AUTH, router)` and `app.use(AUTH_GUARD,
+router)`, where the constant is made by authentication middleware, imported from a package under a
+name of more than one word, or a function another file exports, count for the router's routes as
+`app.use(jwtAuth, router)` does. A name written like a path's is middleware when it is a router or a
+function another file exports, of any case (`adminRoute`). A path constant (`API_PREFIX`,
+`AUTH_PATH`), one word in capitals (`AUTH`, `JWT`) and a constant made by other middleware are still
+read as paths. No calibration route moves.
+
+### After v1.23.0
+
+**After v1.23.0: Java routes take their class's path, and each Spring Security filter chain is read
 on its own.** A class-level `@RequestMapping` was reported as a route of its own, and the routes in
 the class were reported without its path, so a security rule for `/identity/api/v2/**` never matched
 them. A mapping written with `path =`, or with no path, was not read at all. And a configuration
@@ -1722,7 +1905,7 @@ nothing, so every route was reported open. Now each route's full path is matched
 every filter chain, in order, and a route counts as protected when every chain that can take it
 requires authentication for it.
 
-| The project (calibration) | v1.21.1 | now |
+| The project (calibration) | v1.23.0 | now |
 |---|---|---|
 | WebGoat: two applications, each with a chain requiring authentication after a permitted list | 193 routes, 189 open | 245 routes, 7 open: the paths the two configurations permit |
 | spring-realworld: `@RequestMapping(path = ...)` and `@GetMapping` with no path | 0 routes | 19 routes, 7 open: the reads, sign-up and sign-in it permits; **blocked**, as its Kotlin port is |

@@ -188,7 +188,7 @@ test("a dependency scan of the root is judged as before: clean passes, findings 
     assert.ok(!clean.couldNotRun.some((c) => c.startsWith("check_dependencies")), JSON.stringify(clean.couldNotRun));
     const found = await validateProject(dir, depAuditReturning({ directory: dir, scanned: true, findings: [FINDING] }), "");
     assert.equal(depFailures(found).length, 1);
-    assert.match(depFailures(found)[0], /^check_dependencies: 1 finding\(s\) at or above high severity/);
+    assert.match(depFailures(found)[0], /^check_dependencies: lodash@4\.17\.4: 1 advisory — GHSA-x\.[^\n]*\n1 finding\(s\) at or above high severity, in 1 package\(s\)/);
   });
 });
 

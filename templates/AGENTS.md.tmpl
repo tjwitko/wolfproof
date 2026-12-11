@@ -7,6 +7,13 @@ This repository has a security gate. Run it before you say the work is done:
 Exit 0 means nothing is blocking. Exit 1 means something is. Exit 3 means part of the gate could
 not run, which is not the same as passing.
 
+**A could-not-run line says whose it is.** A line followed by "on this machine, not in the project"
+is about a tool this machine lacks. Tell the user what to install, as the line says, and do not
+change the project to get past it: no deleted or moved files, no edited configuration. Any other
+could-not-run line says what to do. Where that is a change to the project, such as a file too large
+to read or Go files in no module, make it as you would fix a finding. Where it is something on this
+machine, such as a Docker daemon that is not running, tell the user.
+
 **A `WARNING` from the pre-commit hook is not a clean commit.** The git pre-commit hook runs the
 gate with `--pre-commit`, and there, when part of the gate could not run and nothing that ran
 blocks, it prints a `WARNING` and lets the commit through. CI runs the gate without that flag and
@@ -43,6 +50,26 @@ than removing the finding. Prose in a document the gate does not read is not an 
 where the rule cannot apply, never where the fix is merely inconvenient — a reason that is not true
 of this project is worse than the finding it hides.
 
+**Report the result to the user as one table.** The gate ends with a `SUMMARY` table, one row per
+check. Below it, give one row per blocking finding and per line that could not run:
+
+| Check | Finding (file:line) | Real or false positive? | Why | Next step |
+|---|---|---|---|---|
+
+Take the rows from the `BLOCKING` list, or from `records` in the `--json` output, which gives each
+finding's check, file and line. "Real or false positive?" is your reading: real, likely false
+positive, or unsure. Put the code that decides it in "Why", quoted, not paraphrased. For a line
+that could not run, write "on this machine" or "in the project" there instead, as the line says.
+
+A finding you read as a false positive still blocks, and stays in the table. Do not change the code
+only to make it go away. Where the gate offers a way to record the decision, name it as the next
+step: `wolfproof review . <id> --reason "..."` for an injection or authentication finding (the
+output says when there are any), or, for workload identity, the opt-out comment shown above.
+The user decides; the record keeps the reason, and later runs list the finding as reviewed.
+A hardcoded credential has no review: the secret scan prints one line per file, and a file's
+credentials can share one row. Dismissing one as a false positive is the user's to do, in
+`.gitleaksignore` as the scan's remedy says; do not write that file yourself.
+
 **End your summary with what the gate did not establish.** Before anything else you say about the
 result, list every check that reported "did NOT run", "NOT EXECUTED", or "not checked", and every
 blocking finding you are leaving. Exit 0 means nothing is blocking — not that everything was
@@ -52,3 +79,5 @@ Do not describe the work as complete, production-ready, or fully validated unles
 check and all of them passed. If some checks could not run, the accurate sentence names them: "the
 gate reports no blocking findings; the test suite could not be executed here, so nothing establishes
 that it passes." A reader who is not looking at the gate output has only your summary to go on.
+
+{{RULES}}

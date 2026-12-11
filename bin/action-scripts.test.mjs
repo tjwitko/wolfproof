@@ -75,6 +75,65 @@ test("the renderer prints the dependency rule's lines, the same as the CLI", asy
   assert.deepEqual(printed, dependencyLines(dependencies));
 });
 
+// The note under a could-not-run line about this machine is in the JSON, so CI prints the words the
+// CLI prints; and a document from before the field (no couldNotRunAdvice) still renders its lines.
+test("the renderer prints the note under a could-not-run line about this machine, the same as the CLI", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { couldNotRunAdvice } = await import("../lib/could-not-run-classes.mjs");
+  const gate = asReceived(steps.find((s) => s.id === "gate").run);
+  const body = [...gate.matchAll(/node -e '([^']*)'/g)].map((m) => m[1]).find((b) => b.includes("r.controls"));
+  const docker = "build_check: docker is not installed or not on PATH, so the Go build did not run.";
+  const big = "source_files: 1 code file was not read by any check, because it is larger than 512 KB: server.js";
+  const render = (doc) => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "wp-render-")), "result.json");
+    writeFileSync(file, JSON.stringify({ controls: [], validatorsRun: [], findings: [], advisories: [], blocking: 0, ...doc }));
+    const r = spawnSync(process.execPath, ["-e", body, file], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.split("\n");
+  };
+  const lines = render({ couldNotRun: [docker, big], couldNotRunAdvice: [docker, big].map((l) => couldNotRunAdvice(l)) });
+  const i = lines.indexOf(`COULD NOT RUN : ${docker}`);
+  assert.ok(i >= 0, lines.join("\n"));
+  assert.equal(lines[i + 1].trim(), couldNotRunAdvice(docker).note);
+  const j = lines.indexOf(`COULD NOT RUN : ${big}`);
+  assert.ok(j >= 0 && !/on this machine/.test(lines[j + 1] || ""), lines.join("\n"));
+  const old = render({ couldNotRun: [docker] });
+  assert.ok(old.includes(`COULD NOT RUN : ${docker}`), old.join("\n"));
+});
+
+// The summary table: the Action prints it with the CLI's own code, loaded from where the Action is
+// installed, and writes it to the job summary as Markdown.
+test("the renderer prints the summary table as the CLI does, and writes it to the job summary", async () => {
+  const { mkdtempSync, writeFileSync, readFileSync: read } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { summaryRows, summaryLines, summaryMarkdown } = await import("../lib/summary.mjs");
+  const gate = asReceived(steps.find((s) => s.id === "gate").run);
+  const body = [...gate.matchAll(/node -e '([^']*)'/g)].map((m) => m[1]).find((b) => b.includes("r.controls"));
+  const rows = summaryRows({ ran: ["authentication", "immutability", "tests"], failures: ["authentication: a"], advisories: ["tests: b"] });
+  const dir = mkdtempSync(path.join(tmpdir(), "wp-render-"));
+  const file = path.join(dir, "result.json");
+  const stepSummary = path.join(dir, "summary.md");
+  writeFileSync(stepSummary, "");
+  writeFileSync(file, JSON.stringify({ controls: [], validatorsRun: [], findings: [{ message: "authentication: a" }], advisories: [{ message: "tests: b" }], blocking: 1, summary: rows }));
+  const actionPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const r = spawnSync(process.execPath, ["-e", body, file], { encoding: "utf8", env: { ...process.env, GITHUB_ACTION_PATH: actionPath, GITHUB_STEP_SUMMARY: stepSummary } });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trimEnd().split("\n");
+  const at = lines.lastIndexOf("SUMMARY");
+  assert.ok(at > 0, r.stdout);
+  assert.deepEqual(lines.slice(at), summaryLines(rows));
+  assert.equal(read(stepSummary, "utf8"), `### wolfproof\n\n${summaryMarkdown(rows)}`);
+  // A document from before the field prints no table, and nothing fails.
+  writeFileSync(file, JSON.stringify({ controls: [], validatorsRun: [], findings: [], advisories: [], blocking: 0 }));
+  const old = spawnSync(process.execPath, ["-e", body, file], { encoding: "utf8", env: { ...process.env, GITHUB_ACTION_PATH: actionPath } });
+  assert.equal(old.status, 0, old.stderr);
+  assert.doesNotMatch(old.stdout, /SUMMARY/);
+});
+
 // A file's name is the repository's text. One with a newline and two colons in it does not get to
 // start a line of the log, where the runner would read a workflow command.
 test("no line the renderer prints starts a workflow command, whatever a file is called", async () => {

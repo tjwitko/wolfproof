@@ -52,7 +52,7 @@ For the Action, see [Action reference → Environment](action-reference.md#envir
 | | |
 | --- | --- |
 | `.mcp.json` | the four controls, with absolute entry points and the project as their scan root |
-| `AGENTS.md` | the gate stanza (the agent instructions in [`templates/AGENTS.md.tmpl`](../templates/AGENTS.md.tmpl)), with `{{VALIDATE_COMMAND}}` filled in |
+| `AGENTS.md` | the gate stanza (the agent instructions in [`templates/AGENTS.md.tmpl`](../templates/AGENTS.md.tmpl)), with `{{VALIDATE_COMMAND}}` filled in, and `{{RULES}}` with what the gate blocks on and the forms each rule accepts in the languages and frameworks found in the project |
 | `.git/hooks/pre-commit` | with `--hook`: runs the gate and blocks the commit unless it exits 0 |
 
 An existing `.mcp.json` is merged into, not replaced — your own servers survive, and a control you
@@ -90,22 +90,24 @@ blocking finding still blocks, beside anything that could not run (exit 3, as be
 The parts this machine lacks are: python3, ruff, semgrep, gitleaks, osv-scanner, terraform, CodeQL
 (or its query suites, or Swift analysis off macOS), Trivy, Docker for the Go build, a test runner
 (pytest, go, Maven, Gradle, the .NET SDK, cargo, php, Ruby's), terraform-guard's resource census, a
-`WOLFPROOF_TEST_TIMEOUT` that is not a whole number of seconds, a control whose result does not say
-which directory it scanned, and a control the gate could not resolve or run from an environment
-variable, its own install or a sibling checkout. Everything else that could not run blocks in the
+`WOLFPROOF_TEST_TIMEOUT` that is not a whole number of seconds, a control the gate resolved itself
+whose result does not say which directory it scanned, and a control the gate could not resolve or
+run from an environment variable, its own install or a sibling checkout. Everything else that could not run blocks in the
 hook with exit 3, as it does in CI: a file the checks could not read (too large, unreadable, a
 directory that could not be listed), a scan that timed out or was killed, a suite that did not
 finish or failed before any test ran, a project's own runner that could not be started, a check that
-crashed, a control the project's configuration names (`controls.<name>`) that did not run, and a
-configuration the gate could not read. The project can bring each of those about. A reason the gate
+crashed, a control the project's configuration names (`controls.<name>`) that did not run or
+answered with anything the gate could not use, including a line about a part this machine lacks
+(gitleaks not installed), since the control that says so is one the project chose, and a configuration the gate could not read. The project can bring each of those about. A reason the gate
 has no class for blocks too. `--pre-commit` with `--factory` is a usage error.
 
 Only the git pre-commit hook that `wolfproof init --hook` writes passes `--pre-commit`. The command
 in the AGENTS.md stanza, which an agent runs, does not, and the stanza tells the agent that a
 `WARNING` from the hook means CI will exit 3. **`--pre-commit` is for that hook alone: a CI workflow
-must not pass it.** A workflow is the project's own file, so nothing stops one from doing so; the
-gate prints a warning on stderr when `--pre-commit` runs with `CI` or `GITHUB_ACTIONS` set, and does
-not change the exit for it, since those variables are the project's to set as well.
+must not pass it.** A workflow is the project's own file, so nothing stops one from passing it. Where
+`CI` or `GITHUB_ACTIONS` is set, the flag does not change the verdict: a check that could not run
+exits 3, as in CI, and the gate says on stderr that it ignored the flag. It is not a usage error, so
+a service that runs the pre-commit hook in CI gets CI's verdict.
 
 ## Reviewed findings
 
@@ -496,4 +498,19 @@ blocking findings a review could name, the ones `wolfproof review` lists as `BLO
 snapshot it came from, and for a `package.json` with no lockfile the packages it declares
 (`declared`). `records` has one entry per finding with an ID — `id`, `check`, `file`,
 `line` (null when the finding has no line), `blocking`, `known` and `reviewed` — so a tool can match
-findings to the lines a change touched. A finding without an ID is only in `findings`.
+findings to the lines a change touched. A finding without an ID is only in `findings`. Each
+hardcoded credential has one (`secret:<rule>:<file>:<line>`), which no review or snapshot accepts.
+
+`summary` has one row per check that ran, wrote a line, or had nothing to examine: `check` (its ID),
+`name` (as printed), `result` (`BLOCKING`, `COULD NOT RUN`, `CRASHED`, `clean` or `not
+applicable`), `detail`, and the counts behind them: `blocking`, `couldNotRun`, `onThisMachine`,
+`advisory`, `reviewed`, `known`, and `parts` (a check run once per Terraform root counts each). The
+counts add up to the lists: each blocking line, advisory and could-not-run line is on exactly one
+row. The CLI prints the same rows last, with the checks that wrote nothing folded into one line.
+
+`couldNotRunAdvice` has one entry per `couldNotRun` line, in the same order: the `line`,
+`onThisMachine` (true when it is about a part of the gate this machine lacks, the lines the
+pre-commit hook warns past), its `class`, the `fix` to install it where the line does not already
+say, and the `note` the gate prints under it. A line about a control the project's own
+configuration names is never `onThisMachine`, whatever it says. An agent reading the JSON can tell
+"install something here" from "change the project" by this field, without matching the text.
