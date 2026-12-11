@@ -5,6 +5,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { checkAuthentication, authenticationFailures, leakyCredentialCheck, isProbeRoute, credentialComparisons } from "./authentication.mjs";
+import { javaMappings } from "./auth-spring.mjs";
 
 // These fixtures often carry more than one real defect -- a credential compared with `!=` against
 // an unset env var is BOTH vacuous and timing-unsafe. Asserting on totals would make every test
@@ -720,6 +721,35 @@ public class SecurityConfig {
   ]) {
     const report = run({ "src/main/kotlin/Api.kt": kotlinController, "src/main/kotlin/SecurityConfig.kt": "@Configuration\nclass SecurityConfig {\n" + config + "}\n" }, checkAuthentication);
     assert.deepEqual(routesOf(report), { "GET /api/public/tags": null, "POST /api/articles": null }, config);
+  }
+});
+
+test("java: a block comment ends at its first */, so a path with /* in it hides nothing after it", () => {
+  // Read alone: a Javadoc naming a pattern does not swallow the mapping below it.
+  const controller = '@RestController\npublic class Api {\n  /** Handles /api/* requests */\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n}\n';
+  assert.deepEqual(javaMappings(controller).map((m) => `${m.method} ${m.route}`), ["DELETE /api/users/{id}"]);
+  // In a project: a comment after code on its line, before a chain that opens everything. Swallowed,
+  // the chain was lost and the route counted as protected by the other one.
+  const chain = (name, order, comment, access) => `@Configuration
+@Order(${order})
+public class ${name} {
+  private static final int ORDER = ${order}; ${comment}
+  @Bean
+  public SecurityFilterChain chain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth.anyRequest().${access}()).build();
+  }
+}
+`;
+  for (const comment of ["/* the console: /h2-console/* */", "/** Handles /api/* requests */", ""]) {
+    assert.deepEqual(
+      javaRoutes({
+        "src/Strict.java": chain("Strict", 2, "", "authenticated"),
+        "src/Open.java": chain("Open", 1, comment, "permitAll"),
+        "src/Api.java": '@RestController\npublic class Api { // users\n  @DeleteMapping("/api/users/{id}") /* by id: /api/users/* */\n  public void delete() {}\n  @GetMapping("/api/users")\n  public void list() {}\n}\n',
+      }),
+      ["DELETE /api/users/{id} open", "GET /api/users open"],
+      comment
+    );
   }
 });
 

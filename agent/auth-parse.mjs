@@ -198,6 +198,57 @@ function skipKotlinString(text, i) {
   return n;
 }
 
+// Java's comments and strings blanked, as maskKotlin does Kotlin's, with Java's rules: a block comment
+// ends at its first `*/` (`/** Handles /api/* requests */` does not nest), a string has no templates,
+// and a text block runs from `"""` to `"""`.
+export function maskJava(text) {
+  const out = text.split("");
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end < 0 ? n : end;
+      blank(out, i, stop);
+      i = stop;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end < 0 ? n : end + 2;
+      blank(out, i, stop);
+      i = stop;
+      continue;
+    }
+    if (c === '"') {
+      const block = text.startsWith('"""', i);
+      let k = i + (block ? 3 : 1);
+      while (k < n) {
+        if (text[k] === "\\") { k += 2; continue; }
+        if (block ? text.startsWith('"""', k) : text[k] === '"' || text[k] === "\n") break;
+        k++;
+      }
+      const end = block && k < n ? k + 2 : k;
+      blank(out, i + 1, Math.min(end, n));
+      i = end + 1;
+      continue;
+    }
+    if (c === "'") {
+      let k = i + 1;
+      k += text[k] === "\\" ? 2 : 1;
+      while (k < n && k < i + 10 && text[k] !== "'" && text[k] !== "\n") k++;
+      if (text[k] === "'") {
+        blank(out, i + 1, k);
+        i = k + 1;
+        continue;
+      }
+    }
+    i++;
+  }
+  return out.join("");
+}
+
 export function maskKotlin(text) {
   const out = text.split("");
   const n = text.length;

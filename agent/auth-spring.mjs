@@ -15,7 +15,7 @@
 // when they cannot be read. Which chain Spring picks first is not read, which is why all of them have
 // to agree.
 
-import { lineAt, matchClose, splitTopLevel, literalsIn, maskKotlin, blank } from "./auth-parse.mjs";
+import { lineAt, matchClose, splitTopLevel, literalsIn, maskJava, blank } from "./auth-parse.mjs";
 import { securityRules, securityRuleFor, antToRegex } from "./authentication-kotlin.mjs";
 
 const MAPPING = /@(?:[\w.]*\.)?(Get|Post|Put|Patch|Delete|Request)Mapping\b/g;
@@ -26,7 +26,7 @@ let memo = { texts: null, index: null };
 
 function index(texts) {
   if (memo.texts === texts) return memo.index;
-  const files = texts.map((text) => ({ text, masked: maskKotlin(text) }));
+  const files = texts.map((text) => ({ text, masked: maskJava(text) }));
   const value = { files, byText: new Map(files.map((f) => [f.text, f])), chains: springChains(files) };
   memo = { texts, index: value };
   return value;
@@ -103,7 +103,7 @@ function joinPath(prefix, path) {
 
 // The routes a Java file declares, each { method, methodSpec, route, start, end, line }.
 export function javaMappings(text, texts = [text]) {
-  const file = index(texts).byText.get(text) || { text, masked: maskKotlin(text) };
+  const file = index(texts).byText.get(text) || { text, masked: maskJava(text) };
   const { masked } = file;
   const types = [];
   const members = [];
