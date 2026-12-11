@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.22.1
+wolfproof 1.23.0
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.22.1
-- uses: tjwitko/wolfproof@v1.22.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.0
+- uses: tjwitko/wolfproof@v1.23.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.22.1
+npm install --save-dev github:tjwitko/wolfproof#v1.23.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -1782,9 +1782,9 @@ with the token set, or in CI with it set as a secret. Proxy and CA variables (`H
 `NO_PROXY`, `SSL_CERT_FILE` and their kin) and `SSH_AUTH_SOCK` now reach `terraform`, so a machine
 that reaches its registry through a proxy can initialise from the gate as it does from a shell.
 
-### After v1.22.1
+### In v1.23.0
 
-**After v1.22.1: `.use(...)` authentication middleware counts for the routes registered after it.**
+**In v1.23.0: `.use(...)` authentication middleware counts for the routes registered after it.**
 In JavaScript and TypeScript, a route counts as protected by `app.use(requireAuth)`, `router.use(...)`
 or a path-scoped `app.use('/api', requireAuth)` only when the middleware is registered before the
 route, on the route's object or on every object its router is mounted on, as Express, Koa and Hono
@@ -1817,7 +1817,7 @@ finding. Four of them were already blocked, so one verdict moves, hono-examples,
 | outline | 23 | public pages (`/s/:shareId`, `/static`, `/locales`, embeds, sitemap, robots), `/_health`, 405 and 404 answers, OAuth `/revoke`, a client call read as a route, and one `PUT` whose middleware is on its fifth line |
 | mastodon | 3 | the streaming health route, registered on the app while the authentication is on the API router, and two mock-service-worker handlers in `app/javascript/testing/` |
 
-**After v1.22.1: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
+**In v1.23.0: a JavaScript route or `.use(...)` written in a string is not read.** A route-shaped
 call in a string or a template's text, such as `'Paths.get("/srv/uploads", name)'` in a table of
 examples, is not a route, and a `.use(...)`, a setup call or a NestJS app there registers nothing.
 A template's `${...}` is still code. A comment or a regular expression in a route's or a `.use`'s
@@ -1825,13 +1825,13 @@ arguments is stepped over, so a quote in one opens nothing and a route's middlew
 of its own call. No calibration route moves; this repository's own fix-hint table held the one route
 it took away.
 
-**After v1.22.1: a JavaScript comment is not read as code wherever it starts on its line.** A comment
+**In v1.23.0: a JavaScript comment is not read as code wherever it starts on its line.** A comment
 after code, or a block comment opened after code, is blanked as a comment that starts its line is: a
 `.use(...)` or a route there registers nothing, and a word there is not a route's middleware. One
 calibration route moves, in Express's own tests: `GET /account/edit` read as protected by the word
 "authenticated" in `// faux authenticated user`, and is now open.
 
-**After v1.22.1: a could-not-run line about this machine says so, and what to install.** A line
+**In v1.23.0: a could-not-run line about this machine says so, and what to install.** A line
 about a part of the gate this machine lacks (Docker for the Go build, Semgrep, gitleaks, a test
 runner, and the others the pre-commit hook warns past) is followed by "on this machine, not in the
 project", what to install where the line does not already say, and "Do not change the project to
@@ -1842,7 +1842,7 @@ to get it. Two lines also say what to do. Go files in no module name the change 
 the Go image that failed because Docker's daemon is not running says to start it. Nothing that
 blocks, counts or exits changes.
 
-**After v1.22.1: the run ends with a summary table, one row per check.** Each row says what the
+**In v1.23.0: the run ends with a summary table, one row per check.** Each row says what the
 check came to (blocking, could not run, clean, or not applicable) and how many lines of each kind it
 wrote above; the checks that wrote nothing share one row. The same rows are `summary` in the JSON,
 and the Action prints the table in the log and writes it to the job's summary page. The `AGENTS.md`
@@ -1853,7 +1853,7 @@ way to record a false positive rather than changing the code. Run `wolfproof ini
 it. Every line the table counts is still printed above it, and nothing that blocks, counts or exits
 changes.
 
-**After v1.22.1: the secret scan names every credential it found, one blocking line per file.**
+**In v1.23.0: the secret scan names every credential it found, one blocking line per file.**
 Before, every credential was one blocking line holding the first 1,200 characters of secret-guard's
 answer and at most fifteen locations: a project with 153 credentials showed fifteen, and nothing
 listed the rest. Now each file with a credential is its own line, naming each credential's line and
@@ -1863,7 +1863,7 @@ credential is a `records` entry (`secret:<rule>:<file>:<line>`). What blocks and
 not change. The `AGENTS.md` section says a credential has no review and that dismissing one in
 `.gitleaksignore` is the user's to do; `wolfproof init --upgrade` gets it.
 
-**After v1.22.1: the dependency scan names every vulnerable package, one blocking line each.**
+**In v1.23.0: the dependency scan names every vulnerable package, one blocking line each.**
 Before, the lockfile scan's findings were one blocking line holding the first 1,200 characters of
 dep-audit's answer and the fixed versions of fifteen packages, and the lines for a `package.json`
 with no lockfile, NuGet references and pins osv-scanner does not read named fifteen findings each.
@@ -1875,7 +1875,7 @@ advice. `BLOCKING` counts vulnerable packages
 where it counted one line per scan; each finding was already a `records` entry. What blocks and
 the exit code do not change.
 
-**After v1.22.1: the Go build pulls its image only when this machine does not have it.** It
+**In v1.23.0: the Go build pulls its image only when this machine does not have it.** It
 pulled on every run, and a pull asks the registry even for an image already here. On Docker Desktop
 that goes through the credential helper, which can wait on a dialog nobody sees, so every Go build
 sat out `WOLFPROOF_DOCKER_TIMEOUT_MS` and could not run, with the image on the machine. Now the
@@ -1885,7 +1885,7 @@ a CI runner starts with no images, so in CI nothing changes. A Docker that stops
 asked for the image is could-not-run, "…while looking for golang:… on this machine". What blocks,
 counts or exits does not change.
 
-**After v1.22.1: a constant in capitals first in a `.use(...)` is middleware when it is authentication
+**In v1.23.0: a constant in capitals first in a `.use(...)` is middleware when it is authentication
 middleware.** In JavaScript and TypeScript, `app.use(JWT_AUTH, router)` and `app.use(AUTH_GUARD,
 router)`, where the constant is made by authentication middleware, imported from a package under a
 name of more than one word, or a function another file exports, count for the router's routes as
