@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.23.0
+wolfproof 1.23.1
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.0
-- uses: tjwitko/wolfproof@v1.23.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.1
+- uses: tjwitko/wolfproof@v1.23.1
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.23.0
+npm install --save-dev github:tjwitko/wolfproof#v1.23.1
 ```
 
 ## 3. Refresh what setup wrote
@@ -1894,9 +1894,9 @@ function another file exports, of any case (`adminRoute`). A path constant (`API
 `AUTH_PATH`), one word in capitals (`AUTH`, `JWT`) and a constant made by other middleware are still
 read as paths. No calibration route moves.
 
-### After v1.23.0
+### In v1.23.1
 
-**After v1.23.0: Java routes take their class's path, and each Spring Security filter chain is read
+**In v1.23.1: Java routes take their class's path, and each Spring Security filter chain is read
 on its own.** A class-level `@RequestMapping` was reported as a route of its own, and the routes in
 the class were reported without its path, so a security rule for `/identity/api/v2/**` never matched
 them. A mapping written with `path =`, or with no path, was not read at all. And a configuration

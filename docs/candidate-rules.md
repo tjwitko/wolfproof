@@ -3200,7 +3200,7 @@ so did a setup call written in a string (`'setupAuth(app);'`).
 registers nothing. A template's `${...}` is still code. Each of the three forms reads `/records` as
 open. The same `.use` written as code still protects it.
 
-### 50. One Spring rule requiring authentication credited every Java route, permitted paths included — fixed after v1.23.0
+### 50. One Spring rule requiring authentication credited every Java route, permitted paths included — fixed in v1.23.1
 
 In Java, `authorizeHttpRequests` (or `authorizeRequests`) followed within 400 characters by
 `.authenticated()`, `hasRole` or `hasAuthority`, anywhere in the project, counted every route as
@@ -3216,7 +3216,7 @@ The same controller under `anyRequest().authenticated()` alone also read as prot
 protected only when every chain that can take it requires authentication for it. The route above
 reads as open. With no permit it still reads as protected.
 
-### 51. A Spring rule for one HTTP method credited a route answering every method — fixed after v1.23.0
+### 51. A Spring rule for one HTTP method credited a route answering every method — fixed in v1.23.1
 
 A route that answers every method (`@RequestMapping` with no `method =`) counted as protected by a
 rule requiring authentication for one method alone. That held even where a later rule permits the
