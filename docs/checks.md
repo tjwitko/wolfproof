@@ -267,8 +267,11 @@ is the one `method =` names. A mapping that names several paths is a route for e
 its class names, in Java and Kotlin. It counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed`
 beside the mapping, or by the security configuration. Each method that returns a
 `SecurityFilterChain` or `SecurityWebFilterChain`, and each `configure(HttpSecurity)`, is a chain of
-its own, with its path rules taken in order as Spring takes them; rules written outside such a method
-make one chain more. A route counts as protected only when every chain that can take it requires
+its own, with its path rules taken in order as Spring takes them, including those of a method or field
+of its file that it names in their place (`authorizeHttpRequests(this::authorize)`, a `Customizer`
+field, `authorize(http)`); rules written outside such a method, and named by none, make one chain more.
+A chain with no authorization rules (`httpBasic` or `formLogin` alone) checks no access, so it opens
+every route it can take. A route counts as protected only when every chain that can take it requires
 authentication or a role for it, since which chain Spring tries first is not read. A chain that
 names the requests it takes (`securityMatcher("/api/**")`, `antMatcher("/api/**")` on the
 `HttpSecurity` builder) can take the routes its patterns match, and every route when its patterns are

@@ -886,6 +886,70 @@ public class SecurityConfig {
   assert.deepEqual(routesOf(report), { "GET /v1/users/{id}": "a security rule requiring authenticated", "GET /public/users/{id}": null });
 });
 
+test("java: a chain's rules include the method or field of its class that it names", () => {
+  const api = '@RestController\npublic class Api {\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n  @GetMapping("/public/docs")\n  public void docs() {}\n}\n';
+  const config = (chain, members) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    ${chain}
+    return http.build();
+  }
+
+${members}
+}
+`;
+  const REGISTRY = "AuthorizeHttpRequestsConfigurer<HttpSecurity>.AuthorizationManagerRequestMatcherRegistry";
+  const shapes = (rules) => [
+    // a method reference
+    ["http.authorizeHttpRequests(this::authorize);", `  private void authorize(${REGISTRY} a) {\n    a${rules};\n  }`],
+    // a Customizer field
+    ["http.authorizeHttpRequests(rules);", `  private final Customizer<${REGISTRY}> rules = a -> a${rules};`],
+    // a method the chain calls with the builder
+    ["authorize(http);", `  private void authorize(HttpSecurity http) throws Exception {\n    http.authorizeHttpRequests(a -> a${rules});\n  }`],
+  ];
+  for (const [chain, members] of shapes(".anyRequest().authenticated()")) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, members), "src/Api.java": api }), ["DELETE /api/users/{id} protected", "GET /public/docs protected"], chain);
+  }
+  for (const [chain, members] of shapes('.requestMatchers("/public/**").permitAll().anyRequest().authenticated()')) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, members), "src/Api.java": api }), ["DELETE /api/users/{id} protected", "GET /public/docs open"], chain);
+  }
+  for (const [chain, members] of shapes(".anyRequest().permitAll()")) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, members), "src/Api.java": api }), ["DELETE /api/users/{id} open", "GET /public/docs open"], chain);
+  }
+  // Named where they cannot be found, the rules are not read, and the chain credits nothing.
+  assert.deepEqual(
+    javaRoutes({ "src/SecurityConfig.java": config("http.authorizeHttpRequests(SharedRules::apply);", ""), "src/Api.java": api }),
+    ["DELETE /api/users/{id} open", "GET /public/docs open"]
+  );
+  // A chain with no authorization rules checks no access: httpBasic and formLogin reject nothing.
+  for (const chain of ["http.httpBasic(Customizer.withDefaults());", "http.formLogin(Customizer.withDefaults());"]) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, ""), "src/Api.java": api }), ["DELETE /api/users/{id} open", "GET /public/docs open"], chain);
+  }
+  // The rules a narrowed chain names are its own: they make no chain for the routes it does not take.
+  const narrowed = `@Configuration
+public class PublicConfig {
+  @Bean
+  @Order(1)
+  public SecurityFilterChain publicChain(HttpSecurity http) throws Exception {
+    return http.securityMatcher("/public/**").authorizeHttpRequests(this::open).build();
+  }
+
+  private void open(${REGISTRY} a) {
+    a.anyRequest().permitAll();
+  }
+}
+`;
+  assert.deepEqual(
+    javaRoutes({
+      "src/SecurityConfig.java": config("http.authorizeHttpRequests(a -> a.anyRequest().authenticated());", ""),
+      "src/PublicConfig.java": narrowed,
+      "src/Api.java": api,
+    }),
+    ["DELETE /api/users/{id} protected", "GET /public/docs open"]
+  );
+});
+
 test("ruby: a Sinatra route without a before filter fails", () => {
   const { failures } = run({ "app.rb": "post '/logs' do\n  Log.create(params)\nend\n" }, authenticationFailures);
   assert.equal(failures.length, 1);

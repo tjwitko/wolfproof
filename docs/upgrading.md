@@ -1911,6 +1911,11 @@ requires authentication for it.
 | spring-realworld: `@RequestMapping(path = ...)` and `@GetMapping` with no path | 0 routes | 19 routes, 7 open: the reads, sign-up and sign-in it permits; **blocked**, as its Kotlin port is |
 | spring-petclinic: `@RequestMapping("/owners/{ownerId}")` on the class | 18 routes | 17: the class mapping is not a route |
 
+A chain's rules include those of a method or field of its class that it names
+(`authorizeHttpRequests(this::authorize)`, a `Customizer` field). A chain with no authorization rules
+(`httpBasic` or `formLogin` alone) checks no access, so a catch-all chain of that kind now opens the
+routes it can take, where any `.authenticated()` elsewhere in the project protected them.
+
 A project that passed because no route was read, as spring-realworld did, can now block on the routes
 its configuration permits. A project whose configuration was more than 400 characters long can now
 pass.

@@ -11,12 +11,14 @@
 // Filter chains: each method that returns a SecurityFilterChain (or SecurityWebFilterChain), and each
 // `configure(HttpSecurity)`, is one chain, with its authorization rules in the order written. Rules
 // outside any such method make one chain more. A route is protected when every chain that can apply
-// to it requires authentication for it. A chain that names the requests it handles
+// to it requires authentication for it. A chain's rules include those of the methods and fields of its
+// file that it names -- `authorizeHttpRequests(this::authorize)`, `authorizeHttpRequests(rules)` with a
+// Customizer field, `authorize(http)` -- in the place it names them. A chain that names the requests it handles
 // (`securityMatcher("/api/**")`) applies to the routes its literal patterns match, and to every route
 // when they cannot be read. Which chain Spring picks first is not read, which is why all of them have
 // to agree.
 
-import { lineAt, matchClose, splitTopLevel, literalsIn, maskJava, blank } from "./auth-parse.mjs";
+import { lineAt, matchClose, splitTopLevel, literalsIn, maskJava, blank, statementEnd } from "./auth-parse.mjs";
 import { securityRules, securityRuleFor, antToRegex } from "./authentication-kotlin.mjs";
 
 const MAPPING = /@(?:[\w.]*\.)?(Get|Post|Put|Patch|Delete|Request)Mapping\b/g;
@@ -183,12 +185,84 @@ function chainScope(text, masked, from, to) {
   return { narrowed: true, scope: literals.flat() };
 }
 
+const NOT_A_METHOD = /^(?:if|for|while|switch|catch|synchronized|return|new|throw|super|this|else|try|do|assert)$/;
+
+// The methods and fields a file declares, by name: the extent of a method's body, or of a field's or
+// variable's value.
+function declarations(masked) {
+  const out = new Map();
+  for (const m of masked.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (NOT_A_METHOD.test(m[1]) || out.has(m[1])) continue;
+    // A declaration's name follows its type: a word, `>` or `]`, then space; not `new`, `return`.
+    const before = masked.slice(Math.max(0, m.index - 200), m.index);
+    if (!/[\w$>\]]\s+$/.test(before) || /\b(?:new|return|throw|else)\s+$/.test(before)) continue;
+    const close = matchClose(masked, m.index + m[0].length - 1, "(", ")");
+    if (close < 0) continue;
+    const after = /^\s*(?:throws\s+[\w$.,\s]+?)?\s*\{/.exec(masked.slice(close + 1, close + 400));
+    if (!after) continue;
+    const open = close + after[0].length;
+    const end = matchClose(masked, open, "{", "}");
+    if (end > 0) out.set(m[1], { from: open, to: end + 1 });
+  }
+  for (const m of masked.matchAll(/[\w$>\]]\s+([A-Za-z_$][\w$]*)\s*=(?!=)/g)) {
+    if (out.has(m[1])) continue;
+    const from = m.index + m[0].length;
+    out.set(m[1], { from, to: statementEnd(masked, from) });
+  }
+  return out;
+}
+
+// The method or field of the file that the code from..to names, with where each name ends: a method
+// reference (`this::authorize`), a name passed to authorizeHttpRequests (`authorizeHttpRequests(rules)`),
+// or a call (`authorize(http)`, `this.authorize(http)`).
+function named(masked, from, to, decls) {
+  const out = [];
+  const code = masked.slice(from, to);
+  const add = (name, at) => {
+    const d = decls.get(name);
+    if (d && !(d.from <= from + at && from + at < d.to) && !(from <= d.from && d.to <= to)) out.push({ at: from + at, ...d });
+  };
+  for (const m of code.matchAll(/::\s*([A-Za-z_$][\w$]*)/g)) add(m[1], m.index + m[0].length);
+  for (const m of code.matchAll(/\.\s*(?:authorizeHttpRequests|authorizeRequests|authorizeExchange)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g)) {
+    add(m[1], m.index + m[0].length);
+  }
+  for (const m of code.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (NOT_A_METHOD.test(m[1])) continue;
+    const before = code.slice(0, m.index);
+    if (/\.\s*$/.test(before) && !/(?<![\w$.])this\s*\.\s*$/.test(before)) continue;
+    add(m[1], m.index + m[0].length);
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+// The text from..to with what it names put in after each name, so their rules are read in that place;
+// and the extents taken in, which are no rules of their own.
+function expand(text, masked, from, to, decls, depth = 0, taken = []) {
+  let t = "";
+  let mk = "";
+  let k = from;
+  for (const n of depth < 3 ? named(masked, from, to, decls) : []) {
+    if (n.at < k) continue;
+    t += text.slice(k, n.at);
+    mk += masked.slice(k, n.at);
+    taken.push(n);
+    const inner = expand(text, masked, n.from, n.to, decls, depth + 1, taken);
+    t += " " + inner.text + " ";
+    mk += " " + inner.masked + " ";
+    k = n.at;
+  }
+  t += text.slice(k, to);
+  mk += masked.slice(k, to);
+  return { text: t, masked: mk, taken };
+}
+
 export function springChains(files) {
   const chains = [];
   const loose = [];
   for (const f of files) {
     const { text, masked } = f;
     const rest = masked.split("");
+    const decls = declarations(masked);
     for (const m of masked.matchAll(CHAIN_METHOD)) {
       const paren = masked.indexOf("(", m.index);
       const close = matchClose(masked, paren, "(", ")");
@@ -198,9 +272,10 @@ export function springChains(files) {
       if (brace < 0 || (semi >= 0 && semi < brace)) continue;
       const end = matchClose(masked, brace, "{", "}");
       if (end < 0) continue;
-      const sub = { text: text.slice(brace, end + 1), masked: masked.slice(brace, end + 1) };
+      const sub = expand(text, masked, brace, end + 1, decls);
       chains.push({ rules: securityRules([sub]), ...chainScope(text, masked, brace, end + 1) });
       blank(rest, brace, end + 1);
+      for (const d of sub.taken) blank(rest, d.from, d.to);
     }
     loose.push({ text, masked: rest.join("") });
   }
