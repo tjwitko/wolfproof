@@ -148,7 +148,13 @@ and the end of its call, never from the line after it. A comment or a regular ex
 route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing. In JavaScript and
 TypeScript a comment is not code wherever it starts on its line: `setupRoutes(); // app.use(requireAuth)`
 registers nothing, and nor does a `.use` in a block comment opened after code, while a `//` in a
-string, a regular expression or a template opens no comment.
+string, a regular expression or a template opens no comment. An inline function among a route's arguments
+(`(req, res) => {...}`, `async function (req, res) {...}`, one passed through `asyncHandler(...)`) is
+its handler or a middleware written in place, so its body is not read for a name: it is judged by the
+[rule for checks inside the handler](#authentication-checked-inside-the-handler). The value of a
+Fastify `preHandler`, `onRequest` or `preValidation` option is the route's hook, and is read as one.
+A middleware written in place as a conditional expression (`(req, res, next) => req.isAuthenticated()
+? next() : res.sendStatus(401)`) is not read as a check, and its route is reported open.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its
@@ -343,6 +349,11 @@ the package imported as `pkg`. A method value (`svc.handle`, `s.handleX`) is the
 the receiver is made or declared as (`new Svc()`; `&T{}`, `NewT()`, `var s T`, a parameter `s *T`),
 else the one method of that name in the file, then in what it imports, then in the project; where two
 match, neither is read. A name imported from a package, or not resolved, has no body to read.
+
+A JavaScript handler also counts when it reads a credential header (`req.headers.authorization`,
+`req.get('x-api-key')`, or a header named by a constant the route's own file declares, such as
+`req.get(API_KEY_HEADER)` with `const API_KEY_HEADER = "x-api-key"`) and refuses with 401, 403 or
+a throw.
 
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a
 check that is not one is the way this can be wrong in the dangerous direction. Not read: a check in a
