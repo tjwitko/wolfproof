@@ -3200,6 +3200,38 @@ so did a setup call written in a string (`'setupAuth(app);'`).
 registers nothing. A template's `${...}` is still code. Each of the three forms reads `/records` as
 open. The same `.use` written as code still protects it.
 
+### 50. One Spring rule requiring authentication credited every Java route, permitted paths included — fixed after v1.23.0
+
+In Java, `authorizeHttpRequests` (or `authorizeRequests`) followed within 400 characters by
+`.authenticated()`, `hasRole` or `hasAuthority`, anywhere in the project, counted every route as
+protected. The rules before it were not read, so a path the configuration permits counted as
+protected too.
+
+**Measured** on v1.23.0, with the authentication check: a filter chain with
+`requestMatchers("/orders/**").permitAll().anyRequest().authenticated()` and a controller with
+`@PostMapping("/orders/delete-all")` read the route as protected, though Spring lets anyone call it.
+The same controller under `anyRequest().authenticated()` alone also read as protected, correctly.
+
+**Fixed:** each filter chain's rules are read in order, as Spring takes them, and a route counts as
+protected only when every chain that can take it requires authentication for it. The route above
+reads as open. With no permit it still reads as protected.
+
+### 51. A Spring rule for one HTTP method credited a route answering every method — fixed after v1.23.0
+
+A route that answers every method (`@RequestMapping` with no `method =`) counted as protected by a
+rule requiring authentication for one method alone. That held even where a later rule permits the
+same path for the other methods. This applied in Kotlin, and in Java once Java routes were judged rule
+by rule.
+
+**Measured** on v1.23.0, with the authentication check:
+`requestMatchers(HttpMethod.GET, "/orders").authenticated().requestMatchers("/orders").permitAll()`
+with `@RequestMapping("/orders")` read `ANY /orders` as protected, in Kotlin and in Java. With
+`requestMatchers("/orders").authenticated()` for every method it read as protected, correctly.
+
+**Fixed:** a route that answers every method is opened by a rule that permits any one of its
+methods. It is not protected by a rule that requires authentication for one method alone. Both
+reproductions above read `ANY /orders` as open; the every-method control still reads as protected.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
