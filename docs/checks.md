@@ -278,11 +278,11 @@ that answers every method is opened by a rule permitting one method, and is not 
 requiring authentication for one method alone. A rule whose paths are not string literals
 (`requestMatchers(PUBLIC_PATHS)`, `requestMatchers(toH2Console())`) may match any route that reaches
 it: a permit of that kind opens every route the rules before it do not decide, and a requirement of
-that kind protects none. A class whose `@RequestMapping` path is not string literals
-(`@RequestMapping(BASE_PATH)`) has its routes reported with that expression for the path
-(`/<BASE_PATH>/{id}`); every chain can take them, and a chain protects them only where it requires
-authentication before it permits any path. Not read: a method's own path given as a constant, and
-hand-registered interceptors and filters.
+that kind protects none. A path, the class's or the method's, that is not string literals
+(`@RequestMapping(BASE_PATH)`, `@GetMapping(API + "/users")`) or holds a property placeholder
+(`"${api.prefix}/users"`; in Kotlin, a template) is reported with that expression for the path
+(`/<BASE_PATH>/{id}`); every chain can take the route, and a chain protects it only where it requires
+authentication before it permits any path. Not read: hand-registered interceptors and filters.
 
 In Kotlin, a Spring route counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed` on the
 handler or its class, by an annotation of the project's that an `@Aspect` enforces with 401 or 403

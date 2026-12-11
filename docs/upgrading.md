@@ -1918,10 +1918,11 @@ pass.
 In Java and Kotlin, a path rule whose paths are not string literals
 (`requestMatchers(PUBLIC_PATHS).permitAll()`, `authorize(PUBLIC_PATHS, permitAll)`) may match any
 route that reaches it, so a permit of that kind opens every route the rules before it do not decide,
-where it was skipped. A class whose `@RequestMapping` path is not string literals
-(`@RequestMapping(BASE_PATH)`) has its routes reported with that expression for the path
-(`/<BASE_PATH>/{id}`), where they were reported without it, and a filter chain protects them only
-where it requires authentication before it permits any path. Either can move a project from passing
+where it was skipped. A path, the class's or the method's, that is not string literals
+(`@RequestMapping(BASE_PATH)`, `@GetMapping(API + "/users")`) or holds a property placeholder
+(`"${api.prefix}/users"`) is reported with that expression for the path (`/<BASE_PATH>/{id}`), where
+the route was reported by its literal part, without its class's path, or not at all; a filter chain
+protects it only where it requires authentication before it permits any path. Either can move a project from passing
 to blocked. No calibration route moves.
 
 ## Keeping current

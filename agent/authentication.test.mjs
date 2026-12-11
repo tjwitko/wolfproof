@@ -796,6 +796,59 @@ public class Console {
   }
 });
 
+test("java and kotlin: a method path that is not string literals is reported as one, and may match any rule", () => {
+  const config = (rules) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth${rules}.anyRequest().authenticated()).build();
+  }
+}
+`;
+  const controller = (path) =>
+    `@RestController\n@RequestMapping("/api")\npublic class UserController {\n  static final String API = "/public";\n  @DeleteMapping(${path})\n  public void delete() {}\n}\n`;
+  const permits = '.requestMatchers("/api/public/**").permitAll()';
+  // Read, the path decides.
+  assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(permits), "src/UserController.java": controller('"/public/users/{id}"') }), [
+    "DELETE /api/public/users/{id} open",
+  ]);
+  // Partly a literal, a constant, or a property Spring fills in: the path is not known, so the permit may
+  // be the rule that takes it. Such a route was read by its literal (`/api/users/{id}`), or left out.
+  for (const [path, route] of [
+    ['API + "/users/{id}"', 'DELETE /api/<API + "/users/{id}"> open'],
+    ['value = API + "/users/{id}"', 'DELETE /api/<API + "/users/{id}"> open'],
+    ['"${app.public}/users/{id}"', 'DELETE /api/<"${app.public}/users/{id}"> open'],
+    ["USERS", "DELETE /api/<USERS> open"],
+  ]) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(permits), "src/UserController.java": controller(path) }), [route], path);
+    // With no permit before the requirement, it is protected whatever the path is.
+    assert.deepEqual(
+      javaRoutes({ "src/SecurityConfig.java": config(""), "src/UserController.java": controller(path) }),
+      [route.replace(/ open$/, " protected")],
+      path
+    );
+  }
+
+  const kotlinConfig =
+    "@Configuration\nclass SecurityConfig {\n@Bean\nfun filterChain(http: HttpSecurity): SecurityFilterChain = http\n    .authorizeHttpRequests {\n" +
+    '        it.requestMatchers("/api/public/**").permitAll()\n            .anyRequest().authenticated()\n    }\n    .build()\n}\n';
+  for (const [path, expected] of [
+    ['"/public/users/{id}"', { "DELETE /api/public/users/{id}": null }],
+    ['"/users/{id}"', { "DELETE /api/users/{id}": "a security rule requiring authenticated" }],
+    ['API + "/users/{id}"', { 'DELETE /api/<API + "/users/{id}">': null }],
+    ['"$API/users/{id}"', { 'DELETE /api/<"$API/users/{id}">': null }],
+  ]) {
+    const report = run(
+      {
+        "src/main/kotlin/Api.kt": `@RestController\n@RequestMapping("/api")\nclass UserController {\n    @DeleteMapping(${path})\n    fun delete() = 1\n}\n`,
+        "src/main/kotlin/SecurityConfig.kt": kotlinConfig,
+      },
+      checkAuthentication
+    );
+    assert.deepEqual(routesOf(report), expected, path);
+  }
+});
+
 test("ruby: a Sinatra route without a before filter fails", () => {
   const { failures } = run({ "app.rb": "post '/logs' do\n  Log.create(params)\nend\n" }, authenticationFailures);
   assert.equal(failures.length, 1);

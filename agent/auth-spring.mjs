@@ -2,10 +2,11 @@
 // is in authentication-kotlin.mjs, whose rule reader this shares.
 //
 // Routes: a class-level @RequestMapping is the prefix of the routes declared in that class, and is
-// not a route itself. A mapping with no path (`@GetMapping`) is the class's own path. A class path
-// written as anything but string literals (`@RequestMapping(BASE_PATH)`) is not read: its routes are
-// reported with the expression in its place (`/<BASE_PATH>/{id}`), and a filter chain credits them only
-// where it would require authentication for every path.
+// not a route itself. A mapping with no path (`@GetMapping`) is the class's own path. A path, the
+// class's or the method's, written as anything but string literals (`@RequestMapping(BASE_PATH)`,
+// `@GetMapping(API + "/users")`) or with a property placeholder (`"${api.prefix}/users"`) is not read:
+// the route is reported with the expression in its place (`/<BASE_PATH>/{id}`), and a filter chain
+// credits it only where it would require authentication for every path.
 //
 // Filter chains: each method that returns a SecurityFilterChain (or SecurityWebFilterChain), and each
 // `configure(HttpSecurity)`, is one chain, with its authorization rules in the order written. Rules
@@ -97,6 +98,14 @@ function verbOf(kind, args) {
   return verbs.length === 1 ? { method: verbs[0] } : { method: "ANY", methodSpec: verbs.length ? `methods=[${verbs.join(", ")}]` : undefined };
 }
 
+// A mapping's path written as anything but string literals (`BASE_PATH`, `API + "/users"`), or with a
+// property placeholder Spring fills in at startup (`"${api.prefix}/users"`), as the expression in angle
+// brackets; null when it is read.
+function unreadPath(pathArgs) {
+  const unread = pathArgs.filter((a) => !a.onlyLiterals || a.literals.some((l) => l.includes("${")));
+  return unread.length ? `<${unread.map((a) => a.raw).join(", ")}>` : null;
+}
+
 function joinPath(prefix, path) {
   return "/" + [prefix, path].filter((p) => p != null).map((p) => p.replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/");
 }
@@ -112,14 +121,12 @@ export function javaMappings(text, texts = [text]) {
     const pathArgs = args.filter((a) => !a.name || a.name === "value" || a.name === "path");
     const paths = pathArgs.flatMap((a) => a.literals);
     const on = annotated(masked, end);
+    const unread = unreadPath(pathArgs);
     if (on.kind === "type") {
-      const unread = pathArgs.filter((a) => !a.onlyLiterals);
-      types.push({ from: on.from, to: on.to, prefix: unread.length ? `<${unread.map((a) => a.raw).join(", ")}>` : paths[0] ?? null, unread: unread.length > 0 });
+      types.push({ from: on.from, to: on.to, prefix: unread || (paths[0] ?? null), unread: Boolean(unread) });
       continue;
     }
-    // A method's path given as a constant cannot be read; such a mapping is left out, as it always was.
-    if (pathArgs.some((a) => !a.literals.length)) continue;
-    members.push({ ...verbOf(m[1], args), paths: paths.length ? paths : [null], start: m.index, end });
+    members.push({ ...verbOf(m[1], args), paths: unread ? [unread] : paths.length ? paths : [null], unread: Boolean(unread), start: m.index, end });
   }
   // Every type in the file, mapped or not: a nested class is a controller of its own, and takes no
   // prefix from the class around it.
@@ -136,7 +143,7 @@ export function javaMappings(text, texts = [text]) {
       method: mm.method,
       methodSpec: mm.methodSpec,
       route: joinPath(owner ? owner.prefix : null, mm.paths[0]),
-      ...(owner && owner.unread ? { pathUnread: true } : {}),
+      ...((owner && owner.unread) || mm.unread ? { pathUnread: true } : {}),
       start: mm.start,
       end: mm.end,
       line: lineAt(text, mm.start),

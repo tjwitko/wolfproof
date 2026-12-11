@@ -184,10 +184,13 @@ const REJECTS_CALLER =
   /\bSC_(?:UNAUTHORIZED|FORBIDDEN)\b|\bHttpStatus\s*\.\s*(?:UNAUTHORIZED|FORBIDDEN)\b|\bHttpStatusCode\s*\.\s*(?:Unauthorized|Forbidden)\b|\b(?:Unauthori[sz]ed|AccessDenied|Forbidden|Authentication)\w*Exception\b|\bstatus\s*=\s*40[13]\b|\bsendError\s*\(\s*40[13]\b/;
 const SWITCHED_OFF = /^(?:mandatory|required|enabled|enforced?|active)$/;
 
-// A class's path written as anything but string literals (`@RequestMapping(BASE_PATH)`), as the
-// expression in angle brackets, or null when it is read.
-function unreadPrefix(a) {
-  const unread = a.args.filter((x) => (!x.name || x.name === "value" || x.name === "path") && !x.onlyLiterals);
+// A mapping's path written as anything but string literals (`@RequestMapping(BASE_PATH)`,
+// `@GetMapping(API + "/users")`) or with a template (`"$API/users"`), as the expression in angle
+// brackets, or null when it is read.
+function unreadPath(a) {
+  const unread = a.args.filter(
+    (x) => (!x.name || x.name === "value" || x.name === "path") && (!x.onlyLiterals || x.literals.some((l) => l.includes("$")))
+  );
   return unread.length ? `<${unread.map((x) => x.raw).join(", ")}>` : null;
 }
 
@@ -227,14 +230,16 @@ function springRoutes(index, file) {
     if (!mappings.length) continue;
     const cls = fn.cls;
     const classMapping = cls && cls.annotations.find((a) => a.name === "RequestMapping");
-    const unread = classMapping ? unreadPrefix(classMapping) : null;
-    const prefix = unread || (classMapping ? mappingPaths(classMapping)[0] : null);
+    const unreadPrefix = classMapping ? unreadPath(classMapping) : null;
+    const prefix = unreadPrefix || (classMapping ? mappingPaths(classMapping)[0] : null);
     const auth =
       fn.annotations.map((a) => annotationProtects(index, a)).find(Boolean) ||
       (cls && cls.annotations.map((a) => annotationProtects(index, a)).find(Boolean)) ||
       null;
     for (const a of mappings) {
-      for (const p of mappingPaths(a)) {
+      const unreadOwn = unreadPath(a);
+      const unread = unreadPrefix || unreadOwn;
+      for (const p of unreadOwn ? [unreadOwn] : mappingPaths(a)) {
         const { method, methodSpec } = mappingVerb(a);
         const route = joinPath([prefix, p]);
         out.push({
