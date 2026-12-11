@@ -5,6 +5,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { checkAuthentication, authenticationFailures, leakyCredentialCheck, isProbeRoute, credentialComparisons } from "./authentication.mjs";
+import { javaMappings } from "./auth-spring.mjs";
 
 // These fixtures often carry more than one real defect -- a credential compared with `!=` against
 // an unset env var is BOTH vacuous and timing-unsafe. Asserting on totals would make every test
@@ -400,9 +401,580 @@ test("java: @PreAuthorize counts, and a security filter chain protects everythin
   assert.deepEqual(chain.failures, []);
 });
 
+// Java routes and filter chains, judged per route: what each route reads as and what protects it.
+const javaRoutes = (files) =>
+  run(files, (dir) => checkAuthentication(dir).routes.map((r) => `${r.method} ${r.route} ${r.protectedBy ? "protected" : "open"}`).sort());
+
+// The shape of a real configuration: a permitted list long enough that `.anyRequest().authenticated()`
+// sits several hundred characters after `authorizeHttpRequests`.
+const PERMITTED_LIST = [
+  "/identity/api/auth/**", "/identity/health_check", "/identity/api/v2/user/dashboard", "/identity/management/user/**",
+  "/static/css/**", "/static/js/**", "/static/images/**", "/static/fonts/**", "/favicon.ico", "/webjars/**",
+];
+const SECURITY_CONFIG = `@Configuration
+@EnableWebSecurity
+public class WebSecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    http.authorizeHttpRequests(
+        (requests) ->
+            requests
+${PERMITTED_LIST.map((p) => `                .requestMatchers("${p}")\n                .permitAll()`).join("\n")}
+                .requestMatchers("/identity/management/admin/**")
+                .hasRole("ADMIN")
+                .anyRequest()
+                .authenticated());
+    return http.build();
+  }
+}
+`;
+const CONTROLLER = `@RestController
+@RequestMapping("/identity/api/v2")
+public class VehicleController {
+  @GetMapping("/vehicle/vehicles")
+  public List<Vehicle> vehicles() { return List.of(); }
+
+  @PostMapping
+  public void add() {}
+}
+`;
+
+test("java: a filter chain requiring authentication protects the routes its permitted list does not name", () => {
+  assert.ok(SECURITY_CONFIG.indexOf(".authenticated()") - SECURITY_CONFIG.indexOf("authorizeHttpRequests") > 400);
+  const routes = javaRoutes({
+    "src/main/java/WebSecurityConfig.java": SECURITY_CONFIG,
+    "src/main/java/VehicleController.java": CONTROLLER,
+    "src/main/java/AuthController.java":
+      '@RestController\n@RequestMapping("/identity/api/auth")\npublic class AuthController {\n  @PostMapping("/signup")\n  public void signup() {}\n}\n',
+    "src/main/java/AdminController.java":
+      '@RestController\n@RequestMapping(path = "/identity/management/admin")\npublic class AdminController {\n  @PostMapping("/lockUser")\n  public void lock() {}\n}\n',
+  });
+  assert.deepEqual(routes, [
+    "GET /identity/api/v2/vehicle/vehicles protected",
+    "POST /identity/api/auth/signup open",
+    "POST /identity/api/v2 protected",
+    "POST /identity/management/admin/lockUser protected",
+  ]);
+});
+
+test("java: a class's @RequestMapping is the prefix of its routes, not a route of its own", () => {
+  const routes = javaRoutes({
+    "src/main/java/PetController.java": `@Controller
+@RequestMapping("/owners/{ownerId}")
+class PetController {
+  @GetMapping("/pets/new")
+  public String initCreationForm() { return "x"; }
+
+  @RequestMapping(path = "{id}", method = RequestMethod.DELETE)
+  public void delete() {}
+
+  @RequestMapping(value = "/pets/all", method = {RequestMethod.GET, RequestMethod.POST})
+  public void all() {}
+
+  static class Inner {
+    @GetMapping("/inner")
+    public void inner() {}
+  }
+}
+`,
+  });
+  assert.deepEqual(routes, [
+    "ANY /owners/{ownerId}/pets/all open",
+    "DELETE /owners/{ownerId}/{id} open",
+    "GET /inner open",
+    "GET /owners/{ownerId}/pets/new open",
+  ]);
+});
+
+test("java: every filter chain that can apply to a route has to require authentication for it", () => {
+  const chain = (name, permitted, scope = "") => `@Configuration
+public class ${name} {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http${scope}.authorizeHttpRequests(auth -> {
+      auth.requestMatchers(HttpMethod.POST, "${permitted}").permitAll();
+      auth.anyRequest().authenticated();
+    }).build();
+  }
+}
+`;
+  const controller =
+    '@RestController\npublic class Files {\n  @PostMapping("/files")\n  public void upload() {}\n  @PostMapping("/mail")\n  public void mail() {}\n  @PostMapping("/api/mail")\n  public void apiMail() {}\n  @GetMapping("/files")\n  public void list() {}\n}\n';
+  // Two chains, each permitting one path: each path is open, since the chain that permits it may be
+  // the one that takes the request.
+  assert.deepEqual(javaRoutes({ "src/A.java": chain("A", "/files"), "src/B.java": chain("B", "/mail"), "src/Files.java": controller }), [
+    "GET /files protected",
+    "POST /api/mail protected",
+    "POST /files open",
+    "POST /mail open",
+  ]);
+  // A chain that names the requests it takes applies to those only.
+  assert.deepEqual(
+    javaRoutes({ "src/A.java": chain("A", "/files"), "src/B.java": chain("B", "/**", '.securityMatcher("/api/**")'), "src/Files.java": controller }),
+    ["GET /files protected", "POST /api/mail open", "POST /files open", "POST /mail protected"]
+  );
+  // One whose scope cannot be read applies to every route, and so does one that names it twice.
+  for (const scope of ['.securityMatcher(API_PATHS)', '.securityMatcher("/api/**").securityMatchers(m -> m.requestMatchers("/mail"))']) {
+    assert.deepEqual(
+      javaRoutes({ "src/A.java": chain("A", "/files"), "src/B.java": chain("B", "/mail", scope), "src/Files.java": controller }),
+      ["GET /files protected", "POST /api/mail protected", "POST /files open", "POST /mail open"],
+      scope
+    );
+  }
+});
+
+test("java: a WebSecurityConfigurerAdapter's configure is a filter chain", () => {
+  const routes = javaRoutes({
+    "src/WebSecurityConfig.java": `public class WebSecurityConfig extends WebSecurityConfigurerAdapter {
+  @Override
+  protected void configure(HttpSecurity http) throws Exception {
+    http.csrf().disable()
+        .authorizeRequests()
+        .antMatchers(HttpMethod.GET, "/articles/**", "/tags").permitAll()
+        .antMatchers(HttpMethod.POST, "/users").permitAll()
+        .anyRequest().authenticated();
+  }
+}
+`,
+    "src/ArticleApi.java": `@RestController
+@RequestMapping(path = "/articles/{slug}")
+public class ArticleApi {
+  @GetMapping
+  public Article article() { return null; }
+  @RequestMapping(method = RequestMethod.DELETE)
+  public void delete() {}
+}
+`,
+    "src/UsersApi.java":
+      '@RestController\npublic class UsersApi {\n  @RequestMapping(path = "/users", method = POST)\n  public void create() {}\n  @RequestMapping("/everything")\n  public void any() {}\n}\n',
+  });
+  assert.deepEqual(routes, [
+    "ANY /everything protected",
+    "DELETE /articles/{slug} protected",
+    "GET /articles/{slug} open",
+    "POST /users open",
+  ]);
+
+  // A second adapter that takes only /api/** and permits it: those routes are open, the rest are not.
+  const api = javaRoutes({
+    "src/ApiConfig.java": `public class ApiConfig extends WebSecurityConfigurerAdapter {
+  @Override
+  protected void configure(final HttpSecurity http) throws Exception {
+    http.antMatcher("/api/**").authorizeRequests().anyRequest().permitAll();
+  }
+}
+`,
+    "src/WebConfig.java": `public class WebConfig extends WebSecurityConfigurerAdapter {
+  @Override
+  protected void configure(HttpSecurity http) throws Exception {
+    http.authorizeRequests().anyRequest().authenticated();
+  }
+}
+`,
+    "src/Api.java": '@RestController\npublic class Api {\n  @GetMapping("/api/status")\n  public void status() {}\n  @GetMapping("/account")\n  public void account() {}\n}\n',
+  });
+  assert.deepEqual(api, ["GET /account protected", "GET /api/status open"]);
+});
+
+test("a route that answers every method is credited by a rule for one method only when a later rule covers the rest", () => {
+  const routes = javaRoutes({
+    "src/Config.java": `public class Config {
+  @Bean
+  SecurityFilterChain chain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(a -> a
+        .requestMatchers(HttpMethod.GET, "/a", "/b").authenticated()
+        .requestMatchers("/b").permitAll()
+        .requestMatchers(HttpMethod.GET, "/c").permitAll()
+        .anyRequest().authenticated()).build();
+  }
+}
+`,
+    "src/Api.java":
+      '@RestController\npublic class Api {\n  @RequestMapping("/a")\n  public void a() {}\n  @RequestMapping("/b")\n  public void b() {}\n  @RequestMapping("/c")\n  public void c() {}\n}\n',
+  });
+  assert.deepEqual(routes, ["ANY /a protected", "ANY /b open", "ANY /c open"]);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Ruby
 // ---------------------------------------------------------------------------------------------
+
+test("java: a class path that cannot be read leaves its routes uncredited by a filter chain", () => {
+  const config = (rules) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth
+        ${rules}
+        .anyRequest().authenticated()).build();
+  }
+}
+`;
+  const controller = (mapping) => `@RestController
+@RequestMapping(${mapping})
+public class UserController {
+  @GetMapping("/{id}")
+  public User user() {
+    return null;
+  }
+
+  // Deleting a user needs a signed-in caller.
+  @PreAuthorize("isAuthenticated()")
+  @DeleteMapping("/{id}")
+  public void delete() {}
+}
+`;
+  const permits = '.requestMatchers("/api/users/**").permitAll()';
+  // Read, the path decides: the permit opens the class's routes.
+  assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(permits), "src/UserController.java": controller('"/api/users"') }), [
+    "DELETE /api/users/{id} protected",
+    "GET /api/users/{id} open",
+  ]);
+  // Not read, a permit for any path may be the one that takes the route, so only the annotation counts;
+  // the route is reported with the constant in place of the path.
+  for (const mapping of ["BASE_PATH", "Paths.API + \"/users\"", "value = BASE_PATH", '{"/api" + VERSION}']) {
+    assert.deepEqual(
+      javaRoutes({ "src/SecurityConfig.java": config(permits), "src/UserController.java": controller(mapping) }).map((r) => r.replace(/\/<[^>]*>/, "/<prefix>")),
+      ["DELETE /<prefix>/{id} protected", "GET /<prefix>/{id} open"],
+      mapping
+    );
+  }
+  // A chain that requires authentication before it permits anything, or for every request, still
+  // covers a route whatever its path.
+  for (const rules of ['.requestMatchers("/admin/**").hasRole("ADMIN")', ""]) {
+    assert.deepEqual(
+      javaRoutes({ "src/SecurityConfig.java": config(rules), "src/UserController.java": controller("BASE_PATH") }),
+      ["DELETE /<BASE_PATH>/{id} protected", "GET /<BASE_PATH>/{id} protected"],
+      rules
+    );
+  }
+  // And a chain narrowed to literal paths may still be the one that takes it.
+  const narrowed = `@Configuration
+public class PublicConfig {
+  @Bean
+  public SecurityFilterChain publicChain(HttpSecurity http) throws Exception {
+    return http.securityMatcher("/api/users/**").authorizeHttpRequests(auth -> auth.anyRequest().permitAll()).build();
+  }
+}
+`;
+  assert.deepEqual(
+    javaRoutes({ "src/SecurityConfig.java": config(""), "src/PublicConfig.java": narrowed, "src/UserController.java": controller("BASE_PATH") }),
+    ["DELETE /<BASE_PATH>/{id} protected", "GET /<BASE_PATH>/{id} open"]
+  );
+});
+
+test("java and kotlin: a permit whose paths cannot be read may open any route that reaches it", () => {
+  const config = (permit) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth
+        .requestMatchers("/admin/**").hasRole("ADMIN")
+        ${permit}
+        .anyRequest().authenticated()).build();
+  }
+}
+`;
+  const controller =
+    '@RestController\npublic class Api {\n  @GetMapping("/admin/users")\n  public void admin() {}\n  @GetMapping("/h2-console/login")\n  public void console() {}\n  @PostMapping("/orders")\n  public void order() {}\n}\n';
+  // Read, a permit opens only what it names.
+  assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config('.requestMatchers("/h2-console/**").permitAll()'), "src/Api.java": controller }), [
+    "GET /admin/users protected",
+    "GET /h2-console/login open",
+    "POST /orders protected",
+  ]);
+  for (const permit of [
+    ".requestMatchers(PUBLIC_PATHS).permitAll()",
+    ".requestMatchers(toH2Console()).permitAll()",
+    '.requestMatchers("/docs/**", PUBLIC_PATHS).permitAll()',
+    '.requestMatchers(new AntPathRequestMatcher("/h2-console/**")).anonymous()',
+    ".requestMatchers(HttpMethod.GET, PUBLIC_PATHS).permitAll()",
+  ]) {
+    // Not read, a route the rules before it do not decide may be the one it permits.
+    const expected = /GET/.test(permit)
+      ? ["GET /admin/users protected", "GET /h2-console/login open", "POST /orders protected"]
+      : ["GET /admin/users protected", "GET /h2-console/login open", "POST /orders open"];
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(permit), "src/Api.java": controller }), expected, permit);
+  }
+  // A permit for every request of one method opens those, and a requirement that cannot be read
+  // credits nothing it might have matched.
+  assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(".requestMatchers(HttpMethod.GET).permitAll()"), "src/Api.java": controller }), [
+    "GET /admin/users protected",
+    "GET /h2-console/login open",
+    "POST /orders protected",
+  ]);
+  assert.deepEqual(
+    javaRoutes({
+      "src/SecurityConfig.java": config(".requestMatchers(ORDERS).authenticated()").replace(".anyRequest().authenticated()", ".anyRequest().permitAll()"),
+      "src/Api.java": controller,
+    }),
+    ["GET /admin/users protected", "GET /h2-console/login open", "POST /orders open"]
+  );
+
+  // Kotlin's DSL and its lambda style take the same rules.
+  const kotlinController = '@RestController\nclass Api {\n    @GetMapping("/api/public/tags")\n    fun tags() = 1\n    @PostMapping("/api/articles")\n    fun create() = 1\n}\n';
+  for (const config of [
+    "@Bean\nfun filterChain(http: HttpSecurity): SecurityFilterChain {\n    http {\n        authorizeHttpRequests {\n" +
+      "            authorize(PUBLIC_PATHS, permitAll)\n            authorize(anyRequest, authenticated)\n        }\n    }\n    return http.build()\n}\n",
+    "@Bean\nfun filterChain(http: HttpSecurity): SecurityFilterChain = http\n    .authorizeHttpRequests {\n" +
+      "        it.requestMatchers(*PUBLIC_PATHS).permitAll()\n            .anyRequest().authenticated()\n    }\n    .build()\n",
+  ]) {
+    const report = run({ "src/main/kotlin/Api.kt": kotlinController, "src/main/kotlin/SecurityConfig.kt": "@Configuration\nclass SecurityConfig {\n" + config + "}\n" }, checkAuthentication);
+    assert.deepEqual(routesOf(report), { "GET /api/public/tags": null, "POST /api/articles": null }, config);
+  }
+});
+
+test("java: a block comment ends at its first */, so a path with /* in it hides nothing after it", () => {
+  // Read alone: a Javadoc naming a pattern does not swallow the mapping below it.
+  const controller = '@RestController\npublic class Api {\n  /** Handles /api/* requests */\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n}\n';
+  assert.deepEqual(javaMappings(controller).map((m) => `${m.method} ${m.route}`), ["DELETE /api/users/{id}"]);
+  // In a project: a comment after code on its line, before a chain that opens everything. Swallowed,
+  // the chain was lost and the route counted as protected by the other one.
+  const chain = (name, order, comment, access) => `@Configuration
+@Order(${order})
+public class ${name} {
+  private static final int ORDER = ${order}; ${comment}
+  @Bean
+  public SecurityFilterChain chain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth.anyRequest().${access}()).build();
+  }
+}
+`;
+  for (const comment of ["/* the console: /h2-console/* */", "/** Handles /api/* requests */", ""]) {
+    assert.deepEqual(
+      javaRoutes({
+        "src/Strict.java": chain("Strict", 2, "", "authenticated"),
+        "src/Open.java": chain("Open", 1, comment, "permitAll"),
+        "src/Api.java": '@RestController\npublic class Api { // users\n  @DeleteMapping("/api/users/{id}") /* by id: /api/users/* */\n  public void delete() {}\n  @GetMapping("/api/users")\n  public void list() {}\n}\n',
+      }),
+      ["DELETE /api/users/{id} open", "GET /api/users open"],
+      comment
+    );
+  }
+});
+
+test("java: a matcher's static factory inside a rule does not narrow the chain", () => {
+  const strict = (before = "") => `@Configuration
+public class Strict {
+  @Bean
+  public SecurityFilterChain chain(HttpSecurity http) throws Exception {
+    return http${before}.authorizeHttpRequests(auth -> auth.anyRequest().authenticated()).build();
+  }
+}
+`;
+  const open = (scope, rules) => `@Configuration
+@Order(1)
+public class Console {
+  @Bean
+  public SecurityFilterChain console(HttpSecurity http) throws Exception {
+    return http${scope}.authorizeHttpRequests(auth -> auth${rules}).build();
+  }
+}
+`;
+  const api = '@RestController\npublic class Api {\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n  @GetMapping("/h2-console/login")\n  public void console() {}\n}\n';
+  // One chain for every request, with the factory in its CSRF exceptions: it protects every route.
+  assert.deepEqual(
+    javaRoutes({ "src/Strict.java": strict('.csrf(c -> c.ignoringRequestMatchers(AntPathRequestMatcher.antMatcher("/h2-console/**")))'), "src/Api.java": api }),
+    ["DELETE /api/users/{id} protected", "GET /h2-console/login protected"]
+  );
+  // A chain that permits the factory's path and then every request takes every route, so it opens them.
+  assert.deepEqual(
+    javaRoutes({
+      "src/Strict.java": strict(),
+      "src/Console.java": open("", '.requestMatchers(AntPathRequestMatcher.antMatcher("/h2-console/**")).permitAll().anyRequest().permitAll()'),
+      "src/Api.java": api,
+    }),
+    ["DELETE /api/users/{id} open", "GET /h2-console/login open"]
+  );
+  // On the builder, it narrows: the chain takes only the console.
+  for (const scope of ['.securityMatcher("/h2-console/**")', '.antMatcher("/h2-console/**")']) {
+    assert.deepEqual(
+      javaRoutes({ "src/Strict.java": strict(), "src/Console.java": open(scope, ".anyRequest().permitAll()"), "src/Api.java": api }),
+      ["DELETE /api/users/{id} protected", "GET /h2-console/login open"],
+      scope
+    );
+  }
+});
+
+test("java and kotlin: a method path that is not string literals is reported as one, and may match any rule", () => {
+  const config = (rules) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth${rules}.anyRequest().authenticated()).build();
+  }
+}
+`;
+  const controller = (path) =>
+    `@RestController\n@RequestMapping("/api")\npublic class UserController {\n  static final String API = "/public";\n  @DeleteMapping(${path})\n  public void delete() {}\n}\n`;
+  const permits = '.requestMatchers("/api/public/**").permitAll()';
+  // Read, the path decides.
+  assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(permits), "src/UserController.java": controller('"/public/users/{id}"') }), [
+    "DELETE /api/public/users/{id} open",
+  ]);
+  // Partly a literal, a constant, or a property Spring fills in: the path is not known, so the permit may
+  // be the rule that takes it. Such a route was read by its literal (`/api/users/{id}`), or left out.
+  for (const [path, route] of [
+    ['API + "/users/{id}"', 'DELETE /api/<API + "/users/{id}"> open'],
+    ['value = API + "/users/{id}"', 'DELETE /api/<API + "/users/{id}"> open'],
+    ['"${app.public}/users/{id}"', 'DELETE /api/<"${app.public}/users/{id}"> open'],
+    ["USERS", "DELETE /api/<USERS> open"],
+  ]) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(permits), "src/UserController.java": controller(path) }), [route], path);
+    // With no permit before the requirement, it is protected whatever the path is.
+    assert.deepEqual(
+      javaRoutes({ "src/SecurityConfig.java": config(""), "src/UserController.java": controller(path) }),
+      [route.replace(/ open$/, " protected")],
+      path
+    );
+  }
+
+  const kotlinConfig =
+    "@Configuration\nclass SecurityConfig {\n@Bean\nfun filterChain(http: HttpSecurity): SecurityFilterChain = http\n    .authorizeHttpRequests {\n" +
+    '        it.requestMatchers("/api/public/**").permitAll()\n            .anyRequest().authenticated()\n    }\n    .build()\n}\n';
+  for (const [path, expected] of [
+    ['"/public/users/{id}"', { "DELETE /api/public/users/{id}": null }],
+    ['"/users/{id}"', { "DELETE /api/users/{id}": "a security rule requiring authenticated" }],
+    ['API + "/users/{id}"', { 'DELETE /api/<API + "/users/{id}">': null }],
+    ['"$API/users/{id}"', { 'DELETE /api/<"$API/users/{id}">': null }],
+  ]) {
+    const report = run(
+      {
+        "src/main/kotlin/Api.kt": `@RestController\n@RequestMapping("/api")\nclass UserController {\n    @DeleteMapping(${path})\n    fun delete() = 1\n}\n`,
+        "src/main/kotlin/SecurityConfig.kt": kotlinConfig,
+      },
+      checkAuthentication
+    );
+    assert.deepEqual(routesOf(report), expected, path);
+  }
+});
+
+test("java and kotlin: a mapping with several paths is a route for each, under each of its class's paths", () => {
+  const config = `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth.requestMatchers("/api/public/**", "/public/**").permitAll().anyRequest().authenticated()).build();
+  }
+}
+`;
+  assert.deepEqual(
+    javaRoutes({
+      "src/SecurityConfig.java": config,
+      "src/Users.java": '@RestController\n@RequestMapping("/api")\npublic class Users {\n  @DeleteMapping({"/users/{id}", "/public/users/{id}"})\n  public void delete() {}\n}\n',
+    }),
+    ["DELETE /api/public/users/{id} open", "DELETE /api/users/{id} protected"]
+  );
+  assert.deepEqual(
+    javaRoutes({
+      "src/SecurityConfig.java": config,
+      "src/Users.java":
+        '@RestController\n@RequestMapping(value = {"/v1", "/public"})\npublic class Users {\n  @GetMapping(path = {"/users/{id}", "/people/{id}"})\n  public void user() {}\n}\n',
+    }),
+    ["GET /public/people/{id} open", "GET /public/users/{id} open", "GET /v1/people/{id} protected", "GET /v1/users/{id} protected"]
+  );
+
+  const report = run(
+    {
+      "src/main/kotlin/Api.kt": '@RestController\n@RequestMapping(["/v1", "/public"])\nclass Users {\n    @GetMapping("/users/{id}")\n    fun user() = 1\n}\n',
+      "src/main/kotlin/SecurityConfig.kt":
+        "@Configuration\nclass SecurityConfig {\n@Bean\nfun filterChain(http: HttpSecurity): SecurityFilterChain = http\n    .authorizeHttpRequests {\n" +
+        '        it.requestMatchers("/public/**").permitAll()\n            .anyRequest().authenticated()\n    }\n    .build()\n}\n',
+    },
+    checkAuthentication
+  );
+  assert.deepEqual(routesOf(report), { "GET /v1/users/{id}": "a security rule requiring authenticated", "GET /public/users/{id}": null });
+});
+
+test("java: a chain's rules include the method or field of its class that it names", () => {
+  const api = '@RestController\npublic class Api {\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n  @GetMapping("/public/docs")\n  public void docs() {}\n}\n';
+  const config = (chain, members) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    ${chain}
+    return http.build();
+  }
+
+${members}
+}
+`;
+  const REGISTRY = "AuthorizeHttpRequestsConfigurer<HttpSecurity>.AuthorizationManagerRequestMatcherRegistry";
+  const shapes = (rules) => [
+    // a method reference
+    ["http.authorizeHttpRequests(this::authorize);", `  private void authorize(${REGISTRY} a) {\n    a${rules};\n  }`],
+    // a Customizer field
+    ["http.authorizeHttpRequests(rules);", `  private final Customizer<${REGISTRY}> rules = a -> a${rules};`],
+    // a method the chain calls with the builder
+    ["authorize(http);", `  private void authorize(HttpSecurity http) throws Exception {\n    http.authorizeHttpRequests(a -> a${rules});\n  }`],
+  ];
+  for (const [chain, members] of shapes(".anyRequest().authenticated()")) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, members), "src/Api.java": api }), ["DELETE /api/users/{id} protected", "GET /public/docs protected"], chain);
+  }
+  for (const [chain, members] of shapes('.requestMatchers("/public/**").permitAll().anyRequest().authenticated()')) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, members), "src/Api.java": api }), ["DELETE /api/users/{id} protected", "GET /public/docs open"], chain);
+  }
+  for (const [chain, members] of shapes(".anyRequest().permitAll()")) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, members), "src/Api.java": api }), ["DELETE /api/users/{id} open", "GET /public/docs open"], chain);
+  }
+  // Named where they cannot be found, the rules are not read, and the chain credits nothing.
+  assert.deepEqual(
+    javaRoutes({ "src/SecurityConfig.java": config("http.authorizeHttpRequests(SharedRules::apply);", ""), "src/Api.java": api }),
+    ["DELETE /api/users/{id} open", "GET /public/docs open"]
+  );
+  // A chain with no authorization rules checks no access: httpBasic and formLogin reject nothing.
+  for (const chain of ["http.httpBasic(Customizer.withDefaults());", "http.formLogin(Customizer.withDefaults());"]) {
+    assert.deepEqual(javaRoutes({ "src/SecurityConfig.java": config(chain, ""), "src/Api.java": api }), ["DELETE /api/users/{id} open", "GET /public/docs open"], chain);
+  }
+  // The rules a narrowed chain names are its own: they make no chain for the routes it does not take.
+  const narrowed = `@Configuration
+public class PublicConfig {
+  @Bean
+  @Order(1)
+  public SecurityFilterChain publicChain(HttpSecurity http) throws Exception {
+    return http.securityMatcher("/public/**").authorizeHttpRequests(this::open).build();
+  }
+
+  private void open(${REGISTRY} a) {
+    a.anyRequest().permitAll();
+  }
+}
+`;
+  assert.deepEqual(
+    javaRoutes({
+      "src/SecurityConfig.java": config("http.authorizeHttpRequests(a -> a.anyRequest().authenticated());", ""),
+      "src/PublicConfig.java": narrowed,
+      "src/Api.java": api,
+    }),
+    ["DELETE /api/users/{id} protected", "GET /public/docs open"]
+  );
+});
+
+test("java: a mapping on an annotation type is a composed annotation's, not a route", () => {
+  const config = (permit) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth${permit}.anyRequest().authenticated()).build();
+  }
+}
+`;
+  const api = '@RestController\npublic class Api {\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n}\n';
+  for (const annotation of [
+    "@Target(ElementType.METHOD)\n@Retention(RetentionPolicy.RUNTIME)\n@RequestMapping(method = RequestMethod.GET)\npublic @interface GetOnly {}\n",
+    '@Retention(RetentionPolicy.RUNTIME)\n@GetMapping("/x")\npublic @interface XGet {\n  String value() default "";\n}\n',
+    '@RequestMapping("/api")\n@Documented\npublic @interface Api {}\n',
+    '@RequestMapping("/api") @Documented @interface Api {}\n',
+  ]) {
+    for (const permit of ["", '.requestMatchers("/x", "/api").permitAll()']) {
+      assert.deepEqual(
+        javaRoutes({ "src/SecurityConfig.java": config(permit), "src/Api.java": api, "src/Composed.java": annotation }),
+        ["DELETE /api/users/{id} protected"],
+        annotation + permit
+      );
+    }
+  }
+});
 
 test("ruby: a Sinatra route without a before filter fails", () => {
   const { failures } = run({ "app.rb": "post '/logs' do\n  Log.create(params)\nend\n" }, authenticationFailures);
@@ -1097,6 +1669,25 @@ test("kotlin: Spring mappings, Kotlin array syntax and a class prefix; @PreAutho
     "POST /owners/{ownerId}/pets/{petId}/visits": null,
     "GET /vets.json": null,
   });
+});
+
+test("kotlin: a class path that cannot be read leaves its routes uncredited by the security rules", () => {
+  const config =
+    "@Configuration\nclass SecurityConfig {\n@Bean\nfun filterChain(http: HttpSecurity): SecurityFilterChain = http\n    .authorizeHttpRequests {\n" +
+    '        it.requestMatchers("/api/users/**").permitAll()\n            .anyRequest().authenticated()\n    }\n    .build()\n}\n';
+  const controller = (mapping) =>
+    `@RestController\n@RequestMapping(${mapping})\nclass UserController {\n    @GetMapping("/{id}")\n    fun user() = 1\n}\n`;
+  for (const [mapping, expected] of [
+    ['"/api/users"', { "GET /api/users/{id}": null }],
+    ['value = ["/api/users"]', { "GET /api/users/{id}": null }],
+    ['arrayOf("/api/users")', { "GET /api/users/{id}": null }],
+    ['"/api/orders"', { "GET /api/orders/{id}": "a security rule requiring authenticated" }],
+    ["BASE_PATH", { "GET /<BASE_PATH>/{id}": null }],
+    ['"/api" + USERS', { 'GET /<"/api" + USERS>/{id}': null }],
+  ]) {
+    const report = run({ "src/main/kotlin/Api.kt": controller(mapping), "src/main/kotlin/SecurityConfig.kt": config }, checkAuthentication);
+    assert.deepEqual(routesOf(report), expected, mapping);
+  }
 });
 
 // kotlin-spring-realworld: @ApiKeySecured, enforced by an aspect that answers 401.

@@ -261,6 +261,35 @@ whether a Rails route requires sign-in is decided in its controller (`before_act
 regular expression or a condition, which protects nothing here, and the class a filter belongs to in
 a modular app — a filter counts for every route in the project.
 
+In Java, a Spring route's path joins its class's `@RequestMapping` to its own (a mapping with no
+path is the class's path, and a nested class takes no prefix from the one around it), and its method
+is the one `method =` names. A mapping that names several paths is a route for each, under each path
+its class names, in Java and Kotlin. It counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed`
+beside the mapping, or by the security configuration. Each method that returns a
+`SecurityFilterChain` or `SecurityWebFilterChain`, and each `configure(HttpSecurity)`, is a chain of
+its own, with its path rules taken in order as Spring takes them, including those of a method or field
+of its file that it names in their place (`authorizeHttpRequests(this::authorize)`, a `Customizer`
+field, `authorize(http)`); rules written outside such a method, and named by none, make one chain more.
+A chain with no authorization rules (`httpBasic` or `formLogin` alone) checks no access, so it opens
+every route it can take. A route counts as protected only when every chain that can take it requires
+authentication or a role for it, since which chain Spring tries first is not read. A chain that
+names the requests it takes (`securityMatcher("/api/**")`, `antMatcher("/api/**")` on the
+`HttpSecurity` builder) can take the routes its patterns match, and every route when its patterns are
+not literals; a matcher's own factory inside a rule (`AntPathRequestMatcher.antMatcher(...)`) does not
+narrow the chain. Two applications in
+one tree are read as one, so a path one of them permits is open in both. In Java and Kotlin, a route
+that answers every method is opened by a rule permitting one method, and is not protected by a rule
+requiring authentication for one method alone. A rule whose paths are not string literals
+(`requestMatchers(PUBLIC_PATHS)`, `requestMatchers(toH2Console())`) may match any route that reaches
+it: a permit of that kind opens every route the rules before it do not decide, and a requirement of
+that kind protects none. A path, the class's or the method's, that is not string literals
+(`@RequestMapping(BASE_PATH)`, `@GetMapping(API + "/users")`) or holds a property placeholder
+(`"${api.prefix}/users"`; in Kotlin, a template) is reported with that expression for the path
+(`/<BASE_PATH>/{id}`); every chain can take the route, and a chain protects it only where it requires
+authentication before it permits any path. A mapping on an annotation type (`@interface`) belongs to
+a composed annotation and is not a route. Not read: the routes declared with a composed annotation,
+and hand-registered interceptors and filters.
+
 In Kotlin, a Spring route counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed` on the
 handler or its class, by an annotation of the project's that an `@Aspect` enforces with 401 or 403
 (unless the use says `mandatory = false`), or by the security configuration's path rules, taken in

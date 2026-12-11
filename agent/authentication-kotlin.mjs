@@ -48,7 +48,13 @@ function annotationsOf(text, masked) {
           const raw = masked.slice(a, b);
           const named = /^\s*(\w+)\s*=(?!=)\s*/.exec(raw);
           const from = a + (named ? named[0].length : raw.length - raw.trimStart().length);
-          args.push({ name: named ? named[1] : null, literals: literalsIn(text, masked, from, b), raw: text.slice(from, b).trim() });
+          args.push({
+            name: named ? named[1] : null,
+            literals: literalsIn(text, masked, from, b),
+            raw: text.slice(from, b).trim(),
+            // Nothing but string literals, alone or in an array: `"/a"`, `["/a", "/b"]`, `arrayOf("/a")`.
+            onlyLiterals: !masked.slice(from, b).replace(/"[^"]*"|'[^']*'/g, "").replace(/\barrayOf\b|[\s[\](),]/g, ""),
+          });
         }
         end = close + 1;
         re.lastIndex = end;
@@ -178,6 +184,16 @@ const REJECTS_CALLER =
   /\bSC_(?:UNAUTHORIZED|FORBIDDEN)\b|\bHttpStatus\s*\.\s*(?:UNAUTHORIZED|FORBIDDEN)\b|\bHttpStatusCode\s*\.\s*(?:Unauthorized|Forbidden)\b|\b(?:Unauthori[sz]ed|AccessDenied|Forbidden|Authentication)\w*Exception\b|\bstatus\s*=\s*40[13]\b|\bsendError\s*\(\s*40[13]\b/;
 const SWITCHED_OFF = /^(?:mandatory|required|enabled|enforced?|active)$/;
 
+// A mapping's path written as anything but string literals (`@RequestMapping(BASE_PATH)`,
+// `@GetMapping(API + "/users")`) or with a template (`"$API/users"`), as the expression in angle
+// brackets, or null when it is read.
+function unreadPath(a) {
+  const unread = a.args.filter(
+    (x) => (!x.name || x.name === "value" || x.name === "path") && (!x.onlyLiterals || x.literals.some((l) => l.includes("$")))
+  );
+  return unread.length ? `<${unread.map((x) => x.raw).join(", ")}>` : null;
+}
+
 function mappingPaths(a) {
   const pos = a.args.filter((x) => !x.name || x.name === "value" || x.name === "path").flatMap((x) => x.literals);
   return pos.length ? pos : [null];
@@ -214,13 +230,17 @@ function springRoutes(index, file) {
     if (!mappings.length) continue;
     const cls = fn.cls;
     const classMapping = cls && cls.annotations.find((a) => a.name === "RequestMapping");
-    const prefix = classMapping ? mappingPaths(classMapping)[0] : null;
+    const unreadPrefix = classMapping ? unreadPath(classMapping) : null;
+    const prefixes = unreadPrefix ? [unreadPrefix] : classMapping ? mappingPaths(classMapping) : [null];
     const auth =
       fn.annotations.map((a) => annotationProtects(index, a)).find(Boolean) ||
       (cls && cls.annotations.map((a) => annotationProtects(index, a)).find(Boolean)) ||
       null;
     for (const a of mappings) {
-      for (const p of mappingPaths(a)) {
+      const unreadOwn = unreadPath(a);
+      const unread = unreadPrefix || unreadOwn;
+      // One route for each path, under each of the class's.
+      for (const [prefix, p] of prefixes.flatMap((prefix) => (unreadOwn ? [unreadOwn] : mappingPaths(a)).map((p) => [prefix, p]))) {
         const { method, methodSpec } = mappingVerb(a);
         const route = joinPath([prefix, p]);
         out.push({
@@ -232,7 +252,8 @@ function springRoutes(index, file) {
           line: a.line,
           kind: "spring",
           framework: "Spring",
-          auth: auth || securityRuleFor(index, method, route),
+          // A route under a path that is not read may match any rule.
+          auth: auth || securityRuleFor(index, method, unread ? null : route),
           body: fn.body && fn.body.to > fn.body.from ? file.text.slice(fn.body.from, fn.body.to + 1) : null,
         });
       }
@@ -261,8 +282,26 @@ function enforcedAnnotations(files) {
   return enforced;
 }
 
-// The security configuration's authorization rules, in the order Spring applies them.
-function securityRules(files) {
+// What a matcher's arguments name: "any" for every path (`anyRequest`, or only an HTTP method), the
+// paths when every argument is a string literal, or null when an argument is anything else -- a
+// constant, a call, a matcher object -- whose paths cannot be read.
+function matcherPaths(text, masked, from, to) {
+  if (/^\s*any(?:Request|Exchange)\s*$/.test(masked.slice(from, to))) return "any";
+  const paths = [];
+  let methodOnly = false;
+  for (const [a, b] of splitTopLevel(masked, from, to)) {
+    const arg = masked.slice(a, b).trim();
+    if (!arg) continue;
+    if (/^HttpMethod\s*\.\s*\w+$/.test(arg)) methodOnly = true;
+    else if (/^(?:"[^"]*"|'[^']*')$/.test(arg)) paths.push(...literalsIn(text, masked, a, b));
+    else return null;
+  }
+  return paths.length ? paths : methodOnly ? "any" : [];
+}
+
+// The security configuration's authorization rules, in the order Spring applies them. A rule whose
+// paths cannot be read is kept with `patterns: null`: it may match any route that reaches it.
+export function securityRules(files) {
   const rules = [];
   const ACCESS = /^(permitAll|anonymous|authenticated|fullyAuthenticated|rememberMe|denyAll|hasRole|hasAnyRole|hasAuthority|hasAnyAuthority|access|hasIpAddress)$/;
   for (const f of files) {
@@ -277,8 +316,7 @@ function securityRules(files) {
       const access = /^\s*(\w+)/.exec(masked.slice(...args[args.length - 1]));
       if (!access || !ACCESS.test(access[1])) continue;
       const method = /HttpMethod\s*\.\s*(\w+)/.exec(masked.slice(args[0][0], args[args.length - 2][1]));
-      const target = masked.slice(...args[args.length - 2]);
-      const patterns = /\banyRequest\b/.test(target) ? "any" : literalsIn(text, masked, ...args[args.length - 2]);
+      const patterns = matcherPaths(text, masked, ...args[args.length - 2]);
       rules.push({ method: method ? method[1].toUpperCase() : null, patterns, access: access[1], at: m.index });
     }
     // Chained: .requestMatchers("/a").permitAll(), .anyRequest().authenticated().
@@ -291,17 +329,17 @@ function securityRules(files) {
       const method = /HttpMethod\s*\.\s*(\w+)/.exec(masked.slice(open, close));
       rules.push({
         method: method ? method[1].toUpperCase() : null,
-        patterns: any ? "any" : literalsIn(text, masked, open + 1, close),
+        patterns: any ? "any" : matcherPaths(text, masked, open + 1, close),
         regex: m[1] === "regexMatchers",
         access: access[1],
         at: m.index,
       });
     }
   }
-  return rules.filter((r) => r.patterns === "any" || r.patterns.length);
+  return rules.filter((r) => r.patterns === "any" || r.patterns === null || r.patterns.length);
 }
 
-function antToRegex(pattern) {
+export function antToRegex(pattern) {
   const body = pattern
     .replace(/[.+^$|()[\]\\]/g, "\\$&")
     .replace(/\{[^}]*\}/g, "[^/]+")
@@ -313,12 +351,20 @@ function antToRegex(pattern) {
   return new RegExp(`^${body}/?$`);
 }
 
-function securityRuleFor(index, method, route) {
+// The rule that decides `method route`, as text, or null when it is permitted or nothing decides it.
+// A null route is one whose path is not known: any rule naming paths may match it, so a permit naming
+// paths opens it and only a requirement for every path protects it.
+export function securityRuleFor(index, method, route) {
   if (!index.rules.length) return null;
-  const probe = route.replace(/\{[^}]*\}/g, "x");
+  const probe = route == null ? null : route.replace(/\{[^}]*\}/g, "x");
   for (const rule of index.rules) {
     if (rule.method && method !== "ANY" && rule.method !== method) continue;
-    let hit = rule.patterns === "any";
+    // A route that answers every method meets a rule for one of them only for that method: a
+    // permit still opens it, and a requirement leaves the other methods to the rules after it.
+    const forOneMethod = Boolean(rule.method) && method === "ANY";
+    // A rule whose paths are not read, or a route whose path is not, may or may not match.
+    const maybe = rule.patterns !== "any" && (rule.patterns === null || probe === null);
+    let hit = rule.patterns === "any" || maybe;
     if (!hit) {
       hit = rule.patterns.some((p) => {
         try {
@@ -329,7 +375,9 @@ function securityRuleFor(index, method, route) {
       });
     }
     if (!hit) continue;
-    return rule.access === "permitAll" || rule.access === "anonymous" ? null : `a security rule requiring ${rule.access}`;
+    const permits = rule.access === "permitAll" || rule.access === "anonymous";
+    if ((forOneMethod || maybe) && !permits) continue;
+    return permits ? null : `a security rule requiring ${rule.access}`;
   }
   return null;
 }

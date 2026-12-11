@@ -1894,6 +1894,45 @@ function another file exports, of any case (`adminRoute`). A path constant (`API
 `AUTH_PATH`), one word in capitals (`AUTH`, `JWT`) and a constant made by other middleware are still
 read as paths. No calibration route moves.
 
+### After v1.23.0
+
+**After v1.23.0: Java routes take their class's path, and each Spring Security filter chain is read
+on its own.** A class-level `@RequestMapping` was reported as a route of its own, and the routes in
+the class were reported without its path, so a security rule for `/identity/api/v2/**` never matched
+them. A mapping written with `path =`, or with no path, was not read at all. And a configuration
+whose `.authenticated()` came more than 400 characters after `authorizeHttpRequests` protected
+nothing, so every route was reported open. Now each route's full path is matched against the rules of
+every filter chain, in order, and a route counts as protected when every chain that can take it
+requires authentication for it.
+
+| The project (calibration) | v1.23.0 | now |
+|---|---|---|
+| WebGoat: two applications, each with a chain requiring authentication after a permitted list | 193 routes, 189 open | 254 routes, 12 open: the 7 paths the two configurations permit, and 5 service mappings whose paths are constants, under a chain that permits paths before it requires authentication |
+| spring-realworld: `@RequestMapping(path = ...)` and `@GetMapping` with no path | 0 routes | 19 routes, 7 open: the reads, sign-up and sign-in it permits; **blocked**, as its Kotlin port is |
+| spring-petclinic: `@RequestMapping("/owners/{ownerId}")` on the class | 18 routes | 17: the class mapping is not a route |
+
+A chain's rules include those of a method or field of its class that it names
+(`authorizeHttpRequests(this::authorize)`, a `Customizer` field). A chain with no authorization rules
+(`httpBasic` or `formLogin` alone) checks no access, so a catch-all chain of that kind now opens the
+routes it can take, where any `.authenticated()` elsewhere in the project protected them.
+
+A project that passed because no route was read, as spring-realworld did, can now block on the routes
+its configuration permits. A project whose configuration was more than 400 characters long can now
+pass.
+
+In Java and Kotlin, a path rule whose paths are not string literals
+(`requestMatchers(PUBLIC_PATHS).permitAll()`, `authorize(PUBLIC_PATHS, permitAll)`) may match any
+route that reaches it, so a permit of that kind opens every route the rules before it do not decide,
+where it was skipped. A path, the class's or the method's, that is not string literals
+(`@RequestMapping(BASE_PATH)`, `@GetMapping(API + "/users")`) or holds a property placeholder
+(`"${api.prefix}/users"`) is reported with that expression for the path (`/<BASE_PATH>/{id}`), where
+the route was reported by its literal part, without its class's path, or not at all; a filter chain
+protects it only where it requires authentication before it permits any path. A mapping that names
+several paths (`@GetMapping({"/a", "/public/a"})`), or sits in a class that does, is a route for each,
+where only the first path was read. A mapping on an annotation type (`@GetMapping("/x") public
+@interface XGet {}`) is no longer reported as a route. Either can move a project from passing
+to blocked. No calibration route moves.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
