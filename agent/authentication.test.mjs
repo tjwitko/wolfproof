@@ -3830,3 +3830,96 @@ test("the Go advice for a check in the handler asks for the credential to be ver
     assert.doesNotMatch(said, /reads the `Authorization` header/, router);
   }
 });
+
+// Route middleware is read from what a route call names, and an inline handler's body is not part of
+// it: the body is code the route runs once it is reached, judged by the handler rule. Read as
+// middleware, a word in its first lines -- an error string, a log line, a local -- protected the route.
+const INLINE_EXPRESS = "const express = require('express');\nconst app = express();\nconst router = express.Router();\n";
+const INLINE_FASTIFY = "const fastify = require('fastify')();\n";
+const INLINE_DELETE = "await db.users.delete(req.params.id);\n  res.sendStatus(204);";
+
+test("a word in an inline handler's body is not route middleware", () => {
+  const open = {
+    "error string": `app.delete('/users/:id', async (req, res) => {\n  if (req.query.dry) return res.status(401).json({ error: 'unauthorized' });\n  ${INLINE_DELETE}\n});\n`,
+    "log line": `app.delete('/users/:id', async (req, res) => {\n  log.info('currentUser not required here');\n  ${INLINE_DELETE}\n});\n`,
+    "local": `app.delete('/users/:id', async (req, res) => {\n  const bearer = null;\n  ${INLINE_DELETE}\n});\n`,
+    "function expression": `app.delete('/users/:id', async function (req, res) {\n  const currentUser = "system";\n  ${INLINE_DELETE}\n});\n`,
+    "wrapped arrow": `app.delete('/users/:id', asyncHandler(async (req, res) => {\n  const jwt = null;\n  ${INLINE_DELETE}\n}));\n`,
+    "expression body": `app.delete('/users/:id', (req, res) => res.json({ currentUser: null }));\n`,
+    "chained, bare parameter": `router.route('/users/:id').delete(req => {\n  const bearer = null\n  return db.users.delete(req.params.id)\n})\n`,
+    // A brace in a string does not end the body early and leave the rest of it to be read.
+    "brace in a string": `app.delete('/users/:id', async (req, res) => {\n  res.write('}');\n  const bearer = null;\n  ${INLINE_DELETE}\n});\n`,
+  };
+  const typed = {
+    "typed parameter": `app.delete('/users/:id', async (req: AuthenticatedRequest, res) => {\n  ${INLINE_DELETE}\n});\n`,
+    "typed return": `app.delete('/users/:id', async (req: Request, res: Response): Promise<AuthResult> => {\n  ${INLINE_DELETE}\n});\n`,
+  };
+  const fastify = {
+    "shorthand": `fastify.delete('/users/:id', async (req, reply) => {\n  const bearer = null;\n  await db.users.delete(req.params.id);\n});\n`,
+    "route object": `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  handler: async (req, reply) => {\n    const bearer = null;\n    await db.users.delete(req.params.id);\n  },\n});\n`,
+    "route object with another hook": `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  preHandler: rateLimit,\n  handler: async (req, reply) => {\n    const bearer = null;\n    await db.users.delete(req.params.id);\n  },\n});\n`,
+  };
+  const cases = [
+    ...Object.entries(open).map(([k, v]) => [k, "server.js", INLINE_EXPRESS + v]),
+    ...Object.entries(typed).map(([k, v]) => [k, "server.ts", INLINE_EXPRESS + v]),
+    ...Object.entries(fastify).map(([k, v]) => [`fastify ${k}`, "server.js", INLINE_FASTIFY + v]),
+  ];
+  for (const [name, file, src] of cases) {
+    const { routes } = run({ [file]: src }, checkAuthentication);
+    assert.equal(routes.length, 1, name);
+    assert.equal(routes[0].protectedBy, null, name);
+  }
+});
+
+test("middleware named before or around an inline handler, and a Fastify hook written inline, still count", () => {
+  const cases = {
+    "named middleware": [INLINE_EXPRESS, `app.delete('/users/:id', requireAuth, async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "passport.authenticate": [INLINE_EXPRESS, `app.delete('/users/:id', passport.authenticate('jwt', { session: false }), async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "named middleware before a wrapped arrow": [INLINE_EXPRESS, `app.delete('/users/:id', requireAuth, asyncHandler(async (req, res) => {\n  ${INLINE_DELETE}\n}));\n`],
+    "chained, with middleware": [INLINE_EXPRESS, `router.route('/users/:id').delete(requireAuth, async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "inline middleware that refuses": [INLINE_EXPRESS, `app.delete('/users/:id', (req, res, next) => {\n  if (!req.isAuthenticated()) return res.sendStatus(401);\n  next();\n}, async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "fastify options preHandler": [INLINE_FASTIFY, `fastify.delete('/users/:id', { preHandler: [fastify.authenticate] }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify options, inline onRequest": [INLINE_FASTIFY, `fastify.delete('/users/:id', { onRequest: async (req) => { await req.jwtVerify(); } }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify options, inline onRequest with a bare parameter": [INLINE_FASTIFY, `fastify.delete('/users/:id', { onRequest: req => req.jwtVerify() }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify options, inline preHandler in a list": [INLINE_FASTIFY, `fastify.delete('/users/:id', { preHandler: [rateLimit, async (req) => { await req.jwtVerify(); }] }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify route object preHandler": [INLINE_FASTIFY, `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  preHandler: fastify.authenticate,\n  handler: async (req, reply) => {\n    await db.users.delete(req.params.id);\n  },\n});\n`],
+    "fastify route object, inline onRequest": [INLINE_FASTIFY, `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  onRequest: async (req) => { await req.jwtVerify(); },\n  handler: async (req, reply) => {\n    await db.users.delete(req.params.id);\n  },\n});\n`],
+  };
+  for (const [name, [head, src]] of Object.entries(cases)) {
+    const { routes } = run({ "server.js": head + src }, checkAuthentication);
+    assert.equal(routes.length, 1, name);
+    assert.ok(routes[0].protectedBy, name);
+  }
+});
+
+test("a credential header named by a constant in the route's own file is read as the literal is", () => {
+  const handler = (header) =>
+    "const express = require('express');\nconst app = express();\n" +
+    header +
+    "app.get('/support/:id', async (req, res) => {\n" +
+    "  const provided = req.get(SUPPORT_HEADER);\n" +
+    "  if (!provided || !matches(provided)) throw new HttpError(401);\n" +
+    "  res.json(await store.get(req.params.id));\n});\n";
+  const protectedBy = (src) => run({ "server.js": src }, checkAuthentication).routes[0].protectedBy;
+  assert.equal(protectedBy(handler('const SUPPORT_HEADER = "x-support-api-key";\n')), "a credential checked in the handler");
+  assert.equal(
+    protectedBy(handler('const SUPPORT_HEADER = "x-support-api-key";\n').replace("req.get(SUPPORT_HEADER)", "req.headers[SUPPORT_HEADER]")),
+    "a credential checked in the handler"
+  );
+  assert.equal(
+    protectedBy(handler('const $HEADER = "x-support-token";\n').replace("req.get(SUPPORT_HEADER)", "req.get($HEADER)")),
+    "a credential checked in the handler"
+  );
+  // A header that names no credential, and a constant this file does not declare, are not one.
+  assert.equal(protectedBy(handler('const SUPPORT_HEADER = "x-request-id";\n')), null);
+  assert.equal(protectedBy(handler("const { SUPPORT_HEADER } = require('./headers');\n")), null);
+});
+
+test("a route call holding a long run of arrows is read in linear time", () => {
+  const n = 30000;
+  for (const body of ["(".repeat(n) + ")=>".repeat(n), "()=>".repeat(n), "{ preHandler: [" + "(a) => {".repeat(n)]) {
+    const started = Date.now();
+    run({ "server.js": "const express = require('express');\nconst app = express();\napp.get('/x', " + body + ", h);\n" }, checkAuthentication);
+    assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+  }
+});

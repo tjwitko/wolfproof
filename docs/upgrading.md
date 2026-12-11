@@ -1933,6 +1933,28 @@ where only the first path was read. A mapping on an annotation type (`@GetMappin
 @interface XGet {}`) is no longer reported as a route. Either can move a project from passing
 to blocked. No calibration route moves.
 
+**After v1.23.0: a JavaScript route's middleware is read from what its call names, not from its
+inline handler's body.** An inline function among a route's arguments (`(req, res) => {...}`,
+`async function (req, res) {...}`, an arrow with an expression body, one passed through
+`asyncHandler(...)`) was read as route middleware for its first lines, so a handler that checks no
+one counted as protected when an error string, a log line or a local there said `unauthorized`,
+`currentUser`, `bearer` or `jwt`. That body is now judged by the
+[rule for checks inside the handler](checks.md#authentication-checked-inside-the-handler), in
+Express-shaped route calls, chained `.route(path).verb(...)` calls and Fastify's `route({...})`
+object. The value of a Fastify `preHandler`, `onRequest` or `preValidation` option is still read as
+the route's hook. A middleware written in place counts when the handler rule reads its check
+(`if (!req.isAuthenticated()) return res.sendStatus(401)`); one written as a conditional expression
+(`req.isAuthenticated() ? next() : res.sendStatus(401)`) does not, and its route is reported open. A
+handler that reads a credential header by a constant its own file declares
+(`req.get(API_KEY_HEADER)`, with `const API_KEY_HEADER = "x-api-key"`) and refuses without it counts
+as the literal form does. This can move a project from passing to blocked. In calibration, 4 routes
+move to open and no verdict moves. In the MCP TypeScript SDK (29 to 31 open), OAuth dynamic client
+registration accepts anyone, as the protocol has it, and was credited for the
+words `client_secret` and `token_endpoint_auth_method` in its handler; an example form checks its
+session cookie through a helper the handler rule does not follow. In OWASP Juice Shop (183 to 185),
+`GET` and `POST /dataerasure` look the caller up in the shop's own token store, which the handler
+rule does not read. The other 46 projects do not move.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
