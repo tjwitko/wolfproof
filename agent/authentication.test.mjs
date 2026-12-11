@@ -950,6 +950,32 @@ public class PublicConfig {
   );
 });
 
+test("java: a mapping on an annotation type is a composed annotation's, not a route", () => {
+  const config = (permit) => `@Configuration
+public class SecurityConfig {
+  @Bean
+  public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    return http.authorizeHttpRequests(auth -> auth${permit}.anyRequest().authenticated()).build();
+  }
+}
+`;
+  const api = '@RestController\npublic class Api {\n  @DeleteMapping("/api/users/{id}")\n  public void delete() {}\n}\n';
+  for (const annotation of [
+    "@Target(ElementType.METHOD)\n@Retention(RetentionPolicy.RUNTIME)\n@RequestMapping(method = RequestMethod.GET)\npublic @interface GetOnly {}\n",
+    '@Retention(RetentionPolicy.RUNTIME)\n@GetMapping("/x")\npublic @interface XGet {\n  String value() default "";\n}\n',
+    '@RequestMapping("/api")\n@Documented\npublic @interface Api {}\n',
+    '@RequestMapping("/api") @Documented @interface Api {}\n',
+  ]) {
+    for (const permit of ["", '.requestMatchers("/x", "/api").permitAll()']) {
+      assert.deepEqual(
+        javaRoutes({ "src/SecurityConfig.java": config(permit), "src/Api.java": api, "src/Composed.java": annotation }),
+        ["DELETE /api/users/{id} protected"],
+        annotation + permit
+      );
+    }
+  }
+});
+
 test("ruby: a Sinatra route without a before filter fails", () => {
   const { failures } = run({ "app.rb": "post '/logs' do\n  Log.create(params)\nend\n" }, authenticationFailures);
   assert.equal(failures.length, 1);

@@ -60,7 +60,8 @@ function annotationAt(text, masked, at, nameEnd) {
 }
 
 // What the annotation ending at `k` is on: "type" for a class, interface or record, with the extent
-// of its body, else "member".
+// of its body; "annotation" for an annotation type (`@interface GetOnly`), whose mapping is a composed
+// annotation's and declares no route; else "member".
 function annotated(masked, k) {
   const word = /[A-Za-z_$][\w$-]*/y;
   for (;;) {
@@ -70,6 +71,7 @@ function annotated(masked, k) {
       name.lastIndex = k;
       const m = name.exec(masked);
       if (!m) return { kind: "member" };
+      if (/^@\s*interface$/.test(m[0])) return { kind: "annotation" };
       k = m.index + m[0].length;
       let j = k;
       while (j < masked.length && /\s/.test(masked[j])) j++;
@@ -123,6 +125,7 @@ export function javaMappings(text, texts = [text]) {
     const pathArgs = args.filter((a) => !a.name || a.name === "value" || a.name === "path");
     const paths = pathArgs.flatMap((a) => a.literals);
     const on = annotated(masked, end);
+    if (on.kind === "annotation") continue;
     const unread = unreadPath(pathArgs);
     if (on.kind === "type") {
       types.push({ from: on.from, to: on.to, prefixes: unread ? [unread] : paths.length ? paths : [null], unread: Boolean(unread) });

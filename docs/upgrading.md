@@ -1929,7 +1929,8 @@ where it was skipped. A path, the class's or the method's, that is not string li
 the route was reported by its literal part, without its class's path, or not at all; a filter chain
 protects it only where it requires authentication before it permits any path. A mapping that names
 several paths (`@GetMapping({"/a", "/public/a"})`), or sits in a class that does, is a route for each,
-where only the first path was read. Either can move a project from passing
+where only the first path was read. A mapping on an annotation type (`@GetMapping("/x") public
+@interface XGet {}`) is no longer reported as a route. Either can move a project from passing
 to blocked. No calibration route moves.
 
 ## Keeping current

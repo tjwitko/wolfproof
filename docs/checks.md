@@ -286,7 +286,9 @@ that kind protects none. A path, the class's or the method's, that is not string
 (`@RequestMapping(BASE_PATH)`, `@GetMapping(API + "/users")`) or holds a property placeholder
 (`"${api.prefix}/users"`; in Kotlin, a template) is reported with that expression for the path
 (`/<BASE_PATH>/{id}`); every chain can take the route, and a chain protects it only where it requires
-authentication before it permits any path. Not read: hand-registered interceptors and filters.
+authentication before it permits any path. A mapping on an annotation type (`@interface`) belongs to
+a composed annotation and is not a route. Not read: the routes declared with a composed annotation,
+and hand-registered interceptors and filters.
 
 In Kotlin, a Spring route counts as protected by `@PreAuthorize`, `@Secured` or `@RolesAllowed` on the
 handler or its class, by an annotation of the project's that an `@Aspect` enforces with 401 or 403
