@@ -3937,6 +3937,11 @@ test("a credential header named by a constant counts only when the refusal is ti
     "a branch on the value with no 401, and a 401 for something else": "const k = req.get(API_KEY_HEADER);\n  if (!k) throw new Error('missing');\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json(item);",
     "a one-line branch on the value, then a 401 for something else": "const k = req.get(API_KEY_HEADER);\n  if (!k) log.warn('no key');\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json(item);",
     "a value computed before the read, from another of the same name": "let ok = false;\n  {\n    const k = req.query.k;\n    ok = Boolean(k);\n  }\n  const k = req.get(API_KEY_HEADER);\n  if (!ok) return res.status(401).end();\n  res.json(cache.get(k));",
+        "a branch on the value that only logs a refusal word": "const k = req.get(API_KEY_HEADER);\n  if (!k) console.log('unauthorized request');\n  res.json(db.items);",
+    "a branch on the value that only logs 'forbidden'": "const k = req.get(API_KEY_HEADER);\n  if (!k) log.warn('forbidden');\n  res.json(db.items);",
+    "a branch on the value that counts a 401 metric": "const k = req.get(API_KEY_HEADER);\n  if (!k) { metrics.inc('401'); }\n  res.json(db.items);",
+    "a branch on the value that logs 'Unauthorized' and a status call in a string": "const k = req.get(API_KEY_HEADER);\n  if (!k) log.warn('Unauthorized caller; would send res.status(401)');\n  res.json(db.items);",
+        "a branch on the value that counts 401 as a number": "const k = req.get(API_KEY_HEADER);\n  if (!k) { metrics.inc(401); }\n  res.json(db.items);",
         "an if written in a string": "const k = req.get(API_KEY_HEADER);\n  log.info('if (k) is empty we answer 401');\n  res.json(cache.get(k));",
   };
   for (const [name, body] of Object.entries(open)) assert.equal(route(body), null, name);
@@ -3944,6 +3949,13 @@ test("a credential header named by a constant counts only when the refusal is ti
     "compared with the key, 401 on a mismatch": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) return res.status(401).end();\n  res.json(db.items);",
     "read in the condition itself, 403": "if (req.get(API_KEY_HEADER) !== process.env.API_KEY) return res.sendStatus(403);\n  res.json(db.items);",
     "a value computed from it, refused with UnauthorizedError": "const providedKey = req.get(API_KEY_HEADER);\n  let expected = await keys.current();\n  let verified = Boolean(providedKey) && verifyCredential(expected, providedKey);\n  if (!verified) {\n    throw new UnauthorizedError('missing or invalid key');\n  }\n  res.json(db.items);",
+        "compared, a 401 with an 'Unauthorized' body": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) return res.status(401).json({ error: 'Unauthorized' });\n  res.json(db.items);",
+    "compared, throw new UnauthorizedError()": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw new UnauthorizedError();\n  res.json(db.items);",
+    "compared, an HttpError of 403": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw new HttpError(403, 'no');\n  res.json(db.items);",
+    "compared, statusCode set to 401": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) { res.statusCode = 401; return res.end(); }\n  res.json(db.items);",
+    "compared, createError(401)": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw createError(401);\n  res.json(db.items);",
+    "compared, throw new ForbiddenException()": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw new ForbiddenException();\n  res.json(db.items);",
+        "compared, StatusCodes.UNAUTHORIZED": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) return res.status(StatusCodes.UNAUTHORIZED).end();\n  res.json(db.items);",
         "read in the condition itself, looked up": "if (!keys.has(req.get(API_KEY_HEADER))) return res.sendStatus(403);\n  res.json(db.items);",
     "a block that refuses with Unauthorized": "const k = req.headers[API_KEY_HEADER];\n  if (!k || !keys.has(k)) {\n    return res.status(401).json({ error: 'Unauthorized' });\n  }\n  res.json(db.items);",
   };

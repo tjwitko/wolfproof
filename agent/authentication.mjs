@@ -1080,9 +1080,11 @@ const JS_AUTH_REJECTION =
 // a credential as the literal form's does. One imported from elsewhere is not resolved.
 const JS_HEADER_BY_NAME = /req\.headers\s*\[\s*([A-Za-z_$][\w$]*)\s*\]|req\.get\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g;
 
-// A refusal that says what it refuses: a 401 or 403, or an error named or worded for one
-// (`UnauthorizedError`, `ForbiddenException`).
-const JS_AUTH_STATUS = /\b(?:401|403)\b|\bUnauthori[sz]ed|\bForbidden/i;
+// A refusal that says what it refuses: a 401 or 403 given as the response's status, or an error named
+// for one (`UnauthorizedError`, `ForbiddenException`, `Unauthorized()`). Read in code with its strings
+// blanked: `log.warn('forbidden')` or `metrics.inc('401')` in the branch is not a refusal.
+const JS_AUTH_STATUS =
+  /\.\s*(?:status|sendStatus|writeHead|code)\s*\(\s*(?:401|403)\b|\bstatus(?:Code)?\s*[:=]\s*(?:401|403)\b|\bnew\s+[A-Za-z_$][\w$]*\s*\(\s*(?:401|403)\b|\b(?:createError|httpErrors?|abort)\s*\(\s*(?:401|403)\b|\bUnauthori[sz]ed\w*|\bForbidden\w*|\b(?:UNAUTHORIZED|FORBIDDEN)\b/;
 
 /** The index after the bracket that closes the one at `open`, in masked text. */
 function closingAfter(masked, open) {
@@ -1137,7 +1139,7 @@ function guardedByConstantHeader(body, fileText) {
         const stop = /[;\n]/.exec(masked.slice(b));
         end = stop ? b + stop.index : masked.length;
       }
-      if (JS_AUTH_STATUS.test(body.slice(b, end))) return true;
+      if (JS_AUTH_STATUS.test(masked.slice(b, end))) return true;
     }
   }
   return false;
