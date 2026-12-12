@@ -1933,6 +1933,20 @@ where only the first path was read. A mapping on an annotation type (`@GetMappin
 @interface XGet {}`) is no longer reported as a route. Either can move a project from passing
 to blocked. No calibration route moves.
 
+### After v1.23.1
+
+**After v1.23.1: a requirement is covered by the injection check only for what the injection rules
+block on, as the README lists it.** A task or baseline sentence that named a class the rules block
+on beside one they do not was listed as covered by `sast` when the second was open redirect,
+prototype pollution, mass assignment, regex injection or ReDoS, or unsafe reflection ("prevent SQL
+injection and open redirects"). It is now unread, as one naming LDAP or template injection was, and
+its note says what `sast` does not check for. Deserialization and reflection in general are uncovered;
+a loader or call the code-injection rules read, named on its own (`pickle.loads`, `yaml.load`,
+`unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`, `call_user_func`), is
+covered. A sentence about XML external entities is noted as getting an advisory, not a block. This
+changes only what the run says about the task text: no check switches on or off, and no verdict
+moves. None of the task files in this repository is read differently.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

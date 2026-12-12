@@ -6,7 +6,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { splitSentences, judgeSentences, unjudgedSentences, RECOGNISERS, alwaysOnCoverage } from "./requirement-sentences.mjs";
+import { splitSentences, judgeSentences, unjudgedSentences, RECOGNISERS, alwaysOnCoverage, INJECTION_NOT_COVERED, injectionNotCovered } from "./requirement-sentences.mjs";
 import { taskRetentionRequirement } from "./retention.mjs";
 import { taskRequiresRotation } from "./secret-rotation.mjs";
 import { taskRequiresImmutability } from "./immutability.mjs";
@@ -222,11 +222,88 @@ test("on the same topic is not covered: the check has to block on what the sente
     "Verify that passwords are hashed with a memory-hard function such as argon2id.", // not secret scanning
     "Verify that authorization checks enforce least privilege.",                      // not authentication
     "Verify that the application sets a Content-Security-Policy header.",              // nothing checks it
-    "Verify that the application is protected against SQL and LDAP injection.",        // LDAP is not read
     "Verify that no dependencies have known vulnerabilities.",                         // more than high and critical
     "Verify that all routes require MFA.",                                             // not what authentication checks
   ]) {
     assert.equal(alwaysOnCoverage(sentence, EVERYTHING_RAN), null, sentence);
+  }
+});
+  // A class the injection rules do not block on: not covered either, and the reason names it.
+  assert.deepEqual(alwaysOnCoverage("Verify that the application is protected against SQL and LDAP injection.", EVERYTHING_RAN), {
+    notCoveredBecause: "sast does not check for LDAP injection",
+  });
+
+// A sentence naming a class the injection rules block on and one they do not asks for more than they
+// read, whichever the second is: open redirect, prototype pollution, mass assignment, ReDoS and unsafe
+// reflection were missing from the list, and a sentence pairing one with SQL injection read as covered.
+test("a sentence naming any class the injection rules do not block on is not covered by them", () => {
+  for (const [sentence, named] of [
+    ["The app must prevent SQL injection and open redirects.", "open redirect"],
+    ["Inputs must be safe from SQL injection and prototype pollution.", "prototype pollution"],
+    ["Prevent SQL injection and mass assignment.", "mass assignment"],
+    ["Prevent command injection and ReDoS.", "regex injection and ReDoS"],
+    ["Prevent code injection and unsafe reflection.", "unsafe reflection"],
+    ["Prevent SQL injection and insecure deserialization.", "deserialization"],
+    ["Request data must never reach eval or getattr.", "unsafe reflection"],
+    ["Prevent code injection, including through ObjectInputStream.", "deserialization"],
+    ["Prevent SQL injection and NoSQL injection.", "NoSQL injection"],
+    ["Prevent SQL injection and XSS.", "cross-site scripting"],
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { notCoveredBecause: `sast does not check for ${named}` }, sentence);
+  }
+  assert.deepEqual(alwaysOnCoverage("Prevent SQL injection.", EVERYTHING_RAN), { coveredBy: "sast" });
+});
+
+test("a loader or call by name the code-injection rules read is covered when named alone", () => {
+  for (const sentence of [
+    "Request data must never reach eval or pickle.loads.",
+    "Never pass request input to yaml.load.",
+    "Request parameters must never be passed to constantize or const_get.",
+    "User input must not reach unserialize or call_user_func.",
+    "Never call Type.GetType with request data.",
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
+  }
+});
+
+test("a sentence asking about XXE is said to get an advisory, not to be read by nothing", () => {
+  for (const sentence of ["The XML parser must not resolve external entities (XXE).", "Prevent SQL injection and XXE."]) {
+    const { notCoveredBecause } = alwaysOnCoverage(sentence, EVERYTHING_RAN);
+    assert.match(notCoveredBecause, /reports an XML parser that resolves external entities as an advisory, and does not block on it/, sentence);
+    assert.doesNotMatch(notCoveredBecause, /does not check for/, sentence);
+  }
+});
+
+// The docs name what the injection rules do not cover. The task-text reading has to say the same, so
+// a class added to one and not the other fails here.
+test("the classes the docs say the injection rules do not cover are the ones the task text reads as uncovered", () => {
+  const readme = readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  const listed = /Not covered by these rules: (.*?)\. CodeQL/.exec(readme)[1];
+  const items = [];
+  let depth = 0;
+  let item = "";
+  for (const c of listed) {
+    if (c === "(") depth++;
+    if (c === ")") depth--;
+    if (c === "," && depth === 0) {
+      items.push(item);
+      item = "";
+    } else item += c;
+  }
+  items.push(item);
+  const readmeItems = items.map((i) => i.trim().replace(/^and /, ""));
+  const checks = readFileSync(path.join(__dirname, "..", "docs", "checks.md"), "utf8");
+  const section = checks.slice(checks.indexOf("- **Other classes of injection.**"), checks.indexOf("- **Memory safety in C and C++.**"));
+  const neither = /Neither is (.*?), or:/s.exec(section)[1].replace(/\s+/g, " ").split(/, /);
+  const bullets = [...section.matchAll(/^ {2}- ([^:;\n]+)/gm)].map((m) => m[1]);
+  const docItems = [...readmeItems, ...neither, ...bullets];
+  assert.ok(readmeItems.length >= 13 && bullets.length >= 8, `${readmeItems.length} README items, ${bullets.length} bullets`);
+  for (const d of docItems) {
+    assert.ok(injectionNotCovered(d).length > 0, `the docs name "${d}" and the task text does not read it as uncovered`);
+    assert.equal(alwaysOnCoverage(`Prevent SQL injection and ${d}.`, EVERYTHING_RAN).coveredBy, undefined, d);
+  }
+  for (const c of INJECTION_NOT_COVERED.filter((x) => x.name !== "XXE")) {
+    assert.ok(readmeItems.some((d) => c.re.test(d)), `the task text reads ${c.name} as uncovered and the README does not name it`);
   }
 });
 

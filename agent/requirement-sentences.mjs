@@ -85,15 +85,51 @@ const CREDENTIAL = /\b(?:credentials?|secrets?|api[- ]keys?|passwords?|tokens?|p
 const IN_SOURCE = /\b(?:hard[- ]?cod\w*|embedded in (?:the )?(?:source|code)|in (?:the )?(?:source(?: code)?|code(?:base)?|repositor(?:y|ies)|repo|version control|git)|committed|checked in(?:to)?)\b/i;
 
 // The classes the injection rules block on. Any other class named in the same sentence means it asks
-// for more than they read.
+// for more than they read. The loaders and calls by name the code-injection rules take request data
+// into count when a sentence names them alone: `pickle.loads`, `yaml.load`, PHP's `unserialize`,
+// Ruby's `constantize`, `const_get` and `public_send`, C#'s `Type.GetType`, PHP's `call_user_func`.
 const INJECTION_COVERED = [
   /\bparameteri[sz]ed (?:quer(?:y|ies)|statements?|sql)\b|\bprepared statements?\b|\bbind (?:variables|parameters)\b|\bsql injection\b/i,
   /\b(?:os |shell )?command injection\b|\bshell injection\b/i,
-  /\bcode injection\b|\beval\(?\b/i,
+  /\bcode injection\b|\beval\(?\b|\bpickle\.loads\b|\byaml\.load\b|\bunserialize\b|\bconstantize\b|\bconst_get\b|\bpublic_send\b|\bType\.GetType\b|\bcall_user_func(?:_array)?\b/i,
   /\bssrf\b|\bserver[- ]side request forgery\b/i,
   /\b(?:path|directory) traversal\b/i,
 ];
-const INJECTION_NOT_COVERED = /\b(?:ldap|xpath|nosql|xss|cross[- ]site|template|header|log|email|crlf|xml|html|css|expression language|el) injection\b|\bcross[- ]site scripting\b|\bxss\b|\bxxe\b|\bdeserializ\w*\b/i;
+
+// What the injection rules do not block on, as the README's "Not covered by these rules" names it,
+// each with the words a requirement uses for it. Deserialization and reflection in general are here:
+// the rules read only the loaders and calls above, so a sentence asking for either in general asks
+// for more, and so does one naming a loader or call they do not read (Java's `ObjectInputStream`,
+// which only the Kotlin rule reads; Python's `getattr`).
+export const INJECTION_NOT_COVERED = [
+  { name: "cross-site scripting", re: /\bcross[- ]site scripting\b|\bxss\b|\bcross[- ]site injection\b|\b(?:html|css) injection\b/i },
+  { name: "template injection", re: /\btemplate injection\b|\bssti\b|\b(?:expression language|el) injection\b/i },
+  { name: "LDAP injection", re: /\bldap injection\b/i },
+  { name: "open redirect", re: /\bopen[- ]redirect\w*\b|\bunvalidated redirect\w*\b|\burl redirection\b/i },
+  {
+    name: "deserialization",
+    re: /\bdeserializ\w*\b|\bunmarshal\w*\b|\bmarshal\.loads?\b|\bObjectInputStream\b|\breadObject\b|\bBinaryFormatter\b|\bXMLDecoder\b|\bjsonpickle\b|\bnode-serialize\b/i,
+  },
+  {
+    name: "unsafe reflection",
+    re: /\breflect(?:ion|ive)\b|\bgetattr\b|\bimportlib\b|\b__import__\b|\bforName\b|\bActivator\.CreateInstance\b|\bdynamic (?:imports?|method calls?|dispatch)\b/i,
+  },
+  { name: "mass assignment", re: /\bmass[- ]assignment\b|\bover[- ]?posting\b/i },
+  { name: "NoSQL injection", re: /\bnosql injection\b|\bmongo\w* injection\b/i },
+  { name: "prototype pollution", re: /\bprototype[- ]pollution\b|\b__proto__\b/i },
+  { name: "header and CRLF injection", re: /\b(?:header|crlf|email|mail header) injection\b|\bresponse splitting\b|\bcrlf\b/i },
+  { name: "log injection", re: /\blog (?:injection|forging)\b/i },
+  { name: "XPath injection", re: /\bxpath injection\b/i },
+  { name: "regex injection and ReDoS", re: /\bredos\b|\bregexp? injection\b|\bregular[- ]expression (?:injection|denial)\b|\bregular expressions? (?:built|made) from (?:request|user) (?:data|input)\b|\bcatastrophic backtracking\b/i },
+  // An XML parser resolving external entities is an advisory, not a block: named apart, so a
+  // sentence asking for it is not said to be read by nothing.
+  { name: "XXE", re: /\bxxe\b|\bxml (?:external entit\w*|injection)\b|\bexternal entit\w*\b/i },
+];
+
+/** The classes a sentence names that the injection rules do not block on. */
+export function injectionNotCovered(s) {
+  return INJECTION_NOT_COVERED.filter((c) => c.re.test(s)).map((c) => c.name);
+}
 
 const AUTH_EVERY_ROUTE =
   /\bauthenticat\w*\b[^.;]{0,60}\b(?:all|every|each|any)\s+(?:\w+\s+)?(?:routes?|endpoints?|requests?|apis?|pages?|handlers?)\b|\b(?:all|every|each)\s+(?:\w+\s+)?(?:routes?|endpoints?|apis?|handlers?)\b[^.;]{0,60}\bauthenticat\w*\b|\bno unauthenticated (?:access|routes?|endpoints?|requests?)\b/i;
@@ -111,7 +147,7 @@ export const ALWAYS_ON = [
   },
   {
     check: "sast",
-    recognises: (s) => INJECTION_COVERED.some((re) => re.test(s)) && !INJECTION_NOT_COVERED.test(s),
+    recognises: (s) => INJECTION_COVERED.some((re) => re.test(s)) && injectionNotCovered(s).length === 0,
     reads: SAST_LANGUAGES,
   },
   {
@@ -129,13 +165,24 @@ export const ALWAYS_ON = [
 /**
  * Whether an always-on check holds this project to `sentence`.
  * Returns { coveredBy } when it does, { notCoveredBecause } when a check would but cannot here, or
- * null when no always-on check is about it.
+ * when the sentence names an injection class the rules do not block on, and null when no always-on
+ * check is about it.
  *
  * @param {{ languages?: Record<string, number>, ran?: string[], couldNotRun?: string[] }} project
  */
 export function alwaysOnCoverage(sentence, { languages = {}, ran = [], couldNotRun = [] } = {}) {
   const r = ALWAYS_ON.find((x) => x.recognises(sentence));
-  if (!r) return null;
+  if (!r) {
+    // A class the injection rules do not block on is named, so the sentence is not held to; say
+    // what it asks that they do not, and that XXE is reported, only not blocked on.
+    const names = injectionNotCovered(sentence);
+    if (!names.length) return null;
+    const blocked = names.filter((n) => n !== "XXE");
+    const parts = [];
+    if (blocked.length) parts.push(`sast does not check for ${blocked.join(", ")}`);
+    if (names.includes("XXE")) parts.push("sast reports an XML parser that resolves external entities as an advisory, and does not block on it");
+    return { notCoveredBecause: parts.join("; ") };
+  }
   if (!ran.some((x) => x === r.check || x.startsWith(`${r.check}(`)) || couldNotRun.some((c) => c.startsWith(`${r.check}:`) || c.startsWith(`${r.check} `))) {
     return { notCoveredBecause: `${r.check} did not run here` };
   }
