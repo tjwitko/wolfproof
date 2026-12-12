@@ -1057,12 +1057,14 @@ Listed so that a clean verdict is read for what it is.
 - **Other classes of injection.** Shell, SQL, evaluators, SSRF and path traversal are covered, and
   an XML parser configured to resolve external entities is an advisory. The evaluators include the
   loaders that run what they load (`pickle.loads`, `yaml.load`, Ruby's `Marshal.load` and
-  `YAML.load`, PHP's `unserialize`, Kotlin's `ObjectInputStream`), and a method or class chosen by
-  name in Ruby, C# and PHP (`send`, `constantize`, `Type.GetType`, `call_user_func`). Cross-site
-  scripting is not covered: templates escape by default, so what is worth checking is the escape
-  hatches (`|safe`, `Markup()`, `dangerouslySetInnerHTML`, `html_safe`), and that is not written yet.
-  Neither is server-side template injection, LDAP injection, open redirect, deserialization by other
-  loaders, or:
+  `YAML.load`, PHP's `unserialize`, Kotlin's `ObjectInputStream`), and the calls that choose a
+  method or class by name in Ruby (`send`, `public_send`, `Object.const_get`, `constantize`), C#
+  (`Type.GetType`) and PHP (`call_user_func`). Cross-site scripting is not covered: templates escape
+  by default, so what is worth checking is the escape hatches (`|safe`, `Markup()`,
+  `dangerouslySetInnerHTML`, `html_safe`), and that is not written yet. Neither is server-side
+  template injection, LDAP injection, open redirect, deserialization by other loaders, or:
+  - unsafe reflection beyond those calls: a method, class or module chosen by request data, such as
+    Python's `getattr` or `importlib`, Java's `Class.forName` or JavaScript's `require(x)`;
   - mass assignment: a request body bound wholesale into a model, so a caller sets fields such as
     `role`;
   - NoSQL injection: request data used as a MongoDB query or operator;
@@ -1073,11 +1075,12 @@ Listed so that a clean verdict is read for what it is.
   - XPath injection;
   - a regular expression built from request data: regex injection, and ReDoS.
 
-  [CodeQL](#codeql-opt-in)'s code-scanning suites have queries for each of the first five, and for
-  some of the rest: mass assignment in Ruby; NoSQL injection in JavaScript and Python; prototype
-  pollution in JavaScript; response splitting in Java and Python; log forging in C#; XPath injection
-  in JavaScript, Python, Java, C# and Go; regex injection in JavaScript, Python, Ruby, Java, C#, Rust
-  and Swift, and ReDoS in the same but Rust.
+  [CodeQL](#codeql-opt-in)'s code-scanning suites, the ones that check runs, have queries for each
+  of the first five, and for some of the rest: unsafe reflection in JavaScript; mass assignment in
+  Ruby; NoSQL injection in JavaScript and Python; prototype pollution in JavaScript; response
+  splitting in Java and Python; log forging in C#; XPath injection in JavaScript, Python, Java, C#
+  and Go; regex injection in JavaScript, Python, Ruby, Java, C#, Rust and Swift, and ReDoS in the
+  same but Rust.
 - **Memory safety in C and C++.** Beyond `gets()`, buffer overflows, use-after-free and integer
   overflow are not checked: the patterns that find them flag most C code, and a check that blocks most
   projects gets switched off. A sanitiser build (`-fsanitize=address`) and a fuzzer find them better.
