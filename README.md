@@ -376,8 +376,14 @@ So that a clean verdict is read for what it is:
   unknown type, a name defined more than once — which is an advisory, and SSRF through any helper.
   Request data passed to a project helper that injects it, called in a way that can only mean that
   helper, blocks. Not covered by these rules: cross-site scripting, template injection, LDAP
-  injection, open redirect and insecure deserialization. CodeQL's code-scanning suites, when you
-  turn CodeQL on, have queries for each.
+  injection, open redirect, deserialization other than by the loaders the code-injection rules name,
+  unsafe reflection beyond the calls they name (Ruby's `send`, `public_send`, `const_get` and
+  `constantize`, C#'s `Type.GetType`, PHP's `call_user_func`), mass assignment, NoSQL injection,
+  prototype pollution, header and CRLF injection, log injection, XPath injection, and regular
+  expressions built from request data (regex injection and ReDoS). CodeQL's code-scanning suites,
+  the ones wolfproof runs when you turn CodeQL on, have queries for each of the first five, and for
+  some of the rest in some languages, which
+  [What it does not check](docs/checks.md#what-it-does-not-check) lists.
 - **Transitive npm dependencies without a lockfile.** A `package.json` with none has its direct
   dependencies checked at the lowest version each range allows, and the missing lockfile blocks.
   Once a [snapshot](docs/configuration.md#known-findings) holds it, it is an advisory, and the
