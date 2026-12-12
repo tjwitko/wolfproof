@@ -228,10 +228,13 @@ test("on the same topic is not covered: the check has to block on what the sente
     assert.equal(alwaysOnCoverage(sentence, EVERYTHING_RAN), null, sentence);
   }
 });
-  // A class the injection rules do not block on: not covered either, and the reason names it.
+
+// A class the injection rules do not block on: not covered either, and the reason names it.
+test("a sentence pairing SQL injection with LDAP injection is not covered, and the reason names LDAP", () => {
   assert.deepEqual(alwaysOnCoverage("Verify that the application is protected against SQL and LDAP injection.", EVERYTHING_RAN), {
     notCoveredBecause: "sast does not check for LDAP injection",
   });
+});
 
 // A sentence naming a class the injection rules block on and one they do not asks for more than they
 // read, whichever the second is: open redirect, prototype pollution, mass assignment, ReDoS and unsafe
