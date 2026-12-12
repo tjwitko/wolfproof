@@ -3950,6 +3950,45 @@ test("a credential header named by a constant counts only when the refusal is ti
   for (const [name, body] of Object.entries(credited)) assert.equal(route(body), "a credential checked in the handler", name);
 });
 
+// A constant is resolved in the file the handler's body came from. The route's own file may declare
+// an unrelated one of the same name, and a name the body's file imports has no value to read.
+test("a header constant is resolved in the handler's own file, and not when that file imports it", () => {
+  const app = (name) =>
+    "const express = require('express');\nconst handlers = require('./handlers');\nconst app = express();\n" +
+    (name ? `const NAME = '${name}';\n` : "") +
+    "app.get('/items', handlers.list);\n";
+  const handlers = (head, refusal) =>
+    head + `exports.list = (req, res) => {\n  const k = req.get(NAME);\n  ${refusal}\n  res.json(db.items);\n};\n`;
+  const protectedBy = (files) => run(files, checkAuthentication).routes[0].protectedBy;
+  for (const refusal of ["if (!k) throw new Error('missing');", "if (!k) return res.status(401).end();"]) {
+    // The handler's file names a header that is not a credential; the route's file has one that is.
+    assert.equal(protectedBy({ "app.js": app("x-api-key"), "handlers.js": handlers("const NAME = 'x-request-id';\n", refusal) }), null, refusal);
+    // The handler's file imports the name: it is not resolved, whatever the route's file declares.
+    assert.equal(protectedBy({ "app.js": app("x-api-key"), "handlers.js": handlers("const { NAME } = require('./config');\n", refusal) }), null, refusal);
+    assert.equal(protectedBy({ "app.js": app(null), "handlers.js": handlers("const NAME = 'x-request-id';\n", refusal) }), null, refusal);
+  }
+  // Declared in the handler's own file as a credential header, with the refusal tied to it: a check.
+  assert.equal(
+    protectedBy({ "app.js": app(null), "handlers.js": handlers("const NAME = 'x-api-key';\n", "if (k !== process.env.API_KEY) return res.status(401).end();") }),
+    "a credential checked in the handler"
+  );
+});
+
+// The same in a hand-rolled dispatch, where the handler the branch calls is followed into another file.
+test("a header constant in a handler a dispatch branch reaches is resolved in that handler's file", () => {
+  const app = (name) =>
+    'import { createServer } from "http";\nimport { handleItems } from "./handlers.js";\n' +
+    (name ? `const NAME = "${name}";\n` : "") +
+    'export const server = createServer((req, res) => {\n  const url = new URL(req.url, "http://localhost");\n' +
+    '  if (req.method === "GET" && url.pathname === "/items") {\n    return handleItems(req, res);\n  }\n});\n';
+  const handlers = (name) =>
+    `const NAME = "${name}";\nexport function handleItems(req, res) {\n  const k = req.headers[NAME];\n` +
+    "  if (k !== process.env.API_KEY) {\n    res.writeHead(401);\n    return res.end();\n  }\n  res.end(JSON.stringify(items));\n}\n";
+  const route = (files) => run(files, checkAuthentication).routes.find((r) => r.route === "/items");
+  assert.equal(route({ "app.js": app(null), "handlers.js": handlers("x-api-key") }).protectedBy, "a credential checked in the handler");
+  assert.equal(route({ "app.js": app("x-api-key"), "handlers.js": handlers("x-request-id") }).protectedBy, null);
+});
+
 test("a route call holding a long run of arrows is read in linear time", () => {
   const n = 30000;
   for (const body of ["(".repeat(n) + ")=>".repeat(n), "()=>".repeat(n), "{ preHandler: [" + "(a) => {".repeat(n)]) {

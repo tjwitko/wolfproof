@@ -1037,12 +1037,15 @@ function routeHandlerBodies(route, all) {
   // Read once per route: the declared checks and the in-handler reader both ask.
   if (route.bodiesRead) return route.bodiesRead;
   const bodies = [...(route.inlineBodies || [])];
+  // The text of the file each body came from, index for index: a name in a body is resolved there,
+  // not in the route's file, which may declare an unrelated one of the same name.
+  const texts = bodies.map(() => route.home?.file?.text ?? null);
   // A framework route names its handler in the declaration; a hand-rolled dispatch branch just
   // calls it, and the guard may be another call or two down. Expanded against `all` rather than the
   // declaring file, because the chain crosses files as a matter of course.
   const home = route.home;
   if (route.followChain && home) {
-    for (const seed of route.inlineBodies || []) bodies.push(...reachableBodies(seed, home));
+    for (const seed of route.inlineBodies || []) bodies.push(...reachableBodies(seed, home, texts));
   }
   // Each named handler's own body, not the whole corpus: a project that verifies a signature
   // somewhere must not thereby mark every route protected. A first attempt did exactly that and
@@ -1052,9 +1055,13 @@ function routeHandlerBodies(route, all) {
     // `func handleX(` and `func (s *Server) handleX(` alike. Without the receiver form the body of
     // every Go method handler went unread, so no credential check inside one could be seen.
     const found = home.go ? goResolve(name, receiver, home.file, home.project) : jsResolve(name, receiver, home.file, home.project);
-    if (found) bodies.push(functionBodyAt(found.file.text, found.at));
+    if (found) {
+      bodies.push(functionBodyAt(found.file.text, found.at));
+      texts.push(found.file.text);
+    }
   }
   route.bodiesRead = bodies;
+  route.bodyTexts = texts;
   return bodies;
 }
 
@@ -1069,7 +1076,8 @@ const JS_AUTH_REJECTION =
   /\.status\s*\(\s*(?:401|403)\b|\.sendStatus\s*\(\s*(?:401|403)\b|\bUnauthorized\b|\bForbidden\b|\bthrow\b/;
 
 // The same reads with the header's name in a constant: `req.get(API_KEY_HEADER)`. The constant is
-// resolved in the route's own file, and its value has to name a credential as the literal form's does.
+// resolved in the file the handler's body is in, declared there as a string, and its value has to name
+// a credential as the literal form's does. One imported from elsewhere is not resolved.
 const JS_HEADER_BY_NAME = /req\.headers\s*\[\s*([A-Za-z_$][\w$]*)\s*\]|req\.get\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g;
 
 // A refusal that says what it refuses: a 401 or 403, or an error named or worded for one
@@ -1137,9 +1145,9 @@ function guardedByConstantHeader(body, fileText) {
 
 /** Does the handler this route runs read a credential from the request and refuse without it? */
 function handlerChecksCredential(route, all) {
-  for (const body of routeHandlerBodies(route, all)) {
+  for (const [i, body] of routeHandlerBodies(route, all).entries()) {
     if (JS_CREDENTIAL_HEADER_READ.test(body) && JS_AUTH_REJECTION.test(body)) return true;
-    if (guardedByConstantHeader(body, route.home?.file?.text)) return true;
+    if (guardedByConstantHeader(body, route.bodyTexts?.[i])) return true;
   }
   return false;
 }
@@ -1189,8 +1197,9 @@ const MAX_BODIES = 40;
 
 /** The starting body plus every body reachable from it by name, to a bounded depth, each call
  * resolved from the file the calling body is in, as the route's own handler is. */
-function reachableBodies(startBody, home) {
+function reachableBodies(startBody, home, texts = []) {
   const bodies = [startBody];
+  texts.push(home.file.text);
   const seen = new Set();
   let frontier = [{ body: startBody, file: home.file }];
   for (let depth = 0; depth < MAX_CALL_DEPTH && bodies.length < MAX_BODIES; depth++) {
@@ -1207,6 +1216,7 @@ function reachableBodies(startBody, home) {
         seen.add(key);
         const body = functionBodyAt(found.file.text, found.at);
         bodies.push(body);
+        texts.push(found.file.text);
         next.push({ body, file: found.file });
         if (bodies.length >= MAX_BODIES) return bodies;
       }
