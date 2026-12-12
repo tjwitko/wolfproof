@@ -3915,6 +3915,41 @@ test("a credential header named by a constant in the route's own file is read as
   assert.equal(protectedBy(handler("const { SUPPORT_HEADER } = require('./headers');\n")), null);
 });
 
+// A header read by a constant's name and a refusal elsewhere in the body are not a check: the value
+// may be a cache key and the `throw` for something else. The refusal has to be in a branch whose
+// condition uses the value, and has to be a 401 or 403.
+test("a credential header named by a constant counts only when the refusal is tied to its value", () => {
+  const route = (body) =>
+    run(
+      {
+        "server.js":
+          "const express = require('express');\nconst app = express();\nconst API_KEY_HEADER = 'x-api-key';\n" +
+          `app.get('/items', (req, res) => {\n  ${body}\n});\n`,
+      },
+      checkAuthentication
+    ).routes[0].protectedBy;
+  const open = {
+    "a lookup key, and a throw for a cache miss": "const k = req.get(API_KEY_HEADER);\n  const item = cache.get(k);\n  if (!item) throw new Error('not cached');\n  res.json(item);",
+    "a throw for a bad query parameter": "const k = req.headers[API_KEY_HEADER];\n  const n = parseInt(req.query.n);\n  if (isNaN(n)) throw new Error('bad n');\n  res.json(db.items.slice(0, n));",
+    "a 401 whose condition does not use the value": "const k = req.get(API_KEY_HEADER);\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json({ item, k });",
+    "a branch on the value that refuses with no 401 or 403": "const k = req.get(API_KEY_HEADER);\n  if (!k) throw new Error('missing');\n  res.json(db.items);",
+    "a 401 before the read, on another value of the same name": "{\n    const k = req.query.k;\n    if (!k) return res.status(401).end();\n  }\n  const k = req.get(API_KEY_HEADER);\n  res.json(cache.get(k));",
+    "a branch on the value with no 401, and a 401 for something else": "const k = req.get(API_KEY_HEADER);\n  if (!k) throw new Error('missing');\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json(item);",
+    "a one-line branch on the value, then a 401 for something else": "const k = req.get(API_KEY_HEADER);\n  if (!k) log.warn('no key');\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json(item);",
+    "a value computed before the read, from another of the same name": "let ok = false;\n  {\n    const k = req.query.k;\n    ok = Boolean(k);\n  }\n  const k = req.get(API_KEY_HEADER);\n  if (!ok) return res.status(401).end();\n  res.json(cache.get(k));",
+        "an if written in a string": "const k = req.get(API_KEY_HEADER);\n  log.info('if (k) is empty we answer 401');\n  res.json(cache.get(k));",
+  };
+  for (const [name, body] of Object.entries(open)) assert.equal(route(body), null, name);
+  const credited = {
+    "compared with the key, 401 on a mismatch": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) return res.status(401).end();\n  res.json(db.items);",
+    "read in the condition itself, 403": "if (req.get(API_KEY_HEADER) !== process.env.API_KEY) return res.sendStatus(403);\n  res.json(db.items);",
+    "a value computed from it, refused with UnauthorizedError": "const providedKey = req.get(API_KEY_HEADER);\n  let expected = await keys.current();\n  let verified = Boolean(providedKey) && verifyCredential(expected, providedKey);\n  if (!verified) {\n    throw new UnauthorizedError('missing or invalid key');\n  }\n  res.json(db.items);",
+        "read in the condition itself, looked up": "if (!keys.has(req.get(API_KEY_HEADER))) return res.sendStatus(403);\n  res.json(db.items);",
+    "a block that refuses with Unauthorized": "const k = req.headers[API_KEY_HEADER];\n  if (!k || !keys.has(k)) {\n    return res.status(401).json({ error: 'Unauthorized' });\n  }\n  res.json(db.items);",
+  };
+  for (const [name, body] of Object.entries(credited)) assert.equal(route(body), "a credential checked in the handler", name);
+});
+
 test("a route call holding a long run of arrows is read in linear time", () => {
   const n = 30000;
   for (const body of ["(".repeat(n) + ")=>".repeat(n), "()=>".repeat(n), "{ preHandler: [" + "(a) => {".repeat(n)]) {

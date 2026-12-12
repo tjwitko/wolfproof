@@ -1948,8 +1948,8 @@ the route's hook. A middleware written in place counts when the handler rule rea
 (`if (!req.isAuthenticated()) return res.sendStatus(401)`); one written as a conditional expression
 (`req.isAuthenticated() ? next() : res.sendStatus(401)`) does not, and its route is reported open. A
 handler that reads a credential header by a constant its own file declares
-(`req.get(API_KEY_HEADER)`, with `const API_KEY_HEADER = "x-api-key"`) and refuses without it counts
-as the literal form does. This can move a project from passing to blocked. In calibration, 4 routes
+(`req.get(API_KEY_HEADER)`, with `const API_KEY_HEADER = "x-api-key"`) counts when it refuses with a
+401 or 403 in an `if` whose condition uses the value read. This can move a project from passing to blocked. In calibration, 4 routes
 move to open and no verdict moves. In the MCP TypeScript SDK (29 to 31 open), OAuth dynamic client
 registration accepts anyone, as the protocol has it, and was credited for the
 words `client_secret` and `token_endpoint_auth_method` in its handler; an example form checks its

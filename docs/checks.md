@@ -351,9 +351,11 @@ else the one method of that name in the file, then in what it imports, then in t
 match, neither is read. A name imported from a package, or not resolved, has no body to read.
 
 A JavaScript handler also counts when it reads a credential header (`req.headers.authorization`,
-`req.get('x-api-key')`, or a header named by a constant the route's own file declares, such as
-`req.get(API_KEY_HEADER)` with `const API_KEY_HEADER = "x-api-key"`) and refuses with 401, 403 or
-a throw.
+`req.get('x-api-key')`) and refuses with 401, 403 or a throw. A header named by a constant the
+route's own file declares (`req.get(API_KEY_HEADER)` with `const API_KEY_HEADER = "x-api-key"`)
+counts only when the refusal is a 401 or 403 in an `if` whose condition uses the value read, or the
+variable it was assigned to (`if (key !== process.env.API_KEY) return res.status(401).end()`): the
+value used as a lookup key, with a `throw` for a cache miss further down, is not a check.
 
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a
 check that is not one is the way this can be wrong in the dangerous direction. Not read: a check in a

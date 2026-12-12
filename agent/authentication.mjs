@@ -1072,13 +1072,65 @@ const JS_AUTH_REJECTION =
 // resolved in the route's own file, and its value has to name a credential as the literal form's does.
 const JS_HEADER_BY_NAME = /req\.headers\s*\[\s*([A-Za-z_$][\w$]*)\s*\]|req\.get\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g;
 
-function readsCredentialHeader(body, fileText) {
-  if (JS_CREDENTIAL_HEADER_READ.test(body)) return true;
+// A refusal that says what it refuses: a 401 or 403, or an error named or worded for one
+// (`UnauthorizedError`, `ForbiddenException`).
+const JS_AUTH_STATUS = /\b(?:401|403)\b|\bUnauthori[sz]ed|\bForbidden/i;
+
+/** The index after the bracket that closes the one at `open`, in masked text. */
+function closingAfter(masked, open) {
+  let depth = 0;
+  for (let i = open; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if ((c === ")" || c === "]" || c === "}") && --depth === 0) return i + 1;
+  }
+  return masked.length;
+}
+
+/**
+ * Does the handler refuse, with a 401 or 403, in a branch whose condition reads the header a constant
+ * names? A read of the header and a refusal somewhere in the body are not tied together: the value may
+ * be a cache key, and the `throw` may be for a bad query parameter. So the refusal has to be in an
+ * `if` whose condition uses the value -- the read itself, or the variable it was assigned to -- and
+ * has to say it is one.
+ */
+function guardedByConstantHeader(body, fileText) {
   if (!fileText) return false;
-  for (const m of body.matchAll(JS_HEADER_BY_NAME)) {
-    const name = (m[1] || m[2]).replace(/\$/g, "\\$");
-    const declared = new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=\\s*(['"\`])([^'"\`\\n]{0,200})\\1`).exec(fileText);
-    if (declared && /key|token|secret|auth/i.test(declared[2])) return true;
+  const masked = maskStrings(body, "brace");
+  for (const m of masked.matchAll(JS_HEADER_BY_NAME)) {
+    const constant = m[1] || m[2];
+    const declared = new RegExp(`\\b(?:const|let|var)\\s+${constant.replace(/\$/g, "\\$")}\\s*=\\s*(['"\`])([^'"\`\\n]{0,200})\\1`).exec(fileText);
+    if (!declared || !/key|token|secret|auth/i.test(declared[2])) continue;
+    const holder = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(masked.slice(Math.max(0, m.index - 120), m.index))?.[1];
+    // The value carries into what is computed from it: `const ok = verify(expected, key)` holds it
+    // too, so `if (!ok) throw new UnauthorizedError()` refuses on it. Followed a few assignments deep.
+    const holders = new Set(holder === undefined ? [] : [holder]);
+    const mentions = (text) => [...holders].some((h) => new RegExp(`(?<![\\w$.])${h.replace(/\$/g, "\\$")}(?![\\w$])`).test(text));
+    const after = masked.slice(m.index);
+    for (let round = 0; round < 3 && holders.size; round++) {
+      const before = holders.size;
+      for (const a of after.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])([^;\n]*)/g)) {
+        if (!holders.has(a[1]) && mentions(a[2])) holders.add(a[1]);
+      }
+      if (holders.size === before) break;
+    }
+    const uses = (cond) =>
+      [...cond.matchAll(JS_HEADER_BY_NAME)].some((r) => (r[1] || r[2]) === constant) || mentions(cond);
+    for (const f of masked.matchAll(/\bif\s*\(/g)) {
+      const open = f.index + f[0].length - 1;
+      const close = closingAfter(masked, open);
+      if (holder !== undefined && f.index < m.index) continue;
+      if (!uses(masked.slice(open + 1, close - 1))) continue;
+      let b = close;
+      while (b < masked.length && /\s/.test(masked[b])) b++;
+      let end;
+      if (masked[b] === "{") end = closingAfter(masked, b);
+      else {
+        const stop = /[;\n]/.exec(masked.slice(b));
+        end = stop ? b + stop.index : masked.length;
+      }
+      if (JS_AUTH_STATUS.test(body.slice(b, end))) return true;
+    }
   }
   return false;
 }
@@ -1086,7 +1138,8 @@ function readsCredentialHeader(body, fileText) {
 /** Does the handler this route runs read a credential from the request and refuse without it? */
 function handlerChecksCredential(route, all) {
   for (const body of routeHandlerBodies(route, all)) {
-    if (readsCredentialHeader(body, route.home?.file?.text) && JS_AUTH_REJECTION.test(body)) return true;
+    if (JS_CREDENTIAL_HEADER_READ.test(body) && JS_AUTH_REJECTION.test(body)) return true;
+    if (guardedByConstantHeader(body, route.home?.file?.text)) return true;
   }
   return false;
 }
