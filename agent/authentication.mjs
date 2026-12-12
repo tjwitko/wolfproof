@@ -43,7 +43,7 @@ import { callArgs, inSpans, jsCodeOnly, jsStringSpans, middlewareIndex } from ".
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { handlerGuard, methodBlock } from "./auth-handler.mjs";
+import { handlerGuard, maskStrings, methodBlock } from "./auth-handler.mjs";
 import { argsAt, flaskRouteAuth, viewDecorators } from "./authentication-flask.mjs";
 import { goResolve, jsResolve } from "./handler-names.mjs";
 import { AUTOHOOKS_FILE, autohookCredit } from "./authentication-fastify.mjs";
@@ -871,6 +871,96 @@ function inlineHandlerBodies(text, startOfCall) {
   return bodies;
 }
 
+// A Fastify option whose value is the route's own hook: an inline function there is the check itself.
+const FASTIFY_HOOK_KEY = /\b(?:preHandler|onRequest|preValidation)\s*:\s*(?:\[[^\]]{0,200})?$/;
+
+/**
+ * A route call's arguments with each inline function in them -- `(req, res) => {...}`,
+ * `async function (req, res) {...}`, an arrow with an expression body, one passed through a wrapper
+ * such as `asyncHandler(...)` -- replaced by `function(){}`. What is left is what the route names
+ * before and around its handler, which is where route middleware is read. A handler's body is code
+ * the route runs after it is reached, and is judged as a handler (agent/auth-handler.mjs): read as
+ * middleware, a `const currentUser = "system";` or an error string saying 'unauthorized' in its
+ * first lines read as authentication. The value of a Fastify hook key is kept.
+ */
+function withoutInlineFunctions(s) {
+  const m = maskStrings(s, "brace");
+  const cuts = [];
+  const closeFrom = (open) => {
+    let depth = 0;
+    for (let i = open; i < m.length; i++) {
+      const c = m[i];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") {
+        depth--;
+        if (depth === 0) return i + 1;
+      }
+    }
+    return m.length;
+  };
+  // An expression body runs to the comma or bracket that ends the argument it is.
+  const expressionEnd = (from) => {
+    let depth = 0;
+    for (let i = from; i < m.length; i++) {
+      const c = m[i];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") {
+        if (depth === 0) return i;
+        depth--;
+      } else if (c === "," && depth === 0) return i;
+    }
+    return m.length;
+  };
+  const head = /=>|\bfunction\b/g;
+  let h;
+  while ((h = head.exec(m))) {
+    let start;
+    let end;
+    if (h[0] === "=>") {
+      let j = h.index - 1;
+      while (j >= 0 && /\s/.test(m[j])) j--;
+      // `(req: Request): Promise<void> =>`: the parameters are before the return type.
+      const typed = /\)\s*:[^=;{}()]{1,200}$/.exec(m.slice(Math.max(0, h.index - 220), h.index));
+      if (typed) j = h.index - typed[0].length;
+      if (m[j] === ")") {
+        // A parameter list is short. Unbounded, a long run of `)=>` walked back to the start from
+        // every arrow in it; one with no `(` near enough is cut from the arrow.
+        const close = j;
+        let depth = 0;
+        for (; j >= 0 && close - j < 1000; j--) {
+          if (m[j] === ")") depth++;
+          else if (m[j] === "(" && --depth === 0) break;
+        }
+        start = j >= 0 && m[j] === "(" && depth === 0 ? j : h.index;
+      } else {
+        while (j >= 0 && /[\w$]/.test(m[j])) j--;
+        start = j + 1;
+      }
+      let b = h.index + 2;
+      while (b < m.length && /\s/.test(m[b])) b++;
+      end = m[b] === "{" ? closeFrom(b) : expressionEnd(b);
+    } else {
+      start = h.index;
+      const params = m.indexOf("(", h.index);
+      if (params < 0) break;
+      const brace = m.indexOf("{", closeFrom(params));
+      end = brace < 0 ? m.length : closeFrom(brace);
+    }
+    // `onRequest: async (req) => ...`: the key is read past the `async`.
+    const async = /\basync\s+$/.exec(m.slice(Math.max(0, start - 12), start));
+    if (async) start -= async[0].length;
+    if (!FASTIFY_HOOK_KEY.test(m.slice(Math.max(0, start - 240), start))) cuts.push([start, end]);
+    head.lastIndex = Math.max(end, h.index + h[0].length);
+  }
+  let out = "";
+  let at = 0;
+  for (const [a, b] of cuts) {
+    out += s.slice(at, a) + "function(){}";
+    at = b;
+  }
+  return out + s.slice(at);
+}
+
 // A request being made has the same shape as a route being declared: `api.post("/api/groups", {...})`
 // is `app.post(PATH, handler)` to JS_ROUTE_RE. Redash's Playwright helpers made 37 such calls and
 // every one was reported as an open route. Two things tell them apart without knowing the receiver:
@@ -947,12 +1037,15 @@ function routeHandlerBodies(route, all) {
   // Read once per route: the declared checks and the in-handler reader both ask.
   if (route.bodiesRead) return route.bodiesRead;
   const bodies = [...(route.inlineBodies || [])];
+  // The text of the file each body came from, index for index: a name in a body is resolved there,
+  // not in the route's file, which may declare an unrelated one of the same name.
+  const texts = bodies.map(() => route.home?.file?.text ?? null);
   // A framework route names its handler in the declaration; a hand-rolled dispatch branch just
   // calls it, and the guard may be another call or two down. Expanded against `all` rather than the
   // declaring file, because the chain crosses files as a matter of course.
   const home = route.home;
   if (route.followChain && home) {
-    for (const seed of route.inlineBodies || []) bodies.push(...reachableBodies(seed, home));
+    for (const seed of route.inlineBodies || []) bodies.push(...reachableBodies(seed, home, texts));
   }
   // Each named handler's own body, not the whole corpus: a project that verifies a signature
   // somewhere must not thereby mark every route protected. A first attempt did exactly that and
@@ -962,9 +1055,13 @@ function routeHandlerBodies(route, all) {
     // `func handleX(` and `func (s *Server) handleX(` alike. Without the receiver form the body of
     // every Go method handler went unread, so no credential check inside one could be seen.
     const found = home.go ? goResolve(name, receiver, home.file, home.project) : jsResolve(name, receiver, home.file, home.project);
-    if (found) bodies.push(functionBodyAt(found.file.text, found.at));
+    if (found) {
+      bodies.push(functionBodyAt(found.file.text, found.at));
+      texts.push(found.file.text);
+    }
   }
   route.bodiesRead = bodies;
+  route.bodyTexts = texts;
   return bodies;
 }
 
@@ -978,10 +1075,81 @@ const JS_CREDENTIAL_HEADER_READ =
 const JS_AUTH_REJECTION =
   /\.status\s*\(\s*(?:401|403)\b|\.sendStatus\s*\(\s*(?:401|403)\b|\bUnauthorized\b|\bForbidden\b|\bthrow\b/;
 
+// The same reads with the header's name in a constant: `req.get(API_KEY_HEADER)`. The constant is
+// resolved in the file the handler's body is in, declared there as a string, and its value has to name
+// a credential as the literal form's does. One imported from elsewhere is not resolved.
+const JS_HEADER_BY_NAME = /req\.headers\s*\[\s*([A-Za-z_$][\w$]*)\s*\]|req\.get\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g;
+
+// A refusal that says what it refuses: a 401 or 403 given as the response's status, or an error named
+// for one (`UnauthorizedError`, `ForbiddenException`, `Unauthorized()`). Read in code with its strings
+// blanked: `log.warn('forbidden')` or `metrics.inc('401')` in the branch is not a refusal.
+const JS_AUTH_STATUS =
+  /\.\s*(?:status|sendStatus|writeHead|code)\s*\(\s*(?:401|403)\b|\bstatus(?:Code)?\s*[:=]\s*(?:401|403)\b|\bnew\s+[A-Za-z_$][\w$]*\s*\(\s*(?:401|403)\b|\b(?:createError|httpErrors?|abort)\s*\(\s*(?:401|403)\b|\bUnauthori[sz]ed\w*|\bForbidden\w*|\b(?:UNAUTHORIZED|FORBIDDEN)\b/;
+
+/** The index after the bracket that closes the one at `open`, in masked text. */
+function closingAfter(masked, open) {
+  let depth = 0;
+  for (let i = open; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if ((c === ")" || c === "]" || c === "}") && --depth === 0) return i + 1;
+  }
+  return masked.length;
+}
+
+/**
+ * Does the handler refuse, with a 401 or 403, in a branch whose condition reads the header a constant
+ * names? A read of the header and a refusal somewhere in the body are not tied together: the value may
+ * be a cache key, and the `throw` may be for a bad query parameter. So the refusal has to be in an
+ * `if` whose condition uses the value -- the read itself, or the variable it was assigned to -- and
+ * has to say it is one.
+ */
+function guardedByConstantHeader(body, fileText) {
+  if (!fileText) return false;
+  const masked = maskStrings(body, "brace");
+  for (const m of masked.matchAll(JS_HEADER_BY_NAME)) {
+    const constant = m[1] || m[2];
+    const declared = new RegExp(`\\b(?:const|let|var)\\s+${constant.replace(/\$/g, "\\$")}\\s*=\\s*(['"\`])([^'"\`\\n]{0,200})\\1`).exec(fileText);
+    if (!declared || !/key|token|secret|auth/i.test(declared[2])) continue;
+    const holder = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(masked.slice(Math.max(0, m.index - 120), m.index))?.[1];
+    // The value carries into what is computed from it: `const ok = verify(expected, key)` holds it
+    // too, so `if (!ok) throw new UnauthorizedError()` refuses on it. Followed a few assignments deep.
+    const holders = new Set(holder === undefined ? [] : [holder]);
+    const mentions = (text) => [...holders].some((h) => new RegExp(`(?<![\\w$.])${h.replace(/\$/g, "\\$")}(?![\\w$])`).test(text));
+    const after = masked.slice(m.index);
+    for (let round = 0; round < 3 && holders.size; round++) {
+      const before = holders.size;
+      for (const a of after.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*=(?![=>])([^;\n]*)/g)) {
+        if (!holders.has(a[1]) && mentions(a[2])) holders.add(a[1]);
+      }
+      if (holders.size === before) break;
+    }
+    const uses = (cond) =>
+      [...cond.matchAll(JS_HEADER_BY_NAME)].some((r) => (r[1] || r[2]) === constant) || mentions(cond);
+    for (const f of masked.matchAll(/\bif\s*\(/g)) {
+      const open = f.index + f[0].length - 1;
+      const close = closingAfter(masked, open);
+      if (holder !== undefined && f.index < m.index) continue;
+      if (!uses(masked.slice(open + 1, close - 1))) continue;
+      let b = close;
+      while (b < masked.length && /\s/.test(masked[b])) b++;
+      let end;
+      if (masked[b] === "{") end = closingAfter(masked, b);
+      else {
+        const stop = /[;\n]/.exec(masked.slice(b));
+        end = stop ? b + stop.index : masked.length;
+      }
+      if (JS_AUTH_STATUS.test(masked.slice(b, end))) return true;
+    }
+  }
+  return false;
+}
+
 /** Does the handler this route runs read a credential from the request and refuse without it? */
 function handlerChecksCredential(route, all) {
-  for (const body of routeHandlerBodies(route, all)) {
+  for (const [i, body] of routeHandlerBodies(route, all).entries()) {
     if (JS_CREDENTIAL_HEADER_READ.test(body) && JS_AUTH_REJECTION.test(body)) return true;
+    if (guardedByConstantHeader(body, route.bodyTexts?.[i])) return true;
   }
   return false;
 }
@@ -1031,8 +1199,9 @@ const MAX_BODIES = 40;
 
 /** The starting body plus every body reachable from it by name, to a bounded depth, each call
  * resolved from the file the calling body is in, as the route's own handler is. */
-function reachableBodies(startBody, home) {
+function reachableBodies(startBody, home, texts = []) {
   const bodies = [startBody];
+  texts.push(home.file.text);
   const seen = new Set();
   let frontier = [{ body: startBody, file: home.file }];
   for (let depth = 0; depth < MAX_CALL_DEPTH && bodies.length < MAX_BODIES; depth++) {
@@ -1049,6 +1218,7 @@ function reachableBodies(startBody, home) {
         seen.add(key);
         const body = functionBodyAt(found.file.text, found.at);
         bodies.push(body);
+        texts.push(found.file.text);
         next.push({ body, file: found.file });
         if (bodies.length >= MAX_BODIES) return bodies;
       }
@@ -1188,8 +1358,12 @@ const jsAdapter = {
       const open = m.index + m[0].indexOf("(");
       const args = callArgs(text, open);
       const start = m.index + m[0].length;
-      const end = args === null ? start + 300 : Math.min(start + 300, open + 2 + args.length);
-      const tail = text.slice(start, end).split("\n").slice(0, 4).join("\n");
+      // An inline handler's body is not middleware: it is taken out before the window is cut.
+      const tail = withoutInlineFunctions(text.slice(start, args === null ? start + 300 : open + 2 + args.length))
+        .slice(0, 300)
+        .split("\n")
+        .slice(0, 4)
+        .join("\n");
       out.push({
         method: m[2].toUpperCase(),
         route: m[4],
@@ -1215,8 +1389,9 @@ const jsAdapter = {
       out.push({
         method: method ? method[2].toUpperCase() : "ANY",
         route: url[2],
-        declaration: body,
-        context: body,
+        // The `handler`'s body is not one of its hooks, and is not read as one.
+        declaration: withoutInlineFunctions(body),
+        context: withoutInlineFunctions(body),
         line: lineAt(m.index),
         framework: "Fastify",
         ...notPlaced(/([A-Za-z_$][\w$]*)\s*\.\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index + 1))?.[1], m.index),
@@ -1243,7 +1418,8 @@ const jsAdapter = {
           method: v[1].toUpperCase(),
           route,
           declaration: v[0],
-          context: v[2],
+          // Less its inline functions: one written `req => {` has no `)` to stop `[^)]*` before its body.
+          context: withoutInlineFunctions(v[2]),
           inlineBodies: inlineHandlerBodies(text, chainStart + v.index),
           line,
           ...placed(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index),
