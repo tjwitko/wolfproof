@@ -122,8 +122,10 @@ Covered means the check blocks on what the sentence asks, not that it is on the 
 "Passwords are hashed with argon2id" and "authorization enforces least privilege" stay unread. So
 does a sentence that names, beside a class `sast` blocks on, one it does not: any class in the
 README's "Not covered by these rules" list (["prevent SQL injection and open
-redirects"](../README.md#what-it-does-not-check)), deserialization or reflection in general, or a
-loader or call the rules do not read (`ObjectInputStream`, `getattr`). Its note names what `sast`
+redirects"](../README.md#what-it-does-not-check)), any other injection (GraphQL, SMTP, CSV),
+deserialization or reflection in general, a loader or call the rules do not read
+(`ObjectInputStream`, `getattr`), or a weakness of another kind named beside it (CSRF, IDOR, session
+fixation, clickjacking, broken access control). Its note names what `sast`
 does not check for. A loader or call the code-injection rules do read, named on its own
 (`pickle.loads`, `constantize`), is covered. A sentence asking about XML external entities (XXE) is
 noted as getting an advisory from `sast`, not a block.

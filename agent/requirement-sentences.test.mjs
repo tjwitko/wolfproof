@@ -254,6 +254,53 @@ test("a sentence naming any class the injection rules do not block on is not cov
   assert.deepEqual(alwaysOnCoverage("Prevent SQL injection.", EVERYTHING_RAN), { coveredBy: "sast" });
 });
 
+// Not every class is listed by name. Any other `<word> injection` asks for more than the injection
+// rules read, and so do weaknesses of other kinds a requirement names beside injection.
+test("any other injection, and other weaknesses named beside injection, are not covered by the injection rules", () => {
+  for (const [sentence, named] of [
+    ["Prevent SQL injection and GraphQL injection.", "GraphQL injection"],
+    ["Prevent SQL injection and SMTP injection.", "SMTP injection"],
+    ["Prevent SQL injection and CSV injection.", "CSV injection"],
+    ["Prevent command injection and prompt-injection.", "prompt injection"],
+    ["Prevent eval or CSV injection.", "CSV injection"],
+    ["Prevent SQL injection and Mongo operator injection.", "NoSQL injection"],
+    ["Prevent SQL injection and $where injection.", "NoSQL injection"],
+    ["Prevent SQL injection and MongoDB injection.", "NoSQL injection"],
+    ["Prevent SQL injection and query operator injection.", "NoSQL injection"],
+    ["Prevent SQL injection and CSRF.", "CSRF"],
+    ["Prevent SQL injection and cross-site request forgery.", "CSRF"],
+    ["Prevent SQL injection and IDOR.", "IDOR"],
+    ["Prevent SQL injection and insecure direct object references.", "IDOR"],
+    ["Prevent SQL injection and session fixation.", "session fixation"],
+    ["Prevent command injection and clickjacking.", "clickjacking"],
+    ["Prevent SQL injection and broken access control.", "broken access control"],
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { notCoveredBecause: `sast does not check for ${named}` }, sentence);
+  }
+  // A named class keeps its own name in the note however the sentence writes it, and is found by the
+  // words that do not end in "injection".
+  for (const [sentence, named] of [
+    ["prevent sql injection and ldap injection.", "LDAP injection"],
+    ["prevent sql injection and xpath injection.", "XPath injection"],
+    ["Prevent SQL injection and SSTI.", "template injection"],
+    ["Prevent SQL injection and HTTP response splitting.", "header and CRLF injection"],
+    ["Prevent SQL injection and log forging.", "log injection"],
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { notCoveredBecause: `sast does not check for ${named}` }, sentence);
+  }
+  // The covered classes, however they are written around, stay covered.
+  for (const sentence of [
+    "Prevent SQL injection.",
+    "Prevent SQL injection and path traversal.",
+    "Prevent OS command injection.",
+    "Use parameterized queries to prevent injection.",
+    "The service must resist injection attacks such as SQL injection.",
+    "Prevent second-order SQL injection.",
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
+  }
+});
+
 test("a loader or call by name the code-injection rules read is covered when named alone", () => {
   for (const sentence of [
     "Request data must never reach eval or pickle.loads.",
@@ -267,7 +314,7 @@ test("a loader or call by name the code-injection rules read is covered when nam
 });
 
 test("a sentence asking about XXE is said to get an advisory, not to be read by nothing", () => {
-  for (const sentence of ["The XML parser must not resolve external entities (XXE).", "Prevent SQL injection and XXE."]) {
+  for (const sentence of ["The XML parser must not resolve external entities (XXE).", "Prevent SQL injection and XXE.", "Prevent SQL injection and XML external entity injection."]) {
     const { notCoveredBecause } = alwaysOnCoverage(sentence, EVERYTHING_RAN);
     assert.match(notCoveredBecause, /reports an XML parser that resolves external entities as an advisory, and does not block on it/, sentence);
     assert.doesNotMatch(notCoveredBecause, /does not check for/, sentence);

@@ -1938,9 +1938,10 @@ to blocked. No calibration route moves.
 **After v1.23.1: a requirement is covered by the injection check only for what the injection rules
 block on, as the README lists it.** A task or baseline sentence that named a class the rules block
 on beside one they do not was listed as covered by `sast` when the second was open redirect,
-prototype pollution, mass assignment, regex injection or ReDoS, or unsafe reflection ("prevent SQL
-injection and open redirects"). It is now unread, as one naming LDAP or template injection was, and
-its note says what `sast` does not check for. Deserialization and reflection in general are uncovered;
+prototype pollution, mass assignment, regex injection or ReDoS, unsafe reflection, any injection
+not listed by name (GraphQL, SMTP, CSV), or a weakness of another kind such as CSRF or IDOR ("prevent
+SQL injection and open redirects"). It is now unread, as one naming LDAP or template injection was,
+and its note says what `sast` does not check for. Deserialization and reflection in general are uncovered;
 a loader or call the code-injection rules read, named on its own (`pickle.loads`, `yaml.load`,
 `unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`, `call_user_func`), is
 covered. A sentence about XML external entities is noted as getting an advisory, not a block. This

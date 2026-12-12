@@ -115,7 +115,10 @@ export const INJECTION_NOT_COVERED = [
     re: /\breflect(?:ion|ive)\b|\bgetattr\b|\bimportlib\b|\b__import__\b|\bforName\b|\bActivator\.CreateInstance\b|\bdynamic (?:imports?|method calls?|dispatch)\b/i,
   },
   { name: "mass assignment", re: /\bmass[- ]assignment\b|\bover[- ]?posting\b/i },
-  { name: "NoSQL injection", re: /\bnosql injection\b|\bmongo\w* injection\b/i },
+  {
+    name: "NoSQL injection",
+    re: /\bnosql injection\b|\bmongo\w*\s+(?:(?:query|operator)\s+)?injection\b|\b(?:query )?operator injection\b|(?<![\w$])\$where\b/i,
+  },
   { name: "prototype pollution", re: /\bprototype[- ]pollution\b|\b__proto__\b/i },
   { name: "header and CRLF injection", re: /\b(?:header|crlf|email|mail header) injection\b|\bresponse splitting\b|\bcrlf\b/i },
   { name: "log injection", re: /\blog (?:injection|forging)\b/i },
@@ -126,9 +129,35 @@ export const INJECTION_NOT_COVERED = [
   { name: "XXE", re: /\bxxe\b|\bxml (?:external entit\w*|injection)\b|\bexternal entit\w*\b/i },
 ];
 
+// Weaknesses of other kinds that a requirement names beside injection, and the injection rules do not
+// read. Not in the README's injection list: other checks, or none, are about them.
+const OTHER_NOT_COVERED = [
+  { name: "CSRF", re: /\bcsrf\b|\bxsrf\b|\bcross[- ]site request forgery\b/i },
+  { name: "IDOR", re: /\bidors?\b|\binsecure direct object references?\b/i },
+  { name: "session fixation", re: /\bsession fixation\b/i },
+  { name: "clickjacking", re: /\bclick[- ]?jacking\b/i },
+  { name: "broken access control", re: /\bbroken access control\b/i },
+];
+
+// Any other injection: `<word> injection` that neither a covered class nor a named one accounts for.
+// GraphQL, SMTP and CSV injection need no entry each. The words before it are read with it, so
+// `OS command injection` and `XML external entity injection` are the classes they are.
+const ANY_INJECTION = /((?:[\w$]+[- ]){0,2})([\w$]+)[- ]injection\b/gi;
+const NOT_A_CLASS = /^(?:prevent\w*|against|from|to|and|or|nor|any|all|no|of|the|an?|avoid\w*|block\w*|stop\w*|resist\w*|for|other|such|by|via|through|including|like|as|with|without|its|their|every|each|mitigat\w*|protect\w*|guard\w*|detect\w*|safe|secure|is|are|be|must|should|not|never|on|in|at|vs|versus|against)$/i;
+
 /** The classes a sentence names that the injection rules do not block on. */
 export function injectionNotCovered(s) {
-  return INJECTION_NOT_COVERED.filter((c) => c.re.test(s)).map((c) => c.name);
+  const named = [...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED].filter((c) => c.re.test(s)).map((c) => c.name);
+  for (const m of s.matchAll(ANY_INJECTION)) {
+    const word = m[2];
+    if (NOT_A_CLASS.test(word)) continue;
+    const phrase = m[0];
+    if (INJECTION_COVERED.some((re) => re.test(`${word} injection`))) continue;
+    if ([...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED].some((c) => c.re.test(phrase))) continue;
+    const name = `${word} injection`;
+    if (!named.includes(name)) named.push(name);
+  }
+  return named;
 }
 
 const AUTH_EVERY_ROUTE =
