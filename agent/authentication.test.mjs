@@ -3830,3 +3830,182 @@ test("the Go advice for a check in the handler asks for the credential to be ver
     assert.doesNotMatch(said, /reads the `Authorization` header/, router);
   }
 });
+
+// Route middleware is read from what a route call names, and an inline handler's body is not part of
+// it: the body is code the route runs once it is reached, judged by the handler rule. Read as
+// middleware, a word in its first lines -- an error string, a log line, a local -- protected the route.
+const INLINE_EXPRESS = "const express = require('express');\nconst app = express();\nconst router = express.Router();\n";
+const INLINE_FASTIFY = "const fastify = require('fastify')();\n";
+const INLINE_DELETE = "await db.users.delete(req.params.id);\n  res.sendStatus(204);";
+
+test("a word in an inline handler's body is not route middleware", () => {
+  const open = {
+    "error string": `app.delete('/users/:id', async (req, res) => {\n  if (req.query.dry) return res.status(401).json({ error: 'unauthorized' });\n  ${INLINE_DELETE}\n});\n`,
+    "log line": `app.delete('/users/:id', async (req, res) => {\n  log.info('currentUser not required here');\n  ${INLINE_DELETE}\n});\n`,
+    "local": `app.delete('/users/:id', async (req, res) => {\n  const bearer = null;\n  ${INLINE_DELETE}\n});\n`,
+    "function expression": `app.delete('/users/:id', async function (req, res) {\n  const currentUser = "system";\n  ${INLINE_DELETE}\n});\n`,
+    "wrapped arrow": `app.delete('/users/:id', asyncHandler(async (req, res) => {\n  const jwt = null;\n  ${INLINE_DELETE}\n}));\n`,
+    "expression body": `app.delete('/users/:id', (req, res) => res.json({ currentUser: null }));\n`,
+    "chained, bare parameter": `router.route('/users/:id').delete(req => {\n  const bearer = null\n  return db.users.delete(req.params.id)\n})\n`,
+    // A brace in a string does not end the body early and leave the rest of it to be read.
+    "brace in a string": `app.delete('/users/:id', async (req, res) => {\n  res.write('}');\n  const bearer = null;\n  ${INLINE_DELETE}\n});\n`,
+  };
+  const typed = {
+    "typed parameter": `app.delete('/users/:id', async (req: AuthenticatedRequest, res) => {\n  ${INLINE_DELETE}\n});\n`,
+    "typed return": `app.delete('/users/:id', async (req: Request, res: Response): Promise<AuthResult> => {\n  ${INLINE_DELETE}\n});\n`,
+  };
+  const fastify = {
+    "shorthand": `fastify.delete('/users/:id', async (req, reply) => {\n  const bearer = null;\n  await db.users.delete(req.params.id);\n});\n`,
+    "route object": `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  handler: async (req, reply) => {\n    const bearer = null;\n    await db.users.delete(req.params.id);\n  },\n});\n`,
+    "route object with another hook": `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  preHandler: rateLimit,\n  handler: async (req, reply) => {\n    const bearer = null;\n    await db.users.delete(req.params.id);\n  },\n});\n`,
+  };
+  const cases = [
+    ...Object.entries(open).map(([k, v]) => [k, "server.js", INLINE_EXPRESS + v]),
+    ...Object.entries(typed).map(([k, v]) => [k, "server.ts", INLINE_EXPRESS + v]),
+    ...Object.entries(fastify).map(([k, v]) => [`fastify ${k}`, "server.js", INLINE_FASTIFY + v]),
+  ];
+  for (const [name, file, src] of cases) {
+    const { routes } = run({ [file]: src }, checkAuthentication);
+    assert.equal(routes.length, 1, name);
+    assert.equal(routes[0].protectedBy, null, name);
+  }
+});
+
+test("middleware named before or around an inline handler, and a Fastify hook written inline, still count", () => {
+  const cases = {
+    "named middleware": [INLINE_EXPRESS, `app.delete('/users/:id', requireAuth, async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "passport.authenticate": [INLINE_EXPRESS, `app.delete('/users/:id', passport.authenticate('jwt', { session: false }), async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "named middleware before a wrapped arrow": [INLINE_EXPRESS, `app.delete('/users/:id', requireAuth, asyncHandler(async (req, res) => {\n  ${INLINE_DELETE}\n}));\n`],
+    "chained, with middleware": [INLINE_EXPRESS, `router.route('/users/:id').delete(requireAuth, async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "inline middleware that refuses": [INLINE_EXPRESS, `app.delete('/users/:id', (req, res, next) => {\n  if (!req.isAuthenticated()) return res.sendStatus(401);\n  next();\n}, async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
+    "fastify options preHandler": [INLINE_FASTIFY, `fastify.delete('/users/:id', { preHandler: [fastify.authenticate] }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify options, inline onRequest": [INLINE_FASTIFY, `fastify.delete('/users/:id', { onRequest: async (req) => { await req.jwtVerify(); } }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify options, inline onRequest with a bare parameter": [INLINE_FASTIFY, `fastify.delete('/users/:id', { onRequest: req => req.jwtVerify() }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify options, inline preHandler in a list": [INLINE_FASTIFY, `fastify.delete('/users/:id', { preHandler: [rateLimit, async (req) => { await req.jwtVerify(); }] }, async (req, reply) => {\n  await db.users.delete(req.params.id);\n});\n`],
+    "fastify route object preHandler": [INLINE_FASTIFY, `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  preHandler: fastify.authenticate,\n  handler: async (req, reply) => {\n    await db.users.delete(req.params.id);\n  },\n});\n`],
+    "fastify route object, inline onRequest": [INLINE_FASTIFY, `fastify.route({\n  method: 'DELETE',\n  url: '/users/:id',\n  onRequest: async (req) => { await req.jwtVerify(); },\n  handler: async (req, reply) => {\n    await db.users.delete(req.params.id);\n  },\n});\n`],
+  };
+  for (const [name, [head, src]] of Object.entries(cases)) {
+    const { routes } = run({ "server.js": head + src }, checkAuthentication);
+    assert.equal(routes.length, 1, name);
+    assert.ok(routes[0].protectedBy, name);
+  }
+});
+
+test("a credential header named by a constant in the route's own file is read as the literal is", () => {
+  const handler = (header) =>
+    "const express = require('express');\nconst app = express();\n" +
+    header +
+    "app.get('/support/:id', async (req, res) => {\n" +
+    "  const provided = req.get(SUPPORT_HEADER);\n" +
+    "  if (!provided || !matches(provided)) throw new HttpError(401);\n" +
+    "  res.json(await store.get(req.params.id));\n});\n";
+  const protectedBy = (src) => run({ "server.js": src }, checkAuthentication).routes[0].protectedBy;
+  assert.equal(protectedBy(handler('const SUPPORT_HEADER = "x-support-api-key";\n')), "a credential checked in the handler");
+  assert.equal(
+    protectedBy(handler('const SUPPORT_HEADER = "x-support-api-key";\n').replace("req.get(SUPPORT_HEADER)", "req.headers[SUPPORT_HEADER]")),
+    "a credential checked in the handler"
+  );
+  assert.equal(
+    protectedBy(handler('const $HEADER = "x-support-token";\n').replace("req.get(SUPPORT_HEADER)", "req.get($HEADER)")),
+    "a credential checked in the handler"
+  );
+  // A header that names no credential, and a constant this file does not declare, are not one.
+  assert.equal(protectedBy(handler('const SUPPORT_HEADER = "x-request-id";\n')), null);
+  assert.equal(protectedBy(handler("const { SUPPORT_HEADER } = require('./headers');\n")), null);
+});
+
+// A header read by a constant's name and a refusal elsewhere in the body are not a check: the value
+// may be a cache key and the `throw` for something else. The refusal has to be in a branch whose
+// condition uses the value, and has to be a 401 or 403.
+test("a credential header named by a constant counts only when the refusal is tied to its value", () => {
+  const route = (body) =>
+    run(
+      {
+        "server.js":
+          "const express = require('express');\nconst app = express();\nconst API_KEY_HEADER = 'x-api-key';\n" +
+          `app.get('/items', (req, res) => {\n  ${body}\n});\n`,
+      },
+      checkAuthentication
+    ).routes[0].protectedBy;
+  const open = {
+    "a lookup key, and a throw for a cache miss": "const k = req.get(API_KEY_HEADER);\n  const item = cache.get(k);\n  if (!item) throw new Error('not cached');\n  res.json(item);",
+    "a throw for a bad query parameter": "const k = req.headers[API_KEY_HEADER];\n  const n = parseInt(req.query.n);\n  if (isNaN(n)) throw new Error('bad n');\n  res.json(db.items.slice(0, n));",
+    "a 401 whose condition does not use the value": "const k = req.get(API_KEY_HEADER);\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json({ item, k });",
+    "a branch on the value that refuses with no 401 or 403": "const k = req.get(API_KEY_HEADER);\n  if (!k) throw new Error('missing');\n  res.json(db.items);",
+    "a 401 before the read, on another value of the same name": "{\n    const k = req.query.k;\n    if (!k) return res.status(401).end();\n  }\n  const k = req.get(API_KEY_HEADER);\n  res.json(cache.get(k));",
+    "a branch on the value with no 401, and a 401 for something else": "const k = req.get(API_KEY_HEADER);\n  if (!k) throw new Error('missing');\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json(item);",
+    "a one-line branch on the value, then a 401 for something else": "const k = req.get(API_KEY_HEADER);\n  if (!k) log.warn('no key');\n  const item = cache.get(req.params.id);\n  if (!item) return res.status(401).end();\n  res.json(item);",
+    "a value computed before the read, from another of the same name": "let ok = false;\n  {\n    const k = req.query.k;\n    ok = Boolean(k);\n  }\n  const k = req.get(API_KEY_HEADER);\n  if (!ok) return res.status(401).end();\n  res.json(cache.get(k));",
+        "a branch on the value that only logs a refusal word": "const k = req.get(API_KEY_HEADER);\n  if (!k) console.log('unauthorized request');\n  res.json(db.items);",
+    "a branch on the value that only logs 'forbidden'": "const k = req.get(API_KEY_HEADER);\n  if (!k) log.warn('forbidden');\n  res.json(db.items);",
+    "a branch on the value that counts a 401 metric": "const k = req.get(API_KEY_HEADER);\n  if (!k) { metrics.inc('401'); }\n  res.json(db.items);",
+    "a branch on the value that logs 'Unauthorized' and a status call in a string": "const k = req.get(API_KEY_HEADER);\n  if (!k) log.warn('Unauthorized caller; would send res.status(401)');\n  res.json(db.items);",
+        "a branch on the value that counts 401 as a number": "const k = req.get(API_KEY_HEADER);\n  if (!k) { metrics.inc(401); }\n  res.json(db.items);",
+        "an if written in a string": "const k = req.get(API_KEY_HEADER);\n  log.info('if (k) is empty we answer 401');\n  res.json(cache.get(k));",
+  };
+  for (const [name, body] of Object.entries(open)) assert.equal(route(body), null, name);
+  const credited = {
+    "compared with the key, 401 on a mismatch": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) return res.status(401).end();\n  res.json(db.items);",
+    "read in the condition itself, 403": "if (req.get(API_KEY_HEADER) !== process.env.API_KEY) return res.sendStatus(403);\n  res.json(db.items);",
+    "a value computed from it, refused with UnauthorizedError": "const providedKey = req.get(API_KEY_HEADER);\n  let expected = await keys.current();\n  let verified = Boolean(providedKey) && verifyCredential(expected, providedKey);\n  if (!verified) {\n    throw new UnauthorizedError('missing or invalid key');\n  }\n  res.json(db.items);",
+        "compared, a 401 with an 'Unauthorized' body": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) return res.status(401).json({ error: 'Unauthorized' });\n  res.json(db.items);",
+    "compared, throw new UnauthorizedError()": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw new UnauthorizedError();\n  res.json(db.items);",
+    "compared, an HttpError of 403": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw new HttpError(403, 'no');\n  res.json(db.items);",
+    "compared, statusCode set to 401": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) { res.statusCode = 401; return res.end(); }\n  res.json(db.items);",
+    "compared, createError(401)": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw createError(401);\n  res.json(db.items);",
+    "compared, throw new ForbiddenException()": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) throw new ForbiddenException();\n  res.json(db.items);",
+        "compared, StatusCodes.UNAUTHORIZED": "const k = req.get(API_KEY_HEADER);\n  if (k !== process.env.API_KEY) return res.status(StatusCodes.UNAUTHORIZED).end();\n  res.json(db.items);",
+        "read in the condition itself, looked up": "if (!keys.has(req.get(API_KEY_HEADER))) return res.sendStatus(403);\n  res.json(db.items);",
+    "a block that refuses with Unauthorized": "const k = req.headers[API_KEY_HEADER];\n  if (!k || !keys.has(k)) {\n    return res.status(401).json({ error: 'Unauthorized' });\n  }\n  res.json(db.items);",
+  };
+  for (const [name, body] of Object.entries(credited)) assert.equal(route(body), "a credential checked in the handler", name);
+});
+
+// A constant is resolved in the file the handler's body came from. The route's own file may declare
+// an unrelated one of the same name, and a name the body's file imports has no value to read.
+test("a header constant is resolved in the handler's own file, and not when that file imports it", () => {
+  const app = (name) =>
+    "const express = require('express');\nconst handlers = require('./handlers');\nconst app = express();\n" +
+    (name ? `const NAME = '${name}';\n` : "") +
+    "app.get('/items', handlers.list);\n";
+  const handlers = (head, refusal) =>
+    head + `exports.list = (req, res) => {\n  const k = req.get(NAME);\n  ${refusal}\n  res.json(db.items);\n};\n`;
+  const protectedBy = (files) => run(files, checkAuthentication).routes[0].protectedBy;
+  for (const refusal of ["if (!k) throw new Error('missing');", "if (!k) return res.status(401).end();"]) {
+    // The handler's file names a header that is not a credential; the route's file has one that is.
+    assert.equal(protectedBy({ "app.js": app("x-api-key"), "handlers.js": handlers("const NAME = 'x-request-id';\n", refusal) }), null, refusal);
+    // The handler's file imports the name: it is not resolved, whatever the route's file declares.
+    assert.equal(protectedBy({ "app.js": app("x-api-key"), "handlers.js": handlers("const { NAME } = require('./config');\n", refusal) }), null, refusal);
+    assert.equal(protectedBy({ "app.js": app(null), "handlers.js": handlers("const NAME = 'x-request-id';\n", refusal) }), null, refusal);
+  }
+  // Declared in the handler's own file as a credential header, with the refusal tied to it: a check.
+  assert.equal(
+    protectedBy({ "app.js": app(null), "handlers.js": handlers("const NAME = 'x-api-key';\n", "if (k !== process.env.API_KEY) return res.status(401).end();") }),
+    "a credential checked in the handler"
+  );
+});
+
+// The same in a hand-rolled dispatch, where the handler the branch calls is followed into another file.
+test("a header constant in a handler a dispatch branch reaches is resolved in that handler's file", () => {
+  const app = (name) =>
+    'import { createServer } from "http";\nimport { handleItems } from "./handlers.js";\n' +
+    (name ? `const NAME = "${name}";\n` : "") +
+    'export const server = createServer((req, res) => {\n  const url = new URL(req.url, "http://localhost");\n' +
+    '  if (req.method === "GET" && url.pathname === "/items") {\n    return handleItems(req, res);\n  }\n});\n';
+  const handlers = (name) =>
+    `const NAME = "${name}";\nexport function handleItems(req, res) {\n  const k = req.headers[NAME];\n` +
+    "  if (k !== process.env.API_KEY) {\n    res.writeHead(401);\n    return res.end();\n  }\n  res.end(JSON.stringify(items));\n}\n";
+  const route = (files) => run(files, checkAuthentication).routes.find((r) => r.route === "/items");
+  assert.equal(route({ "app.js": app(null), "handlers.js": handlers("x-api-key") }).protectedBy, "a credential checked in the handler");
+  assert.equal(route({ "app.js": app("x-api-key"), "handlers.js": handlers("x-request-id") }).protectedBy, null);
+});
+
+test("a route call holding a long run of arrows is read in linear time", () => {
+  const n = 30000;
+  for (const body of ["(".repeat(n) + ")=>".repeat(n), "()=>".repeat(n), "{ preHandler: [" + "(a) => {".repeat(n)]) {
+    const started = Date.now();
+    run({ "server.js": "const express = require('express');\nconst app = express();\napp.get('/x', " + body + ", h);\n" }, checkAuthentication);
+    assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+  }
+});

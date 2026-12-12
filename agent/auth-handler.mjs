@@ -34,7 +34,7 @@
 // --- masking -------------------------------------------------------------------------------------
 
 /** String contents blanked, positions and newlines kept: structure can be read without literals. */
-function maskStrings(text, family) {
+export function maskStrings(text, family) {
   const out = text.split("");
   const blank = (a, b) => {
     for (let k = a; k < b; k++) if (out[k] !== "\n") out[k] = " ";
