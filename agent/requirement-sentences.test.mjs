@@ -278,7 +278,7 @@ test("any other injection, and other weaknesses named beside injection, are not 
     ["Prevent command injection and clickjacking.", "clickjacking"],
     ["Prevent SQL injection and broken access control.", "broken access control"],
     // Named outside the list, or inside an item that also names a covered class.
-    ["Prevent SQL injection in forms that also guard against CSRF.", "CSRF"],
+    ["Prevent SQL injection and CSRF in every form.", "CSRF"],
     ["Prevent SQL injection and eval-based CSV injection.", "CSV injection"],
   ]) {
     assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { notCoveredBecause: `sast does not check for ${named}` }, sentence);
@@ -314,21 +314,43 @@ test("anything in the sentence besides framing, scope, means and classes makes i
   const notOurs = (item) => `${item} is not one of the injection classes the SAST rules check`;
   const byExample = "the classes it asks for are given by example or left open, so not every one is named";
   for (const [sentence, reason] of [
-    ["Prevent SQL injection together with race conditions.", `${notOurs("together")}; ${notOurs("race conditions")}`],
-    ["Prevent SQL injection in addition to race conditions.", notOurs("race conditions")],
-    ["Prevent SQL injection; also prevent race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection together with race conditions.", notOurs("together with race conditions")],
+    ["Prevent SQL injection in addition to race conditions.", notOurs("in addition to race conditions")],
+    ["Prevent SQL injection; also prevent race conditions.", notOurs("also prevent race conditions")],
     ["Prevent SQL injection (and race conditions).", notOurs("race conditions")],
     ["Prevent SQL injection and against race conditions.", notOurs("race conditions")],
-    ["Prevent SQL injection and, of course, race conditions.", `${notOurs("course")}; ${notOurs("race conditions")}`],
+    ["Prevent SQL injection and, of course, race conditions.", `${notOurs("of course")}; ${notOurs("race conditions")}`],
     ["Prevent SQL injection with race conditions.", notOurs("race conditions")],
     ["Prevent SQL injection with an ORM.", notOurs("ORM")],
     ["Prevent SQL injection in the login form and race conditions.", notOurs("race conditions")],
     ["Prevent spam, SQL injection and path traversal.", notOurs("spam")],
     ["Prevent SQL injection and spoofing attacks.", notOurs("spoofing")],
     ["Prevent SQL injection and other NoSQL injection attacks.", byExample],
-    ["Prevent SQL injection, on top of race conditions.", notOurs("race conditions")],
-    ["Prevent SQL injection in the context of race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection, on top of race conditions.", notOurs("on top of race conditions")],
+    ["Prevent SQL injection in the context of race conditions.", notOurs("in the context of race conditions")],
     ["The login form and the search page must prevent SQL injection.", `${notOurs("login form")}; ${notOurs("search page")}`],
+    // After "and", only another class: framing there is a second requirement.
+    ["Prevent SQL injection and protect request data.", notOurs("request data")],
+    ["Prevent SQL injection and insecure endpoints.", notOurs("insecure endpoints")],
+    ["Never pass request data to eval or to the database.", notOurs("database")],
+    ["Prevent insecure endpoints and SQL injection.", notOurs("insecure endpoints")],
+    ["Protect request data and prevent SQL injection.", notOurs("request data")],
+    // Nor a verb or a means: those belong to the classes before the "and", not to a new item.
+    ["Prevent SQL injection and protect against attacks.", notOurs("attacks")],
+    ["Prevent SQL injection and, with request data, race conditions.", `${notOurs("request data")}; ${notOurs("race conditions")}`],
+    // A scope's head is a place in code or data, and so is the head of one joined to it.
+    ["Prevent SQL injection in the login form and the race conditions.", notOurs("race conditions")],
+    // Hedges and quantifiers over injection in general leave the classes open.
+    ["Prevent SQL injection at a minimum.", byExample],
+    ["Prevent SQL injection in particular.", byExample],
+    ["Prevent SQL injection at least.", byExample],
+    ["Prevent SQL injection within reason.", byExample],
+    ["Prevent SQL injection, especially in forms.", byExample],
+    ["Prevent SQL injection, notably in forms.", byExample],
+    ["Prevent SQL injection, among other things.", byExample],
+    ["Prevent SQL injection and all attacks.", byExample],
+    ["Prevent all injection attacks with parameterized queries.", byExample],
+    ["Prevent any kind of injection with prepared statements.", byExample],
     // An example of injection in general is not every class it asks for.
     ["The service must resist injection attacks such as SQL injection.", byExample],
     ["Prevent injection, e.g. SQL injection.", byExample],
@@ -345,6 +367,8 @@ test("anything in the sentence besides framing, scope, means and classes makes i
     "Use parameterized queries to prevent injection.",
     "Always use prepared statements for database access.",
     "Prevent SQL injection by using prepared statements.",
+    "Use parameterized queries for every database call.",
+    "Prevent SQL injection and path traversal on request data.",
     "Prevent SQL injection in the login form, and the search page.",
     "Prevent SQL injection and command-injection.",
     "Protect against SQL-injection.",

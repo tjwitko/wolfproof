@@ -156,12 +156,15 @@ export function injectionNotCovered(s) {
 }
 
 // The rest of a sentence that names a covered class. It is held to by the injection rules only when
-// everything else in it is one of: words that frame a requirement ("must", "prevent", "request
-// data"), a scope or means ("in the login form and the search page", "with prepared statements"),
-// another covered class, or a class named as uncovered, which gets its own note. Anything else asks
-// for something besides, whatever connective joins it ("together with race conditions", "; also
-// prevent race conditions"), and an example ("such as SQL injection") or an open end ("etc.") means
-// not every class asked for is named.
+// everything else in it is part of the requirement's frame or of its classes. Before the first covered
+// class: the subject and verb ("Request data must never reach", "Prevent"), a scope, a means. After
+// it: the class's own suffix ("attacks"), more classes after "and", "or" or a comma, a scope whose
+// head is a place in code or data ("in the login form and the search page", "on request data"), a
+// means that is itself covered or data ("with prepared statements", "with request data"), and a verb
+// that says what happens to the classes ("are prevented", "to prevent injection"). Anything else asks
+// for something besides, whatever joins it ("and protect request data", "together with race
+// conditions"), and an example, a hedge or a quantifier over injection in general ("such as SQL
+// injection", "at a minimum", "all injection attacks") means not every class asked for is named.
 const FRAME_WORD =
   /^(?:the|a|an|all|any|every|each|both|either|neither|this|these|those|its|their|our|your|it|they|there|that|which|who|also|too|always|only|ever|properly|correctly|strictly|fully|completely|consistently|and|or|nor|plus|as|well|to|from|of|against|be|is|are|was|were|been|being|do|does|must|should|shall|will|would|can|cannot|could|may|might|not|no|never|none|prevent\w*|protect\w*|guard\w*|defend\w*|resist\w*|avoid\w*|block\w*|stop\w*|mitigat\w*|detect\w*|reject\w*|refus\w*|den(?:y|ies|ied)|disallow\w*|forbid\w*|prohibit\w*|ensur\w*|verif\w*|check\w*|make|makes|sure|use|uses|used|reach\w*|pass|passes|passed|call|calls|called|send|sends|sent|flow|flows|go|goes|feed|feeds|fed|given|safe|safely|secure|secured|securely|free|immune|vulnerable|susceptible|resistant|attacks?|vulnerabilit(?:y|ies)|issues?|flaws?|risks?|exploits?|exploitation|weakness(?:es)?|bugs?|holes?|threats?|problems?|attempts?|payloads?|injections?|based|unsafe|insecure|dangerous|malicious|common|typical|possible|potential|known|basic|classic|generic|general|blind|stored|reflected|second-order|error-based|union-based|time-based|boolean-based|application|applications|app|apps|service|services|system|systems|server|servers|backend|api|apis|endpoints?|routes?|handlers?|controllers?|code|codebase|project|software|user|users|untrusted|external|request|requests|data|input|inputs|parameters?|params|values?|fields?|query|queries|database|databases)$/i;
 const SCOPE_WORD = /^(?:in|on|for|across|within|at|throughout|inside|into)$/i;
@@ -176,7 +179,20 @@ const PHRASE_ENDS =
 // has none to share.
 const ELIDED_COVERED = /^(?:sql|os|shell|command)$/i;
 const OPEN_MARKER =
-  /\bsuch as\b|\be\.g\.?|\bfor (?:example|instance)\b|\bincluding\b|\blike\b|\betc\b\.?|\band so (?:on|forth)\b|\band the like\b|\bamong others\b|\band (?:many )?more\b|\band others\b|\b(?:other|similar|related)\s+(?:[\w-]+\s+)?(?:attacks?|vulnerabilit\w*|issues?|classes|kinds|types|injections?|flaws?|threats?|weakness\w*|risks?)\b/gi;
+  /\bsuch as\b|\bat (?:least|a minimum)\b|\bin particular\b|\bespecially\b|\bnotably\b|\bamong other things\b|\bwithin reason\b|\b(?:all|every|any)\s+(?:(?:kinds?|types?|forms?|sorts?)\s+of\s+)?(?:injections?|attacks?)\b|\be\.g\.?|\bfor (?:example|instance)\b|\bincluding\b|\blike\b|\betc\b\.?|\band so (?:on|forth)\b|\band the like\b|\bamong others\b|\band (?:many )?more\b|\band others\b|\b(?:other|similar|related)\s+(?:[\w-]+\s+)?(?:attacks?|vulnerabilit\w*|issues?|classes|kinds|types|injections?|flaws?|threats?|weakness\w*|risks?)\b/gi;
+const CLASS_SUFFIX = /^(?:based|attacks?|vulnerabilit(?:y|ies)|issues?|flaws?|risks?|exploits?|weakness(?:es)?|bugs?|holes?|threats?|problems?|attempts?|payloads?|injections?)$/i;
+const CLASS_MODIFIER = /^(?:blind|stored|reflected|second-order|error-based|union-based|time-based|boolean-based|unsafe|insecure)$/i;
+const COORDINATOR = /^(?:and|or|nor|plus|&|\/)$/i;
+// The head of a scope: a place in code, or the data that reaches it.
+const CODE_PLACE =
+  /^(?:routes?|endpoints?|handlers?|controllers?|forms?|pages?|views?|quer(?:y|ies)|calls?|requests?|apis?|apps?|applications?|services?|microservices?|codebases?|code|modules?|files?|functions?|methods?|components?|templates?|models?|actions?|resolvers?|jobs?|scripts?|layers?|access|paths?|urls?|backends?|servers?|databases?|data|inputs?|params|parameters?|fields?|values?|uploads?|bod(?:y|ies))$/i;
+const DATA_WORD = /^(?:the|a|an|all|any|every|its|their|request|requests|user|users|untrusted|external|client|uploaded|query|input|inputs|data|params|parameters?|values?|fields?|bod(?:y|ies))$/i;
+const POST_AUX = /^(?:to|is|are|be|been|being|must|should|shall|will|never|not|always|properly|correctly|strictly)$/i;
+const POST_VERB =
+  /^(?:prevent\w*|block\w*|reject\w*|stop\w*|avoid\w*|mitigat\w*|defend\w*|guard\w*|protect\w*|detect\w*|refus\w*|den(?:y|ies|ied)|disallow\w*|forbid\w*|prohibit\w*|resist\w*)$/i;
+const POST_TAIL = /^(?:against|from|common|possible|potential|known|injections?|attacks?)$/i;
+// Where a clause turns in the frame: words a run left of "and" is trimmed back to.
+const FRAME_VERB = /^(?:must|should|shall|will|can|may|never|not|no|use|uses|used|reach\w*|pass\w*|call\w*|send\w*|ensur\w*|verif\w*|check\w*|make|be|is|are|do|does)$/i;
 const ELIDED_TAIL = /^\s*(?:,\s*(?:(?:and|or)\s+)?|\s(?:and|or)\s+|\s*[/&]\s*)(?:(?:[\w$-]+\s+){0,2}[\w$-]+\s*(?:,\s*(?:(?:and|or)\s+)?|\s(?:and|or)\s+|\s*[/&]\s*))*(?:[\w$-]+\s+){0,2}injection\b(?!\s*(?:,|&|\/|\band\b|\bor\b))/i;
 
 const NAMED_UNCOVERED = () => [...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED];
@@ -230,51 +246,138 @@ export function injectionSentenceGaps(s) {
   const unknown = [];
   let open = false;
   const t = sentenceTokens(s);
-  const isWord = (k, re) => t[k]?.kind === "word" && re.test(t[k].text);
+  const word = (k, re) => t[k]?.kind === "word" && re.test(t[k].text);
+  const nextOf = (k) => { let j = k + 1; while (t[j]?.kind === "sep") j++; return j; };
+  const prevOf = (k) => { let j = k - 1; while (t[j]?.kind === "sep") j--; return j; };
   const injectionSoon = (k) => t.slice(k + 1, k + 9).some((x) => x.kind === "word" ? /^injections?$/i.test(x.text) : (x.kind === "covered" || x.kind === "named") && /injection/i.test(x.text));
-  for (let i = 0; i < t.length; ) {
+  const isClass = (k) => t[k]?.kind === "covered" || (word(k, ELIDED_COVERED) && injectionSoon(k));
+  const note = (from, to) => {
+    // A run's words, without the determiners and framing at either end.
+    let a = from;
+    let b = to;
+    if (t.slice(from, to + 1).every((x) => x.kind !== "word" || DETERMINER.test(x.text))) return;
+    while (a < b && t[a].kind === "word" && (DETERMINER.test(t[a].text) || FRAME_VERB.test(t[a].text) || POST_VERB.test(t[a].text) || MEANS_WORD.test(t[a].text) || /^(?:to|against|from)$/i.test(t[a].text))) a++;
+    // Trailing framing goes too, unless it is all there is: "protect request data" after "and" is
+    // itself the something else.
+    let c = b;
+    while (c > a && t[c].kind === "word" && (FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text))) c--;
+    if (!(t[c].kind === "word" && (FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text)))) b = c;
+    const text = s.slice(t[a].start, t[b].end);
+    const elided = a === b && ELIDED_TAIL.test(s.slice(t[b].end));
+    const whole = elided ? `${text} injection` : text;
+    const names = elided ? NAMED_UNCOVERED().filter((c) => c.re.test(whole)).map((c) => c.name) : [];
+    if (names.length) for (const n of names) !named.includes(n) && named.push(n);
+    else if (!unknown.includes(whole)) unknown.push(whole);
+  };
+  // A scope whose head is a place in code or data, and more such joined by "and" or "or".
+  const scope = (k) => {
+    const one = (j) => {
+      for (let n = 0; n < 4 && t[j + n]?.kind === "word"; n++) {
+        if (CODE_PLACE.test(t[j + n].text) && !word(j + n + 1, CODE_PLACE)) return j + n + 1;
+        if (PHRASE_ENDS.test(t[j + n].text) || SCOPE_WORD.test(t[j + n].text) || MEANS_WORD.test(t[j + n].text)) return -1;
+      }
+      return -1;
+    };
+    let end = one(k + 1);
+    if (end < 0) return -1;
+    for (;;) {
+      let j = end;
+      if (t[j]?.kind === "sep" && t[j].text === ",") j++;
+      if (!word(j, /^(?:and|or)$/i)) break;
+      const more = one(j + 1);
+      if (more < 0) break;
+      end = more;
+    }
+    return end;
+  };
+  const means = (k) => {
+    let j = k + 1;
+    while (word(j, MEANS_WORD)) j++;
+    if (t[j]?.kind === "covered" || t[j]?.kind === "named") return j;
+    let n = 0;
+    while (word(j, DATA_WORD) && n < 4) j++, n++;
+    return n && CODE_PLACE.test(t[j - 1].text) ? j : -1;
+  };
+  const first = t.findIndex((x) => x.kind === "covered");
+  const frameEnd = first < 0 ? t.length : first;
+  let i = 0;
+  // The frame: subject and verb.
+  while (i < frameEnd) {
     const x = t[i];
-    if (x.kind === "named") {
-      if (!named.includes(x.name)) named.push(x.name);
+    if (x.kind === "named") { if (!named.includes(x.name)) named.push(x.name); i++; continue; }
+    if (x.kind === "open") { open = true; i++; continue; }
+    if (x.kind !== "word") { i++; continue; }
+    if (COORDINATOR.test(x.text)) {
+      // Only inside a list of classes sharing an "injection": "SQL, GraphQL and command injection".
+      let p = prevOf(i);
+      while (word(p, CLASS_SUFFIX) && p > 0) p = prevOf(p);
+      const q = nextOf(i);
+      if (word(p, ELIDED_COVERED) && (q === frameEnd || isClass(q) || t[q]?.kind === "named")) { i++; continue; }
+      let a = p;
+      while (a > 0 && t[a - 1].kind === "word" && !COORDINATOR.test(t[a - 1].text)) a--;
+      if (p >= 0 && t[p].kind === "word") note(a, p);
+      let b = q;
+      while (b < frameEnd && t[b].kind === "word" && !COORDINATOR.test(t[b].text) && !FRAME_VERB.test(t[b].text) && !POST_VERB.test(t[b].text)) b++;
+      if (b > q) note(q, b - 1);
+      i = Math.max(b, i + 1);
+      continue;
+    }
+    if (SCOPE_WORD.test(x.text) && scope(i) > 0) { i = scope(i); continue; }
+    if (MEANS_WORD.test(x.text) && (nextOf(i) === frameEnd || means(i) > 0)) { i = nextOf(i) === frameEnd ? i + 1 : means(i); continue; }
+    if (FRAME_WORD.test(x.text) || isClass(i)) { i++; continue; }
+    let j = i;
+    while (word(j, /./) && (j === i || (!PHRASE_ENDS.test(t[j].text) && !SCOPE_WORD.test(t[j].text) && !MEANS_WORD.test(t[j].text) && !COORDINATOR.test(t[j].text)))) j++;
+    note(i, j - 1);
+    i = j;
+  }
+  // After the first class: more classes, their scope, means and the verb.
+  let afterAnd = false;
+  while (i < t.length) {
+    const x = t[i];
+    if (x.kind === "covered" || x.kind === "named") {
+      if (x.kind === "named" && !named.includes(x.name)) named.push(x.name);
       i++;
-    } else if (x.kind === "open") {
+      while (word(i, CLASS_SUFFIX) || (t[i]?.text === "-" && word(i + 1, CLASS_SUFFIX))) i++;
+      afterAnd = false;
+      continue;
+    }
+    if (x.kind === "open") {
       open = true;
       i++;
-    } else if (x.kind !== "word") {
-      i++;
-    } else if (SCOPE_WORD.test(x.text)) {
-      // A scope: the noun phrase after it, and others joined to it that open with a determiner.
-      let j = i + 1;
-      const phrase = () => {
-        let n = 0;
-        while (t[j]?.kind === "word" && !PHRASE_ENDS.test(t[j].text) && !SCOPE_WORD.test(t[j].text) && !MEANS_WORD.test(t[j].text) && n < 6) j++, n++;
-        return n;
-      };
-      phrase();
-      for (;;) {
-        let k = j;
-        if (t[k]?.kind === "sep" && t[k].text === ",") k++;
-        if (!isWord(k, /^(?:and|or)$/i) || !isWord(k + 1, DETERMINER)) break;
-        j = k + 1;
-        phrase();
-      }
-      i = j;
-    } else if (MEANS_WORD.test(x.text) || FRAME_WORD.test(x.text) || (ELIDED_COVERED.test(x.text) && injectionSoon(i))) {
-      i++;
-    } else {
-      // Something else: the words from here to the next connective, scope, frame verb or span.
-      let j = i;
-      while (t[j]?.kind === "word" && (j === i || (!PHRASE_ENDS.test(t[j].text) && !SCOPE_WORD.test(t[j].text) && !MEANS_WORD.test(t[j].text)))) j++;
-      let last = j - 1;
-      while (last > i && FRAME_WORD.test(t[last].text)) last--;
-      const run = s.slice(t[i].start, t[last].end);
-      const elided = last === i && ELIDED_TAIL.test(s.slice(t[last].end));
-      const whole = elided ? `${run} injection` : run;
-      const names = elided ? NAMED_UNCOVERED().filter((c) => c.re.test(whole)).map((c) => c.name) : [];
-      if (names.length) for (const n of names) !named.includes(n) && named.push(n);
-      else if (!unknown.includes(whole)) unknown.push(whole);
-      i = j;
+      while (word(i, CLASS_SUFFIX)) i++;
+      afterAnd = false;
+      continue;
     }
+    if (x.kind !== "word") { i++; continue; }
+    if (COORDINATOR.test(x.text) || (word(i, /^as$/i) && word(i + 1, /^well$/i) && word(i + 2, /^as$/i))) {
+      i += COORDINATOR.test(x.text) ? 1 : 3;
+      afterAnd = true;
+      continue;
+    }
+    if (CLASS_MODIFIER.test(x.text)) {
+      let j = i;
+      while (word(j, CLASS_MODIFIER)) j++;
+      if (t[j]?.kind === "covered" || t[j]?.kind === "named") { i = j; continue; }
+    }
+    if (isClass(i)) { i++; afterAnd = false; continue; }
+    if (SCOPE_WORD.test(x.text) && scope(i) > 0) { i = scope(i); afterAnd = false; continue; }
+    if (!afterAnd && MEANS_WORD.test(x.text) && means(i) > 0) { i = means(i); continue; }
+    if (!afterAnd && (POST_AUX.test(x.text) || POST_VERB.test(x.text))) {
+      let j = i;
+      while (word(j, POST_AUX)) j++;
+      if (word(j, POST_VERB)) {
+        j++;
+        while (word(j, POST_TAIL)) j++;
+        i = j;
+        continue;
+      }
+    }
+    // Something else: the words up to the next separator, span or "and".
+    let j = i;
+    while (word(j, /./) && (j === i || !COORDINATOR.test(t[j].text))) j++;
+    note(i, j - 1);
+    i = j;
+    afterAnd = false;
   }
   return { named, unknown, open };
 }

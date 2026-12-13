@@ -121,18 +121,21 @@ authentication" is, because `authentication` reads no Rust.
 Covered means the check blocks on what the sentence asks, not that it is on the same topic.
 "Passwords are hashed with argon2id" and "authorization enforces least privilege" stay unread. A
 sentence naming a class `sast` blocks on is covered only when nothing else in it asks for more.
-Besides the classes `sast` blocks on, it may hold the words a requirement is framed in ("must",
-"prevent", "request data"), a scope ("in the login form and the search page"), and a means that is
-itself covered or framing ("with prepared statements", "with request data"). "Prevent SQL injection
-and path traversal" and "use parameterized queries to prevent injection" are covered; "prevent SQL
-injection and race conditions" is not, whatever joins the two ("together with", "; also", "in
-addition to"). Neither is a sentence naming any class in the README's "Not covered by these rules"
+Before its first class it may hold the subject and verb a requirement is framed in ("request data
+must never reach", "prevent"); after it, more classes joined by "and", "or" or a comma, a suffix
+such as "attacks", a scope whose head is a place in code or data ("in the login form and the search
+page", "on request data"), a means that is itself covered or data ("with prepared statements"), and
+the verb that says what happens to them ("are prevented", "to prevent injection"). "Prevent SQL
+injection and path traversal" and "use parameterized queries to prevent injection" are covered;
+"prevent SQL injection and race conditions" is not, whatever joins the two ("together with", "; also",
+"in addition to"), and nor is "prevent SQL injection and protect request data". Neither is a sentence naming any class in the README's "Not covered by these rules"
 list (["prevent SQL injection and open
 redirects"](../README.md#what-it-does-not-check)), any other injection (GraphQL, SMTP, CSV),
 deserialization or reflection in general, a loader or call the rules do not read
 (`ObjectInputStream`, `getattr`), or a weakness of another kind (CSRF, IDOR, weak hashing). A
 sentence that gives its classes by example ("injection such as SQL injection", "e.g.",
-"including") or leaves them open ("etc.", "and other attacks") is not covered either. The note names
+"including"), hedges them ("at a minimum", "in particular"), quantifies over injection in general
+("all injection attacks") or leaves them open ("etc.", "and other attacks") is not covered either. The note names
 what `sast` does not check for, or the words that are none of its classes; a sentence that names no
 class `sast` blocks on ("add CSRF tokens to every form") gets no such note. A loader or call the
 code-injection rules do read, named on its own (`pickle.loads`, Ruby's `Marshal.load`,
