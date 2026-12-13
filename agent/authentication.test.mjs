@@ -3952,6 +3952,42 @@ test("what a route names after a function that can pass the request on is still 
   );
 });
 
+// A comma in a TypeScript type's arguments does not end a parameter: `Request<Params, Body>` is one
+// type, and the handler still has two parameters.
+test("a parameter's type arguments are read as part of that parameter", () => {
+  const open = {
+    "two type arguments": "(req: Request<Params, Body>, res: Response) => { res.json(remove(req.params.id)); }",
+    "three": "async (req: Request<P, ResBody, ReqBody>, res: Response) => { res.json(await remove(req.params.id)); }",
+    "nested": "(req: Request<Map<string, Array<number>>, Body>, res: Response) => { res.end(); }",
+    "an object type among them": "async function (req: Request<{ id: string }, unknown>, res: Response) { res.end(); }",
+    "a function type among them": "async (req: Request<P, (x: A, y: B) => C>, res: Response) => { res.end(); }",
+    "a function type among them, last": "(req: Request<P, () => C>, res: Response) => { res.end(); }",
+    "on the response": "(req: Request, res: Response<Body, Locals>) => { res.end(); }",
+    "an optional parameter": "(req?: Request<P, B>, res?: Response) => { res.end(); }",
+    "a pattern's type": "({ params }: Request<P, B>, res: Response) => { res.json(remove(params.id)); }",
+    "a third parameter it never uses": "(req: Request<P, B>, res: Response<B, L>, next: NextFunction) => { res.end(); }",
+    "a third parameter whose type is a function's, returning a generic": "(req: Request, res: Response, cb: () => Map<K, V>) => { res.end(); }",
+    "a third parameter typed after a default": "(req: Request, res = fallback, next: Next<A, B>) => { res.end(); }",
+  };
+  for (const [name, handler] of Object.entries(open)) {
+    assert.equal(oneRoute("server.ts", INLINE_EXPRESS + `app.delete('/users/:id', ${handler}, requireAuth);\n`, name), null, name);
+  }
+  const REST = `requireAuth, ${ORDER_HANDLER});\n`;
+  const passesOn = {
+    "a third parameter called": "(req: Request<P, B>, res: Response, next: NextFunction) => { next(); }",
+    "a third parameter after a function type": "(req: Request<P, (x: A) => C>, res: Response, next: NextFunction) => { next(); }",
+    "a default with a comparison": "(req: Request, res: Response, next = (a < b ? f : g)) => { next(); }",
+    "a typed default with a comparison": "(req: Request, n: number = a < b ? 1 : 2, next: NextFunction) => { next(); }",
+    "a function type with a default": "(req: Request, cb: (a: X, b: Y) => void = noop, next: NextFunction) => { next(); }",
+    "a comparison in a default, untyped": "(req, res = a < b, next) => { next(); }",
+    "a choice and a comparison in a default, untyped": "(req, res = ok ? a : b < c, next) => { next(); }",
+    "a type argument within an object type": "(req: Request<{ tags: Array<string> }>, res: Response, next: NextFunction) => { next(); }",
+  };
+  for (const [name, handler] of Object.entries(passesOn)) {
+    assert.equal(oneRoute("server.ts", INLINE_EXPRESS + `app.delete('/users/:id', ${handler}, ${REST}`, name), "route middleware", name);
+  }
+});
+
 // A function of two parameters that hands its second to something. In Express that parameter is the
 // response, so the function is a handler that ends the request somewhere else, and what is written
 // after it never runs. In Koa and Hono it is the next step.

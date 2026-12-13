@@ -937,18 +937,30 @@ function parameterNames(list) {
   const names = [];
   let depth = 0;
   let from = 0;
+  // In a parameter's type, `<` and `>` hold the type's arguments, so a comma between them does not
+  // end the parameter: `req: Request<Params, Body>` is one. The `>` of a function type's `=>` closes
+  // nothing. Outside a type they are not counted, since a comparison in a default value
+  // (`next = a < b ? f : g`) would hide the parameters after it. The type starts at the parameter's
+  // `:` and ends at its `=`, if it has a default.
+  let angle = 0;
+  let part = "name";
   for (let i = 0; i <= list.length; i++) {
     const c = list[i];
-    // Not `<` and `>`: a comparison in a default value would hide the parameters after it. A comma
-    // in a type's arguments then counts one parameter more, which only keeps more of the call read.
     if (c === "(" || c === "[" || c === "{") depth++;
     else if (c === ")" || c === "]" || c === "}") depth--;
-    else if ((c === "," && depth === 0) || i === list.length) {
-      const part = list.slice(from, i);
-      const rest = /^\s*\.\.\./.test(part);
+    else if (depth === 0 && part === "name" && c === ":") part = "type";
+    else if (depth === 0 && part === "name" && c === "=") part = "default";
+    else if (depth === 0 && part === "type" && c === "=" && list[i + 1] === ">") i++;
+    else if (depth === 0 && part === "type" && c === "=" && angle === 0) part = "default";
+    else if (depth === 0 && part === "type" && c === "<") angle++;
+    else if (depth === 0 && part === "type" && c === ">") angle = Math.max(0, angle - 1);
+    else if ((c === "," && depth === 0 && angle === 0) || i === list.length) {
+      const one = list.slice(from, i);
+      const rest = /^\s*\.\.\./.test(one);
       while (rest && names.length < 2) names.push(null);
-      if (part.trim()) names.push(/^\s*(?:\.\.\.\s*)?([A-Za-z_$][\w$]*)/.exec(part)?.[1] ?? null);
+      if (one.trim()) names.push(/^\s*(?:\.\.\.\s*)?([A-Za-z_$][\w$]*)/.exec(one)?.[1] ?? null);
       from = i + 1;
+      part = "name";
     }
   }
   return names;
