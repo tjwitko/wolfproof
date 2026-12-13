@@ -335,8 +335,23 @@ test("anything in the sentence besides framing, scope, means and classes makes i
     ["Never pass request data to eval or to the database.", notOurs("database")],
     ["Prevent insecure endpoints and SQL injection.", notOurs("insecure endpoints")],
     ["Protect request data and prevent SQL injection.", notOurs("request data")],
+    ["Request data and the race conditions must never reach eval.", `${notOurs("Request data")}; ${notOurs("race conditions")}`],
     // Nor a verb or a means: those belong to the classes before the "and", not to a new item.
     ["Prevent SQL injection and protect against attacks.", notOurs("attacks")],
+    // A clause before the classes is named once, whole, auxiliaries and all.
+    ["Race conditions must be fixed and SQL injection prevented.", notOurs("Race conditions must be fixed")],
+    // A scope before the "and" stays a scope; only what is not one is named.
+    ["Logging in every route and SQL injection must be prevented.", notOurs("Logging")],
+    // A scope or means inside a clause before the "and" is part of that clause.
+    ["Protect data in every route and prevent SQL injection.", notOurs("data in every route")],
+    ["Protect request data with care and prevent SQL injection.", notOurs("care")],
+    // Framing after a note starts a clause of its own; a class before the "and" ends one.
+    ["Prevent spoofing, always, and SQL injection.", `${notOurs("spoofing injection")}; ${notOurs("always")}`],
+    ["Prevent SQL and spoofing injection.", "sast does not check for spoofing injection"],
+    ["The service and request data must never reach eval.", `${notOurs("service")}; ${notOurs("request data")}`],
+    // "Of" ends a scope's phrase before its head, and a note keeps the object of a preposition.
+    ["Prevent SQL injection on top of insecure endpoints.", notOurs("on top of insecure endpoints")],
+    ["Prevent SQL injection for the users.", notOurs("for the users")],
     ["Prevent SQL injection and, with request data, race conditions.", `${notOurs("request data")}; ${notOurs("race conditions")}`],
     // A scope's head is a place in code or data, and so is the head of one joined to it.
     ["Prevent SQL injection in the login form and the race conditions.", notOurs("race conditions")],
@@ -368,6 +383,8 @@ test("anything in the sentence besides framing, scope, means and classes makes i
     "Always use prepared statements for database access.",
     "Prevent SQL injection by using prepared statements.",
     "Use parameterized queries for every database call.",
+    "Never pass unsafe input to eval.",
+    "Request data and user input must never reach eval.",
     "Prevent SQL injection and path traversal on request data.",
     "Prevent SQL injection in the login form, and the search page.",
     "Prevent SQL injection and command-injection.",
@@ -582,4 +599,38 @@ test("a baseline made only of covered sentences changes no verdict and no exit c
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a long list or a long word in one sentence is read in time that grows with its length", () => {
+  // Each shape is timed in a child process, so a match that backtracks without end fails the test
+  // when the child is stopped, instead of stalling the run.
+  const shapes = {
+    "2000 items joined by and": `Prevent SQL injection and ${"x and ".repeat(2000)}y.`,
+    "2000 items joined by slashes": `Prevent SQL injection and ${"x / ".repeat(2000)}y.`,
+    "2000 items joined by commas": `Prevent SQL injection, ${"x, ".repeat(2000)}and y.`,
+    "2000 items between spaced commas": `Prevent SQL injection and ${"x   ,   ".repeat(2000)}y.`,
+    "200 other injections": `Prevent ${"x injection, ".repeat(200)}and SQL injection.`,
+    "200 places in one scope": `Prevent SQL injection in ${"the form and ".repeat(200)}the page.`,
+    "a word of 64000 letters": `Prevent SQL injection and ${"a".repeat(64000)} race.`,
+  };
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const script = `
+    const { alwaysOnCoverage } = await import(${JSON.stringify(path.join(here, "requirement-sentences.mjs"))});
+    const shapes = ${JSON.stringify(shapes)};
+    const out = {};
+    for (const [name, s] of Object.entries(shapes)) {
+      let best = Infinity;
+      for (let r = 0; r < 3; r++) {
+        const t0 = performance.now();
+        alwaysOnCoverage(s, { languages: {}, ran: ["sast"] });
+        best = Math.min(best, performance.now() - t0);
+      }
+      out[name] = best;
+    }
+    console.log(JSON.stringify(out));`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 20000 });
+  assert.equal(r.signal, null, `reading the shapes was stopped after 20 s: ${r.stderr}`);
+  assert.equal(r.status, 0, r.stderr);
+  const times = JSON.parse(r.stdout);
+  for (const [name, ms] of Object.entries(times)) assert.ok(ms < 50, `${name}: ${ms.toFixed(1)} ms`);
 });

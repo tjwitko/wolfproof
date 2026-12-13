@@ -145,7 +145,8 @@ const OTHER_NOT_COVERED = [
 // Any other injection: `<word> injection` that neither a covered class nor a named one accounts for.
 // GraphQL, SMTP and CSV injection need no entry each. One that starts inside a covered or named class
 // (`OS command injection`, `XML external entity injection`), or where one does, is that class.
-const ANY_INJECTION = /([\w$]+)[- ]injection\b/gi;
+// Starts only at the beginning of a word, so a long word is not scanned again from each of its letters.
+const ANY_INJECTION = /(?<![\w$])([\w$]+)[- ]injection\b/gi;
 const NOT_A_CLASS = /^(?:reject\w*|refus\w*|den(?:y|ies|ied)|disallow\w*|forbid\w*|prohibit\w*|common|typical|possible|potential|known|basic|classic|generic|general|various|many|most|these|those|this|that|further|future|more|prevent\w*|against|from|to|and|or|nor|any|all|no|of|the|an?|avoid\w*|block\w*|stop\w*|resist\w*|for|other|such|by|via|through|including|like|as|with|without|its|their|every|each|mitigat\w*|protect\w*|guard\w*|detect\w*|safe|secure|is|are|be|must|should|not|never|on|in|at|vs|versus|against)$/i;
 
 /** The classes a sentence names that the injection rules do not block on. */
@@ -193,7 +194,16 @@ const POST_VERB =
 const POST_TAIL = /^(?:against|from|common|possible|potential|known|injections?|attacks?)$/i;
 // Where a clause turns in the frame: words a run left of "and" is trimmed back to.
 const FRAME_VERB = /^(?:must|should|shall|will|can|may|never|not|no|use|uses|used|reach\w*|pass\w*|call\w*|send\w*|ensur\w*|verif\w*|check\w*|make|be|is|are|do|does)$/i;
-const ELIDED_TAIL = /^\s*(?:,\s*(?:(?:and|or)\s+)?|\s(?:and|or)\s+|\s*[/&]\s*)(?:(?:[\w$-]+\s+){0,2}[\w$-]+\s*(?:,\s*(?:(?:and|or)\s+)?|\s(?:and|or)\s+|\s*[/&]\s*))*(?:[\w$-]+\s+){0,2}injection\b(?!\s*(?:,|&|\/|\band\b|\bor\b))/i;
+// A list item's words are never "and" or "or", so the separators and the items cannot share them and
+// the match cannot try each way of splitting a long list; and the list is at most 8 items, so each
+// test of it costs the same whatever follows. A longer list only loses the "<word> injection" label.
+const LIST_WORD = String.raw`(?!(?:and|or)\b)[\w$-]+`;
+// Whitespace around a separator belongs to the separator alone, so it cannot be split two ways either.
+const LIST_SEP = String.raw`(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*[/&]\s*)`;
+const ELIDED_TAIL = new RegExp(
+  String.raw`^${LIST_SEP}(?:(?:${LIST_WORD}\s+){0,2}${LIST_WORD}${LIST_SEP}){0,8}(?:${LIST_WORD}\s+){0,2}injection\b(?!\s*(?:,|&|\/|\band\b|\bor\b))`,
+  "i",
+);
 
 const NAMED_UNCOVERED = () => [...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED];
 
@@ -257,13 +267,23 @@ export function injectionSentenceGaps(s) {
     let b = to;
     if (t.slice(from, to + 1).every((x) => x.kind !== "word" || DETERMINER.test(x.text))) return;
     while (a < b && t[a].kind === "word" && (DETERMINER.test(t[a].text) || FRAME_VERB.test(t[a].text) || POST_VERB.test(t[a].text) || MEANS_WORD.test(t[a].text) || /^(?:to|against|from)$/i.test(t[a].text))) a++;
-    // Trailing framing goes too, unless it is all there is: "protect request data" after "and" is
-    // itself the something else.
+    // Trailing framing goes too, unless it is all there is ("protect request data" after "and" is itself
+    // the something else), or it is the object of a preposition ("on top of insecure endpoints").
     let c = b;
-    while (c > a && t[c].kind === "word" && (FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text))) c--;
-    if (!(t[c].kind === "word" && (FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text)))) b = c;
+    let dangling = false;
+    while (c > a && t[c].kind === "word") {
+      if (/^(?:of|in|on|to|for|with|from|at|by|against|into)$/i.test(t[c].text)) { dangling = true; break; }
+      if (!(FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text))) break;
+      c--;
+    }
+    if (c === a && /^(?:of|in|on|to|for|with|from|at|by|against|into)$/i.test(t[c].text)) dangling = true;
+    if (!dangling && !(t[c].kind === "word" && (FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text)))) b = c;
     const text = s.slice(t[a].start, t[b].end);
-    const elided = a === b && ELIDED_TAIL.test(s.slice(t[b].end));
+    // "GraphQL" in "GraphQL and command injection" is GraphQL injection; "care" in "with care and
+    // prevent SQL injection" is not, since the list's last item holds a verb.
+    const tail = a === b && !FRAME_WORD.test(t[a].text) ? ELIDED_TAIL.exec(s.slice(t[b].end)) : null;
+    const last = tail ? tail[0].split(/\s*,\s*|\s+(?:and|or)\s+|\s*[/&]\s*/i).pop().split(/\s+/) : [];
+    const elided = !!tail && !last.some((w) => FRAME_VERB.test(w) || POST_VERB.test(w));
     const whole = elided ? `${text} injection` : text;
     const names = elided ? NAMED_UNCOVERED().filter((c) => c.re.test(whole)).map((c) => c.name) : [];
     if (names.length) for (const n of names) !named.includes(n) && named.push(n);
@@ -301,7 +321,10 @@ export function injectionSentenceGaps(s) {
   const first = t.findIndex((x) => x.kind === "covered");
   const frameEnd = first < 0 ? t.length : first;
   let i = 0;
-  // The frame: subject and verb.
+  // The frame: subject and verb. Framing words since the last note or class make a clause of their
+  // own when a coordinator follows them, with any scope or means after them: "protect request data
+  // and", "protect data in every route and".
+  let clause = -1;
   while (i < frameEnd) {
     const x = t[i];
     if (x.kind === "named") { if (!named.includes(x.name)) named.push(x.name); i++; continue; }
@@ -312,10 +335,14 @@ export function injectionSentenceGaps(s) {
       let p = prevOf(i);
       while (word(p, CLASS_SUFFIX) && p > 0) p = prevOf(p);
       const q = nextOf(i);
-      if (word(p, ELIDED_COVERED) && (q === frameEnd || isClass(q) || t[q]?.kind === "named")) { i++; continue; }
-      let a = p;
-      while (a > 0 && t[a - 1].kind === "word" && !COORDINATOR.test(t[a - 1].text)) a--;
-      if (p >= 0 && t[p].kind === "word") note(a, p);
+      if (word(p, ELIDED_COVERED) && (q === frameEnd || isClass(q))) { i++; continue; }
+      // A subject that lists data asks for nothing more: "request data and user input must never reach".
+      const data = (from, to) => from <= to && t.slice(from, to + 1).every((y) => y.kind === "word" && DATA_WORD.test(y.text)) && CODE_PLACE.test(t[to].text);
+      let d = q;
+      while (word(d, DATA_WORD)) d++;
+      if (clause >= 0 && data(clause, p) && data(q, d - 1)) { i = d; clause = -1; continue; }
+      if (clause >= 0) note(clause, p);
+      clause = -1;
       let b = q;
       while (b < frameEnd && t[b].kind === "word" && !COORDINATOR.test(t[b].text) && !FRAME_VERB.test(t[b].text) && !POST_VERB.test(t[b].text)) b++;
       if (b > q) note(q, b - 1);
@@ -324,10 +351,12 @@ export function injectionSentenceGaps(s) {
     }
     if (SCOPE_WORD.test(x.text) && scope(i) > 0) { i = scope(i); continue; }
     if (MEANS_WORD.test(x.text) && (nextOf(i) === frameEnd || means(i) > 0)) { i = nextOf(i) === frameEnd ? i + 1 : means(i); continue; }
-    if (FRAME_WORD.test(x.text) || isClass(i)) { i++; continue; }
+    if (isClass(i)) { i++; clause = -1; continue; }
+    if (FRAME_WORD.test(x.text)) { if (clause < 0) clause = i; i++; continue; }
     let j = i;
-    while (word(j, /./) && (j === i || (!PHRASE_ENDS.test(t[j].text) && !SCOPE_WORD.test(t[j].text) && !MEANS_WORD.test(t[j].text) && !COORDINATOR.test(t[j].text)))) j++;
+    while (word(j, /./) && (j === i || (!SCOPE_WORD.test(t[j].text) && !MEANS_WORD.test(t[j].text) && !COORDINATOR.test(t[j].text)))) j++;
     note(i, j - 1);
+    clause = -1;
     i = j;
   }
   // After the first class: more classes, their scope, means and the verb.
