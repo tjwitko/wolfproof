@@ -153,6 +153,18 @@ string, a regular expression or a template opens no comment. An inline function 
 its handler or a middleware written in place, so its body is not read for a name: it is judged by the
 [rule for checks inside the handler](#authentication-checked-inside-the-handler). The value of a
 Fastify `preHandler`, `onRequest` or `preValidation` option is the route's hook, and is read as one.
+A route's arguments run in the order written, so they are read up to the first inline function that
+cannot pass the request on: one that uses no parameter from the third on and, when it takes two,
+neither calls the second nor hands it to anything. A middleware named after such a function never
+runs, and nor does a check written in a function after it, so neither counts. This is read for a
+function that is itself an argument of the route, or an element of an array that is. One handed to
+a wrapper (`asyncHandler(async (req, res) => {...})`) counts when it also ends the response through
+its second parameter (`res.json(...)`, `res.sendStatus(...)`). A function of four parameters is an
+Express error handler, which a request that has not failed skips, and a function among another
+middleware's options (`rateLimit({ handler: ... })`) is not the route's: neither ends what is read.
+The keys of Fastify's `route({...})` are in no order, so all of them are read. A word in a string
+names no middleware: `cors({ origin: 'requireAuth' })` protects nothing, and nor does a Fastify
+`url: '/auth/reset'`.
 A middleware written in place as a conditional expression (`(req, res, next) => req.isAuthenticated()
 ? next() : res.sendStatus(401)`) is not read as a check, and its route is reported open.
 

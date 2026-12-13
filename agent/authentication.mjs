@@ -857,11 +857,15 @@ function inlineHandlerBodies(text, startOfCall) {
   const extent = callExtent(text, startOfCall);
   if (!extent) return [];
   const [open, close] = extent;
+  // Up to the function the request stops at: one written after it never runs, so a check in it
+  // is not this route's.
+  const last = inlineFunctionCuts(text.slice(open + 1, close)).cuts.find((c) => c[2]);
+  const until = last ? open + 1 + last[1] : close;
   const bodies = [];
   let i = open;
-  for (let guard = 0; guard < 12 && i < close; guard++) {
+  for (let guard = 0; guard < 12 && i < until; guard++) {
     INLINE_HANDLER_HEAD.lastIndex = 0;
-    const m = INLINE_HANDLER_HEAD.exec(text.slice(i, close));
+    const m = INLINE_HANDLER_HEAD.exec(text.slice(i, until));
     if (!m) break;
     const headAt = i + m.index;
     const body = functionBodyAt(text, headAt);
@@ -882,10 +886,103 @@ const FASTIFY_HOOK_KEY = /\b(?:preHandler|onRequest|preValidation)\s*:\s*(?:\[[^
  * the route runs after it is reached, and is judged as a handler (agent/auth-handler.mjs): read as
  * middleware, a `const currentUser = "system";` or an error string saying 'unauthorized' in its
  * first lines read as authentication. The value of a Fastify hook key is kept.
+ *
+ * The arguments of a route call run in the order written, so the text ends at the first inline
+ * function that cannot pass the request on (lastInChain): what is written after it never runs.
+ * `inOrder: false` is for Fastify's options object, whose keys are in no order.
  */
-function withoutInlineFunctions(s) {
+function withoutInlineFunctions(s, { inOrder = true } = {}) {
+  const { cuts } = inlineFunctionCuts(s);
+  let out = "";
+  let at = 0;
+  for (const [a, b, last] of cuts) {
+    out += s.slice(at, a) + "function(){}";
+    at = b;
+    if (last && inOrder) return out;
+  }
+  return out + s.slice(at);
+}
+
+// The parameters of a function, as written between its parentheses: the name of each, or null for
+// one that is a pattern. A rest parameter stands for the third and every one after it, whichever
+// place it is written in.
+function parameterNames(list) {
+  const names = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i <= list.length; i++) {
+    const c = list[i];
+    // Not `<` and `>`: a comparison in a default value would hide the parameters after it. A comma
+    // in a type's arguments then counts one parameter more, which only keeps more of the call read.
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if ((c === "," && depth === 0) || i === list.length) {
+      const part = list.slice(from, i);
+      const rest = /^\s*\.\.\./.test(part);
+      while (rest && names.length < 2) names.push(null);
+      if (part.trim()) names.push(/^\s*(?:\.\.\.\s*)?([A-Za-z_$][\w$]*)/.exec(part)?.[1] ?? null);
+      from = i + 1;
+    }
+  }
+  return names;
+}
+
+const usesName = (body, name, how) =>
+  name !== null && new RegExp(how.replaceAll("NAME", name.replace(/\$/g, "\\$"))).test(body);
+// Not a property of the same name (`res.next`); a spread (`...args`) is a use.
+const NAME_USED = "(?:(?<![\\w$.])|(?<=\\.\\.\\.))NAME(?![\\w$])";
+// Called, or handed to something that can call it: `next()`, `.catch(next)`, `run(ctx, next)`.
+const NAME_CALLED_OR_PASSED = "(?<![\\w$.])NAME\\s*\\(|[(,]\\s*NAME\\s*[,)]";
+const ENDS_RESPONSE = "(?<![\\w$.])NAME\\s*\\.\\s*(?:send|json|jsonp|end|render|redirect|sendStatus|sendFile|download|status)\\s*\\(";
+
+/**
+ * Whether an inline function among a route call's arguments is where the request stops: it has no
+ * way to pass it to the argument after it. `path` is the brackets open around it, from the call's
+ * own arguments inward.
+ *
+ * Express hands the next step to the third parameter; Koa and Hono to the second. So a function
+ * passes the request on when it uses a parameter from the third on, or when it takes two and calls
+ * the second or hands it to something. One with four parameters is an Express error handler, which
+ * a request that has not failed skips.
+ *
+ * Read only for a function that is itself an argument, or an element of an array that is. One
+ * handed to a wrapper (`asyncHandler(fn)`) also has to end the response through its second
+ * parameter, since a callback handed to another middleware (a validator's, a key generator's) is
+ * not the route's handler. A function inside an object literal is an option of whatever takes the
+ * object, and is never where the request stops.
+ */
+function lastInChain(path, params, body) {
+  // Parameters that could not be found say nothing, and the arguments after are still read.
+  if (params === null || params.length >= 4 || path.includes("{")) return false;
+  if (params.slice(2).some((p) => usesName(body, p, NAME_USED))) return false;
+  if (params.length === 2 && usesName(body, params[1], NAME_CALLED_OR_PASSED)) return false;
+  if (!path.includes("(")) return true;
+  return params.length >= 2 && usesName(body, params[1], ENDS_RESPONSE);
+}
+
+// Each inline function in a route call's arguments: where it starts and ends, and whether the
+// request stops at it.
+function inlineFunctionCuts(s) {
   const m = maskStrings(s, "brace");
   const cuts = [];
+  // Which kinds of bracket are open at each index: read once, on the first function found, so a
+  // long run of functions is not read from its start for each.
+  let kinds = null;
+  const pathTo = (index) => {
+    if (!kinds) {
+      kinds = new Uint8Array(m.length + 1);
+      const open = [];
+      const count = { "(": 0, "[": 0, "{": 0 };
+      for (let i = 0; i < m.length; i++) {
+        kinds[i] = (count["("] ? 1 : 0) | (count["{"] ? 2 : 0);
+        const c = m[i];
+        if (c === "(" || c === "[" || c === "{") count[open[open.length] = c]++;
+        else if (c === ")" || c === "]" || c === "}") count[open.pop()]--;
+      }
+      kinds[m.length] = (count["("] ? 1 : 0) | (count["{"] ? 2 : 0);
+    }
+    return (kinds[index] & 1 ? "(" : "") + (kinds[index] & 2 ? "{" : "");
+  };
   const closeFrom = (open) => {
     let depth = 0;
     for (let i = open; i < m.length; i++) {
@@ -916,6 +1013,8 @@ function withoutInlineFunctions(s) {
   while ((h = head.exec(m))) {
     let start;
     let end;
+    let params;
+    let body;
     if (h[0] === "=>") {
       let j = h.index - 1;
       while (j >= 0 && /\s/.test(m[j])) j--;
@@ -932,33 +1031,36 @@ function withoutInlineFunctions(s) {
           else if (m[j] === "(" && --depth === 0) break;
         }
         start = j >= 0 && m[j] === "(" && depth === 0 ? j : h.index;
+        params = start < h.index ? parameterNames(m.slice(start + 1, close)) : null;
       } else {
         while (j >= 0 && /[\w$]/.test(m[j])) j--;
         start = j + 1;
+        // One parameter, bare: nothing to pass the request on with.
+        params = [];
       }
       let b = h.index + 2;
       while (b < m.length && /\s/.test(m[b])) b++;
       end = m[b] === "{" ? closeFrom(b) : expressionEnd(b);
+      body = m.slice(b, end);
     } else {
       start = h.index;
-      const params = m.indexOf("(", h.index);
-      if (params < 0) break;
-      const brace = m.indexOf("{", closeFrom(params));
+      const open = m.indexOf("(", h.index);
+      if (open < 0) break;
+      const closed = closeFrom(open);
+      const brace = m.indexOf("{", closed);
       end = brace < 0 ? m.length : closeFrom(brace);
+      params = parameterNames(m.slice(open + 1, closed - 1));
+      body = brace < 0 ? "" : m.slice(brace, end);
     }
     // `onRequest: async (req) => ...`: the key is read past the `async`.
     const async = /\basync\s+$/.exec(m.slice(Math.max(0, start - 12), start));
     if (async) start -= async[0].length;
-    if (!FASTIFY_HOOK_KEY.test(m.slice(Math.max(0, start - 240), start))) cuts.push([start, end]);
+    if (!FASTIFY_HOOK_KEY.test(m.slice(Math.max(0, start - 240), start))) {
+      cuts.push([start, end, lastInChain(pathTo(start), params, body)]);
+    }
     head.lastIndex = Math.max(end, h.index + h[0].length);
   }
-  let out = "";
-  let at = 0;
-  for (const [a, b] of cuts) {
-    out += s.slice(at, a) + "function(){}";
-    at = b;
-  }
-  return out + s.slice(at);
+  return { cuts };
 }
 
 // A request being made has the same shape as a route being declared: `api.post("/api/groups", {...})`
@@ -1386,12 +1488,13 @@ const jsAdapter = {
       const url = body.match(/\burl\s*:\s*(['"`])(\/[^'"`]*)\1/);
       const method = body.match(/\bmethod\s*:\s*(['"`])(\w+)\1/);
       if (!url) continue;
+      const options = withoutInlineFunctions(body, { inOrder: false });
       out.push({
         method: method ? method[2].toUpperCase() : "ANY",
         route: url[2],
         // The `handler`'s body is not one of its hooks, and is not read as one.
-        declaration: withoutInlineFunctions(body),
-        context: withoutInlineFunctions(body),
+        declaration: options,
+        context: options,
         line: lineAt(m.index),
         framework: "Fastify",
         ...notPlaced(/([A-Za-z_$][\w$]*)\s*\.\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index + 1))?.[1], m.index),
@@ -1493,7 +1596,9 @@ const jsAdapter = {
     // reads a credential header and refuses without it was reported open, while the identical guard
     // moved into a named middleware passed -- a false positive decided by handler shape alone.
     if (handlerChecksCredential(r, all)) return "a credential checked in the handler";
-    if (/\b(preHandler|onRequest|preValidation)\s*:/.test(r.declaration) && AUTH_WORD.test(r.declaration)) {
+    // A word in a string names nothing: `cors({ origin: 'requireAuth' })`, `url: '/auth/reset'`.
+    const named = (s) => AUTH_WORD.test(maskStrings(s, "brace"));
+    if (/\b(preHandler|onRequest|preValidation)\s*:/.test(r.declaration) && named(r.declaration)) {
       return "a Fastify hook";
     }
     // A hook in the route's directory's `autohooks` file, or a parent's, as @fastify/autoload applies it.
@@ -1502,7 +1607,7 @@ const jsAdapter = {
       if (hooked) return hooked;
     }
     // Route middleware: an identifier between the path and the handler that names authentication.
-    if (AUTH_WORD.test(r.context)) return "route middleware";
+    if (named(r.context)) return "route middleware";
     return null;
   },
 };
