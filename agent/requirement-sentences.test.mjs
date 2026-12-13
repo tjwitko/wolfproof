@@ -248,7 +248,7 @@ test("a sentence naming any class the injection rules do not block on is not cov
     ["Prevent code injection and unsafe reflection.", "unsafe reflection"],
     ["Prevent SQL injection and insecure deserialization.", "deserialization"],
     ["Request data must never reach eval or getattr.", "unsafe reflection"],
-    ["Prevent code injection, including through ObjectInputStream.", "deserialization"],
+    ["Prevent code injection through ObjectInputStream.", "deserialization"],
     ["Prevent SQL injection and NoSQL injection.", "NoSQL injection"],
     ["Prevent SQL injection and XSS.", "cross-site scripting"],
   ]) {
@@ -300,8 +300,57 @@ test("any other injection, and other weaknesses named beside injection, are not 
     "Prevent SQL injection and path traversal.",
     "Prevent OS command injection.",
     "Use parameterized queries to prevent injection.",
-    "The service must resist injection attacks such as SQL injection.",
     "Prevent second-order SQL injection.",
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
+  }
+});
+
+// The whole sentence is read, not a list it has to find first: whatever joins something else to a
+// covered class, the sentence asks for more than the injection rules read. What may stand beside a
+// covered class is framing, a scope ("in the login form"), a means that is itself covered or framing
+// ("with prepared statements", "with request data"), other covered classes, and named classes.
+test("anything in the sentence besides framing, scope, means and classes makes it not covered", () => {
+  const notOurs = (item) => `${item} is not one of the injection classes the SAST rules check`;
+  const byExample = "the classes it asks for are given by example or left open, so not every one is named";
+  for (const [sentence, reason] of [
+    ["Prevent SQL injection together with race conditions.", `${notOurs("together")}; ${notOurs("race conditions")}`],
+    ["Prevent SQL injection in addition to race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection; also prevent race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection (and race conditions).", notOurs("race conditions")],
+    ["Prevent SQL injection and against race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection and, of course, race conditions.", `${notOurs("course")}; ${notOurs("race conditions")}`],
+    ["Prevent SQL injection with race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection with an ORM.", notOurs("ORM")],
+    ["Prevent SQL injection in the login form and race conditions.", notOurs("race conditions")],
+    ["Prevent spam, SQL injection and path traversal.", notOurs("spam")],
+    ["Prevent SQL injection and spoofing attacks.", notOurs("spoofing")],
+    ["Prevent SQL injection and other NoSQL injection attacks.", byExample],
+    ["Prevent SQL injection, on top of race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection in the context of race conditions.", notOurs("race conditions")],
+    ["The login form and the search page must prevent SQL injection.", `${notOurs("login form")}; ${notOurs("search page")}`],
+    // An example of injection in general is not every class it asks for.
+    ["The service must resist injection attacks such as SQL injection.", byExample],
+    ["Prevent injection, e.g. SQL injection.", byExample],
+    ["Prevent injection attacks, including SQL injection.", byExample],
+    ["Prevent injection like SQL injection.", byExample],
+    ["Prevent injection, for example SQL injection.", byExample],
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { notCoveredBecause: reason }, sentence);
+  }
+  // Across a semicolon too: the sentence asks for whatever the rest says.
+  assert.ok(alwaysOnCoverage("Prevent SQL injection; logging and metrics are out of scope.", EVERYTHING_RAN).notCoveredBecause);
+  for (const sentence of [
+    // The instruction is the means, and the means is checked.
+    "Use parameterized queries to prevent injection.",
+    "Always use prepared statements for database access.",
+    "Prevent SQL injection by using prepared statements.",
+    "Prevent SQL injection in the login form, and the search page.",
+    "Prevent SQL injection and command-injection.",
+    "Protect against SQL-injection.",
+    "The API must be protected from SQL injection.",
+    "All of the endpoints must prevent SQL injection.",
+    "Never call Type.GetType with request data.",
   ]) {
     assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
   }
@@ -317,8 +366,8 @@ test("every item of the list a covered class is named in has to be a class the i
     ["Prevent SQL injection and weak hashing.", notOurs("weak hashing")],
     ["Prevent SQL injection and broken authentication.", notOurs("broken authentication")],
     ["Prevent SQL injection and spam.", notOurs("spam")],
-    ["Prevent SQL injection and use strong cryptography.", notOurs("use strong cryptography")],
-    ["Prevent SQL injection, and never log request bodies.", notOurs("never log request bodies")],
+    ["Prevent SQL injection and use strong cryptography.", notOurs("strong cryptography")],
+    ["Prevent SQL injection, and never log request bodies.", notOurs("log request bodies")],
     ["Prevent SQL injection as well as race conditions.", notOurs("race conditions")],
     ["Prevent SQL injection or race conditions.", notOurs("race conditions")],
     ["Prevent SQL injection, race conditions.", notOurs("race conditions")],
@@ -327,12 +376,12 @@ test("every item of the list a covered class is named in has to be a class the i
     ["Prevent race conditions, SQL injection and path traversal.", notOurs("race conditions")],
     ["Prevent SQL, GraphQL and command injection.", notOurs("GraphQL injection")],
     ["Prevent SQL, LDAP and command injection.", "sast does not check for LDAP injection"],
-    ["Prevent SQL injection, command injection, etc.", "the list ends open, so not every class it asks for is named"],
-    ["Prevent SQL injection and command injection etc.", "the list ends open, so not every class it asks for is named"],
-    ["Prevent SQL injection, command injection and so on.", "the list ends open, so not every class it asks for is named"],
-    ["Prevent SQL injection and other attacks.", "the list ends open, so not every class it asks for is named"],
-    ["Prevent SQL injection and the like.", "the list ends open, so not every class it asks for is named"],
-    ["Prevent SQL injection and all other attacks.", "the list ends open, so not every class it asks for is named"],
+    ["Prevent SQL injection, command injection, etc.", "the classes it asks for are given by example or left open, so not every one is named"],
+    ["Prevent SQL injection and command injection etc.", "the classes it asks for are given by example or left open, so not every one is named"],
+    ["Prevent SQL injection, command injection and so on.", "the classes it asks for are given by example or left open, so not every one is named"],
+    ["Prevent SQL injection and other attacks.", "the classes it asks for are given by example or left open, so not every one is named"],
+    ["Prevent SQL injection and the like.", "the classes it asks for are given by example or left open, so not every one is named"],
+    ["Prevent SQL injection and all other attacks.", "the classes it asks for are given by example or left open, so not every one is named"],
     ["Prevent race conditions and all SQL injection.", notOurs("race conditions")],
     ["Prevent SQL injection and all race conditions.", notOurs("race conditions")],
   ]) {
@@ -348,8 +397,6 @@ test("every item of the list a covered class is named in has to be a class the i
     "Verify that SQL injection and command injection are prevented.",
     "Verify that, in every handler, SQL injection is prevented.",
     "Verify that, in every route, SQL injection is prevented.",
-    "The login form and the search page must prevent SQL injection.",
-    "Prevent SQL injection; logging and metrics are out of scope.",
     "Prevent SQL injection in the login form and the search page.",
     "Never call pickle.loads on request data.",
     "Never call constantize on params.",
@@ -391,7 +438,7 @@ test("a word before injection that is not a class does not make a covered senten
     assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
   }
   assert.deepEqual(alwaysOnCoverage("Prevent SQL injection and other injection attacks.", EVERYTHING_RAN), {
-    notCoveredBecause: "the list ends open, so not every class it asks for is named",
+    notCoveredBecause: "the classes it asks for are given by example or left open, so not every one is named",
   });
 });
 

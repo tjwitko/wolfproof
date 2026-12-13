@@ -1962,12 +1962,15 @@ block on, as the README lists it.** A task or baseline sentence that named a cla
 on beside anything else was listed as covered by `sast` unless the second was one of the few classes
 it knew to be uncovered: open redirect, prototype pollution, mass assignment, regex injection or
 ReDoS, unsafe reflection, any other injection, or a weakness of another kind ("prevent SQL injection
-and open redirects", "prevent SQL injection and race conditions"). Now every item of the list a
-covered class is named in has to be a class the rules block on, and a list that ends open ("etc.")
-is not covered either. Such a sentence is unread, as one naming LDAP or template injection was, and
-its note says what `sast` does not check for, or which item is none of its classes. Deserialization and reflection in general are uncovered;
-a loader or call the code-injection rules read, named on its own (`pickle.loads`, `yaml.load`,
-Ruby's `Marshal.load`, `unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`,
+and open redirects", "prevent SQL injection and race conditions"). Now nothing else in the sentence
+may ask for more: besides the classes the rules block on, it may hold only the words a requirement
+is framed in, a scope ("in the login form"), and a means that is itself covered or framing ("with
+prepared statements"). A sentence that gives its classes by example ("injection such as SQL
+injection") or leaves them open ("etc.") is not covered either. Such a sentence is unread, as one
+naming LDAP or template injection was, and its note says what `sast` does not check for, or which
+words are none of its classes. Deserialization and reflection in general are uncovered; a loader or
+call the code-injection rules read, named on its own (`pickle.loads`, `yaml.load`, Ruby's
+`Marshal.load`, `unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`,
 `call_user_func`), is covered. A sentence that names no class the rules block on gets no note
 about them. A sentence about XML external entities is noted as getting an advisory, not a block. This
 changes only what the run says about the task text: no check switches on or off, and no verdict

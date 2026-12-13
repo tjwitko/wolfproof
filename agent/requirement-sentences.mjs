@@ -90,9 +90,9 @@ const IN_SOURCE = /\b(?:hard[- ]?cod\w*|embedded in (?:the )?(?:source|code)|in 
 // PHP's `unserialize`, Ruby's `constantize`, `const_get` and `public_send`, C#'s `Type.GetType`, PHP's
 // `call_user_func`.
 const INJECTION_COVERED = [
-  /\bparameteri[sz]ed (?:quer(?:y|ies)|statements?|sql)\b|\bprepared statements?\b|\bbind (?:variables|parameters)\b|\bsql injection\b/i,
-  /\b(?:os |shell )?command injection\b|\bshell injection\b/i,
-  /\bcode injection\b|\beval\(?\b|\bpickle\.loads\b|\byaml\.load\b|\bunserialize\b|\bconstantize\b|\bconst_get\b|\bpublic_send\b|\bType\.GetType\b|\bcall_user_func(?:_array)?\b/i,
+  /\bparameteri[sz]ed (?:quer(?:y|ies)|statements?|sql)\b|\bprepared statements?\b|\bbind (?:variables|parameters)\b|\bsql[- ]injection\b/i,
+  /\b(?:os[- ]|shell[- ])?command[- ]injection\b|\bshell[- ]injection\b/i,
+  /\bcode[- ]injection\b|\beval\(?\b|\bpickle\.loads\b|\byaml\.load\b|\bunserialize\b|\bconstantize\b|\bconst_get\b|\bpublic_send\b|\bType\.GetType\b|\bcall_user_func(?:_array)?\b/i,
   // Ruby's `Marshal.load` by its capital: Python's `marshal.load` is not read.
   /\bMarshal\.load\b/,
   /\bssrf\b|\bserver[- ]side request forgery\b/i,
@@ -123,7 +123,7 @@ export const INJECTION_NOT_COVERED = [
     re: /\bnosql injection\b|\bmongo\w*\s+(?:(?:query|operator)\s+)?injection\b|\b(?:query )?operator injection\b|(?<![\w$])\$where\b/i,
   },
   { name: "prototype pollution", re: /\bprototype[- ]pollution\b|\b__proto__\b/i },
-  { name: "header and CRLF injection", re: /\b(?:header|crlf|email|mail header) injection\b|\bresponse splitting\b|\bcrlf\b/i },
+  { name: "header and CRLF injection", re: /\b(?:header|crlf|email|mail header) injection\b|\b(?:http )?response splitting\b|\bcrlf\b/i },
   { name: "log injection", re: /\blog (?:injection|forging)\b/i },
   { name: "XPath injection", re: /\bxpath injection\b/i },
   { name: "regex injection and ReDoS", re: /\bredos\b|\bregexp? injection\b|\bregular[- ]expression (?:injection|denial)\b|\bregular expressions? (?:built|made) from (?:request|user) (?:data|input)\b|\bcatastrophic backtracking\b/i },
@@ -143,136 +143,137 @@ const OTHER_NOT_COVERED = [
 ];
 
 // Any other injection: `<word> injection` that neither a covered class nor a named one accounts for.
-// GraphQL, SMTP and CSV injection need no entry each. The words before it are read with it, so
-// `OS command injection` and `XML external entity injection` are the classes they are.
-const ANY_INJECTION = /((?:[\w$]+[- ]){0,2})([\w$]+)[- ]injection\b/gi;
+// GraphQL, SMTP and CSV injection need no entry each. One that starts inside a covered or named class
+// (`OS command injection`, `XML external entity injection`), or where one does, is that class.
+const ANY_INJECTION = /([\w$]+)[- ]injection\b/gi;
 const NOT_A_CLASS = /^(?:reject\w*|refus\w*|den(?:y|ies|ied)|disallow\w*|forbid\w*|prohibit\w*|common|typical|possible|potential|known|basic|classic|generic|general|various|many|most|these|those|this|that|further|future|more|prevent\w*|against|from|to|and|or|nor|any|all|no|of|the|an?|avoid\w*|block\w*|stop\w*|resist\w*|for|other|such|by|via|through|including|like|as|with|without|its|their|every|each|mitigat\w*|protect\w*|guard\w*|detect\w*|safe|secure|is|are|be|must|should|not|never|on|in|at|vs|versus|against)$/i;
 
 /** The classes a sentence names that the injection rules do not block on. */
 export function injectionNotCovered(s) {
-  const named = [...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED].filter((c) => c.re.test(s)).map((c) => c.name);
-  for (const m of s.matchAll(ANY_INJECTION)) {
-    const word = m[2];
-    if (NOT_A_CLASS.test(word)) continue;
-    const phrase = m[0];
-    if (INJECTION_COVERED.some((re) => re.test(`${word} injection`))) continue;
-    if ([...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED].some((c) => c.re.test(phrase))) continue;
-    const name = `${word} injection`;
-    if (!named.includes(name)) named.push(name);
-  }
+  const named = [];
+  for (const sp of sentenceSpans(s)) if (sp.kind === "named" && !named.includes(sp.name)) named.push(sp.name);
   return named;
 }
 
-// The list a covered class is named in. A sentence is held to by the injection rules only when every
-// item of that list is a class they block on: anything else asks for more than they read, whether it
-// has a name here or not ("prevent SQL injection and race conditions"). Items are what the list's
-// separators join next to a covered class, read up to the first word that ends a noun phrase.
-const LIST_SEPARATOR =
-  /(\s*[,;:()]\s*(?:(?:and\/or|and|or|as well as|nor|plus|along with)\s+)?|\s+(?:and\/or|and|or|as well as|nor|plus|along with)\s+|\s*[\/&]\s*)/i;
-const HARD_SEPARATOR = /[;:()]/;
-const CONJUNCTION = /\b(?:and|or|as well as|nor|plus|along with)\b|[\/&]/i;
-const ITEM_ENDS =
-  /^(?:in|on|at|by|for|from|to|of|with|within|into|through|via|across|under|over|when|where|while|if|unless|before|after|using|use|that|which|who|whose|must|should|shall|will|would|can|could|may|might|is|are|was|were|be|been|being|do|does|not|no|never|free|safe|secure|vulnerable|susceptible|immune|such|like|e\.g\.?|i\.e\.?|against|prevent\w*|avoid\w*|block\w*|stop\w*|mitigat\w*|protect\w*|guard\w*|resist\w*|detect\w*|defend\w*|handl(?:e|es|ed|ing)|address\w*|ensur\w*|verif\w*|check\w*|test\w*|includ\w*)$/i;
-// A clause joined to the list ("and use strong cryptography") asks for something besides it.
-const CLAUSE_START =
-  /^(?:use|using|must|should|shall|will|not|no|never|ensur\w*|verif\w*|check\w*|test\w*|prevent\w*|avoid\w*|block\w*|stop\w*|mitigat\w*|protect\w*|guard\w*|resist\w*|detect\w*|defend\w*|handl(?:e|es|ed|ing)|address\w*)$/i;
-const LEAD_FILLER = /^(?:(?:the|a|an|all|any|every|both|either|neither|possible|potential|common|known|basic|classic)\s+)+/i;
-const TAIL_FILLER = /(?:\s+(?:attacks?|vulnerabilit(?:y|ies)|issues?|flaws?|bugs?|risks?|exploits?|weakness(?:es)?|attempts?|payloads?|holes?|problems?|threats?))+$/i;
-// A list that ends open does not name every class it asks for.
-const OPEN_ITEM = /^(?:etc\.?|so on|so forth|the like|(?:many )?more|others|(?:similar|other|related)\b.*)$/i;
-const OPEN_TAIL = /(?:^|\s)(?:etc\.?|and so on|and so forth|and the like|among others)\W*$/i;
+// The rest of a sentence that names a covered class. It is held to by the injection rules only when
+// everything else in it is one of: words that frame a requirement ("must", "prevent", "request
+// data"), a scope or means ("in the login form and the search page", "with prepared statements"),
+// another covered class, or a class named as uncovered, which gets its own note. Anything else asks
+// for something besides, whatever connective joins it ("together with race conditions", "; also
+// prevent race conditions"), and an example ("such as SQL injection") or an open end ("etc.") means
+// not every class asked for is named.
+const FRAME_WORD =
+  /^(?:the|a|an|all|any|every|each|both|either|neither|this|these|those|its|their|our|your|it|they|there|that|which|who|also|too|always|only|ever|properly|correctly|strictly|fully|completely|consistently|and|or|nor|plus|as|well|to|from|of|against|be|is|are|was|were|been|being|do|does|must|should|shall|will|would|can|cannot|could|may|might|not|no|never|none|prevent\w*|protect\w*|guard\w*|defend\w*|resist\w*|avoid\w*|block\w*|stop\w*|mitigat\w*|detect\w*|reject\w*|refus\w*|den(?:y|ies|ied)|disallow\w*|forbid\w*|prohibit\w*|ensur\w*|verif\w*|check\w*|make|makes|sure|use|uses|used|reach\w*|pass|passes|passed|call|calls|called|send|sends|sent|flow|flows|go|goes|feed|feeds|fed|given|safe|safely|secure|secured|securely|free|immune|vulnerable|susceptible|resistant|attacks?|vulnerabilit(?:y|ies)|issues?|flaws?|risks?|exploits?|exploitation|weakness(?:es)?|bugs?|holes?|threats?|problems?|attempts?|payloads?|injections?|based|unsafe|insecure|dangerous|malicious|common|typical|possible|potential|known|basic|classic|generic|general|blind|stored|reflected|second-order|error-based|union-based|time-based|boolean-based|application|applications|app|apps|service|services|system|systems|server|servers|backend|api|apis|endpoints?|routes?|handlers?|controllers?|code|codebase|project|software|user|users|untrusted|external|request|requests|data|input|inputs|parameters?|params|values?|fields?|query|queries|database|databases)$/i;
+const SCOPE_WORD = /^(?:in|on|for|across|within|at|throughout|inside|into)$/i;
+// A means is a covered class ("with prepared statements") or framing ("with request data"), nothing else.
+const MEANS_WORD = /^(?:with|using|via|through|by)$/i;
+const DETERMINER = /^(?:the|a|an|all|any|every|each|its|their|our|your|this|these|those)$/i;
+// Words a noun phrase after a scope or means does not run past.
+const PHRASE_ENDS =
+  /^(?:and|or|nor|plus|to|from|of|against|that|which|who|whose|as|such|like|including|is|are|be|been|was|were|must|should|shall|will|would|can|cannot|could|may|might|do|does|not|no|never|also|prevent\w*|protect\w*|guard\w*|defend\w*|resist\w*|avoid\w*|block\w*|stop\w*|mitigat\w*|ensur\w*|verif\w*)$/i;
+// "SQL and command injection": a covered class's word that shares a later "injection". An item shares
+// it only where that "injection" ends the list: "race conditions, SQL injection and path traversal"
+// has none to share.
+const ELIDED_COVERED = /^(?:sql|os|shell|command)$/i;
+const OPEN_MARKER =
+  /\bsuch as\b|\be\.g\.?|\bfor (?:example|instance)\b|\bincluding\b|\blike\b|\betc\b\.?|\band so (?:on|forth)\b|\band the like\b|\bamong others\b|\band (?:many )?more\b|\band others\b|\b(?:other|similar|related)\s+(?:[\w-]+\s+)?(?:attacks?|vulnerabilit\w*|issues?|classes|kinds|types|injections?|flaws?|threats?|weakness\w*|risks?)\b/gi;
+const ELIDED_TAIL = /^\s*(?:,\s*(?:(?:and|or)\s+)?|\s(?:and|or)\s+|\s*[/&]\s*)(?:(?:[\w$-]+\s+){0,2}[\w$-]+\s*(?:,\s*(?:(?:and|or)\s+)?|\s(?:and|or)\s+|\s*[/&]\s*))*(?:[\w$-]+\s+){0,2}injection\b(?!\s*(?:,|&|\/|\band\b|\bor\b))/i;
 
-const coveredSpan = (seg) => {
-  let start = -1;
-  let end = -1;
-  for (const re of INJECTION_COVERED) {
-    const m = new RegExp(re.source, `${re.flags.replace("g", "")}g`);
-    for (const x of seg.matchAll(m)) {
-      if (start < 0 || x.index < start) start = x.index;
-      end = Math.max(end, x.index + x[0].length);
-    }
+const NAMED_UNCOVERED = () => [...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED];
+
+function sentenceSpans(s) {
+  const spans = [];
+  const add = (start, end, kind, name) => spans.push({ start, end, kind, name });
+  const all = (re) => s.matchAll(new RegExp(re.source, `${re.flags.replace("g", "")}g`));
+  for (const re of INJECTION_COVERED) for (const m of all(re)) add(m.index, m.index + m[0].length, "covered");
+  for (const c of NAMED_UNCOVERED()) for (const m of all(c.re)) add(m.index, m.index + m[0].length, "named", c.name);
+  for (const m of s.matchAll(ANY_INJECTION)) {
+    const word = m[1];
+    if (NOT_A_CLASS.test(word)) continue;
+    add(m.index, m.index + m[0].length, "named", `${word} injection`);
   }
-  return start < 0 ? null : { start, end };
-};
-const bare = (t) => t.replace(/[^\w$.]+$/, "").replace(/^[^\w$]+/, "");
-const tidy = (t) => bare(t).replace(LEAD_FILLER, "").replace(TAIL_FILLER, "").trim();
-
-function takeItem(seg, side) {
-  const words = seg.trim().split(/\s+/).filter(Boolean);
+  for (const m of s.matchAll(OPEN_MARKER)) add(m.index, m.index + m[0].length, "open");
+  // Earliest first; a span that starts inside one already kept ("NoSQL injection" in "other NoSQL
+  // injection attacks") is dropped.
+  spans.sort((x, y) => x.start - y.start);
   const kept = [];
-  const order = side === "right" ? words : [...words].reverse();
-  const clause = side === "right" && words.length > 0 && CLAUSE_START.test(bare(words[0]));
-  for (const w of order) {
-    if ((!clause && ITEM_ENDS.test(bare(w))) || kept.length === 6) break;
-    kept.push(w);
+  for (const sp of spans) if (!kept.length || sp.start >= kept[kept.length - 1].end) kept.push(sp);
+  return kept;
+}
+
+function sentenceTokens(s) {
+  const tokens = [];
+  let at = 0;
+  const words = (from, to) => {
+    for (const m of s.slice(from, to).matchAll(/[A-Za-z0-9_$](?:[\w$'’-]|\.(?=[\w$]))*|[^\sA-Za-z0-9_$]+/g)) {
+      const text = m[0];
+      const start = from + m.index;
+      tokens.push(/^[A-Za-z0-9_$]/.test(text) ? { kind: "word", text, start, end: start + text.length } : { kind: "sep", text, start, end: start + text.length });
+    }
+  };
+  for (const sp of sentenceSpans(s)) {
+    words(at, sp.start);
+    tokens.push({ ...sp, text: s.slice(sp.start, sp.end) });
+    at = sp.end;
   }
-  if (side === "left") kept.reverse();
-  const text = kept.join(" ");
-  const open = [text, seg.trim()].some((t) => OPEN_ITEM.test(bare(t)) || OPEN_ITEM.test(tidy(t)) || OPEN_TAIL.test(t));
-  return { text, cut: kept.length < words.length, open };
+  words(at, s.length);
+  return tokens;
 }
 
 /**
- * What the list a covered class is named in asks for beyond the classes the injection rules block on:
- * classes they do not, by name, items that are none of theirs, and whether the list ends open.
+ * What a sentence naming a covered class asks for beyond the classes the injection rules block on:
+ * classes they do not, by name, the rest of it that is none of a requirement's framing, a scope or a
+ * means, and whether it names its classes only by example or leaves the list open.
  */
-export function injectionListGaps(s) {
+export function injectionSentenceGaps(s) {
   const named = [];
   const unknown = [];
   let open = false;
-  const parts = s.replace(/(?<!\betc)\s*[.!?]\s*$/i, "").split(LIST_SEPARATOR);
-  const segs = parts.filter((_, i) => i % 2 === 0);
-  const seps = parts.filter((_, i) => i % 2 === 1);
-  const spans = segs.map(coveredSpan);
-  const items = new Map(); // segment index -> item text
-  for (let i = 0; i < segs.length; i++) {
-    const span = spans[i];
-    if (!span) continue;
-    const seg = segs[i];
-    items.set(i, seg.slice(span.start, span.end));
-    if (OPEN_TAIL.test(seg.slice(span.end))) open = true;
-    const run = [];
-    const joins = []; // every separator the list is joined by, to the next covered class included
-    const walk = (dir, allowed) => {
-      if (!allowed) return;
-      for (let j = i + dir; j >= 0 && j < segs.length; j += dir) {
-        const sep = seps[dir > 0 ? j - 1 : j];
-        if (HARD_SEPARATOR.test(sep)) break;
-        joins.push(sep);
-        if (spans[j]) break;
-        const r = takeItem(segs[j], dir > 0 ? "right" : "left");
-        if (r.open) { open = true; break; }
-        if (!r.text) break;
-        run.push({ j, text: r.text, sep, cut: r.cut });
-        if (r.cut) break;
+  const t = sentenceTokens(s);
+  const isWord = (k, re) => t[k]?.kind === "word" && re.test(t[k].text);
+  const injectionSoon = (k) => t.slice(k + 1, k + 9).some((x) => x.kind === "word" ? /^injections?$/i.test(x.text) : (x.kind === "covered" || x.kind === "named") && /injection/i.test(x.text));
+  for (let i = 0; i < t.length; ) {
+    const x = t[i];
+    if (x.kind === "named") {
+      if (!named.includes(x.name)) named.push(x.name);
+      i++;
+    } else if (x.kind === "open") {
+      open = true;
+      i++;
+    } else if (x.kind !== "word") {
+      i++;
+    } else if (SCOPE_WORD.test(x.text)) {
+      // A scope: the noun phrase after it, and others joined to it that open with a determiner.
+      let j = i + 1;
+      const phrase = () => {
+        let n = 0;
+        while (t[j]?.kind === "word" && !PHRASE_ENDS.test(t[j].text) && !SCOPE_WORD.test(t[j].text) && !MEANS_WORD.test(t[j].text) && n < 6) j++, n++;
+        return n;
+      };
+      phrase();
+      for (;;) {
+        let k = j;
+        if (t[k]?.kind === "sep" && t[k].text === ",") k++;
+        if (!isWord(k, /^(?:and|or)$/i) || !isWord(k + 1, DETERMINER)) break;
+        j = k + 1;
+        phrase();
       }
-    };
-    // The list goes on past the covered class only where nothing but filler stands between them.
-    const after = bare(seg.slice(span.end));
-    const before = seg.slice(0, span.start).trim();
-    walk(1, !` ${after}`.replace(TAIL_FILLER, "").trim());
-    walk(-1, !`${before} `.replace(LEAD_FILLER, "").trim());
-    // A clause set off by commas is not a list: one joined by commas alone keeps only whole segments.
-    const joined = joins.some((sep) => CONJUNCTION.test(sep));
-    for (const x of run) if (joined || !x.cut) items.set(x.j, x.text);
-  }
-  const ordered = [...items.entries()].sort((a, b) => a[0] - b[0]).map(([j, text]) => ({ text, covered: Boolean(spans[j]) }));
-  const shared = ordered.length > 1 && /\binjection$/i.test(tidy(ordered[ordered.length - 1].text));
-  const NAMED = [...INJECTION_NOT_COVERED, ...OTHER_NOT_COVERED];
-  for (const it of ordered) {
-    if (it.covered) continue;
-    const item = tidy(it.text);
-    if (!item) continue;
-    const words = item.split(/\s+/).length;
-    const whole = shared && words <= 2 && !/\binjection\b/i.test(item) ? `${item} injection` : item;
-    if (INJECTION_COVERED.some((re) => re.test(item) || re.test(whole))) continue;
-    const names = injectionNotCovered(item);
-    const elided = NAMED.filter((c) => c.re.test(whole)).map((c) => c.name);
-    const found = names.length ? names : elided;
-    if (found.length) {
-      for (const n of found) if (!named.includes(n)) named.push(n);
-    } else if (!unknown.includes(shared && words === 1 ? whole : item)) {
-      unknown.push(shared && words === 1 ? whole : item);
+      i = j;
+    } else if (MEANS_WORD.test(x.text) || FRAME_WORD.test(x.text) || (ELIDED_COVERED.test(x.text) && injectionSoon(i))) {
+      i++;
+    } else {
+      // Something else: the words from here to the next connective, scope, frame verb or span.
+      let j = i;
+      while (t[j]?.kind === "word" && (j === i || (!PHRASE_ENDS.test(t[j].text) && !SCOPE_WORD.test(t[j].text) && !MEANS_WORD.test(t[j].text)))) j++;
+      let last = j - 1;
+      while (last > i && FRAME_WORD.test(t[last].text)) last--;
+      const run = s.slice(t[i].start, t[last].end);
+      const elided = last === i && ELIDED_TAIL.test(s.slice(t[last].end));
+      const whole = elided ? `${run} injection` : run;
+      const names = elided ? NAMED_UNCOVERED().filter((c) => c.re.test(whole)).map((c) => c.name) : [];
+      if (names.length) for (const n of names) !named.includes(n) && named.push(n);
+      else if (!unknown.includes(whole)) unknown.push(whole);
+      i = j;
     }
   }
   return { named, unknown, open };
@@ -295,8 +296,8 @@ export const ALWAYS_ON = [
   {
     check: "sast",
     recognises: (s) => {
-      if (!INJECTION_COVERED.some((re) => re.test(s)) || injectionNotCovered(s).length) return false;
-      const gaps = injectionListGaps(s);
+      if (!INJECTION_COVERED.some((re) => re.test(s))) return false;
+      const gaps = injectionSentenceGaps(s);
       return !gaps.named.length && !gaps.unknown.length && !gaps.open;
     },
     reads: SAST_LANGUAGES,
@@ -334,16 +335,15 @@ export function alwaysOnCoverage(sentence, { languages = {}, ran = [], couldNotR
     // held to; say what it asks that they do not. XXE is reported, only not blocked on, and a
     // sentence asking about it is told so on its own.
     const about = namesCoveredClass(sentence);
-    const names = injectionNotCovered(sentence).filter((n) => about || n === "XXE");
-    const gaps = INJECTION_COVERED.some((re) => re.test(sentence)) ? injectionListGaps(sentence) : { named: [], unknown: [], open: false };
-    for (const n of gaps.named) if (!names.includes(n)) names.push(n);
+    const gaps = about ? injectionSentenceGaps(sentence) : { named: [], unknown: [], open: false };
+    const names = about ? gaps.named : injectionNotCovered(sentence).filter((n) => n === "XXE");
     if (!names.length && !gaps.unknown.length && !gaps.open) return null;
     const blocked = names.filter((n) => n !== "XXE");
     const parts = [];
     if (blocked.length) parts.push(`sast does not check for ${blocked.join(", ")}`);
     if (names.includes("XXE")) parts.push("sast reports an XML parser that resolves external entities as an advisory, and does not block on it");
     for (const u of gaps.unknown) parts.push(`${u} is not one of the injection classes the SAST rules check`);
-    if (gaps.open) parts.push("the list ends open, so not every class it asks for is named");
+    if (gaps.open) parts.push("the classes it asks for are given by example or left open, so not every one is named");
     return { notCoveredBecause: parts.join("; ") };
   }
   if (!ran.some((x) => x === r.check || x.startsWith(`${r.check}(`)) || couldNotRun.some((c) => c.startsWith(`${r.check}:`) || c.startsWith(`${r.check} `))) {
