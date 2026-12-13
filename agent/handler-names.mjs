@@ -52,24 +52,37 @@ function jsModuleFile(spec, from, project) {
   return null;
 }
 
+// `import CLAUSE from 'SPEC'`. The clause is read as words each after its own whitespace, so a run of
+// spaces is matched one way only. Written `import\s+(?!type\b)([\w$*{}\s,]+?)\s+from`, three
+// quantifiers could each take part of one run, and an `import` followed by 3000 spaces held the
+// check for seconds. Two things are kept as that pattern had them, so that the same text is matched:
+// `import type` is skipped when one whitespace character is between them, and a clause of
+// whitespace alone (`import   from 'x'`, which names nothing) is still a match.
+const JS_IMPORT_FROM = /\bimport(?!\stype\b)((?:\s+[\w$*{},]+)+?|\s\s)\s+from\s*['"]([^'"]+)['"]/g;
+
+/** What a file's `import ... from` statements name, read with `pattern`: exported for its test. */
+export function jsImportFrom(text, pattern = JS_IMPORT_FROM, out = new Map()) {
+  for (const m of text.matchAll(pattern)) {
+    const clause = m[1];
+    const spec = m[2];
+    const braces = /\{([^}]*)\}/.exec(clause);
+    const rest = clause.replace(/\{[^}]*\}/, "");
+    const ns = /\*\s*as\s+([\w$]+)/.exec(rest);
+    if (ns) out.set(ns[1], { spec, imported: "*" });
+    const def = /^\s*([\w$]+)\s*(?:,|$)/.exec(rest.replace(/\*\s*as\s+[\w$]+/, ""));
+    if (def) out.set(def[1], { spec, imported: "default" });
+    for (const part of braces ? braces[1].split(",") : []) {
+      const [orig, alias] = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
+      if (orig) out.set(alias || orig, { spec, imported: orig });
+    }
+  }
+  return out;
+}
+
 /** The names a file imports: local name -> { spec, imported } with imported a name, "default", "*" or "module". */
 function jsImportsOf(file) {
   return cached(file, "imports", "", () => {
-    const out = new Map();
-    for (const m of file.text.matchAll(/\bimport\s+(?!type\b)([\w$*{}\s,]+?)\s+from\s*['"]([^'"]+)['"]/g)) {
-      const clause = m[1];
-      const spec = m[2];
-      const braces = /\{([^}]*)\}/.exec(clause);
-      const rest = clause.replace(/\{[^}]*\}/, "");
-      const ns = /\*\s*as\s+([\w$]+)/.exec(rest);
-      if (ns) out.set(ns[1], { spec, imported: "*" });
-      const def = /^\s*([\w$]+)\s*(?:,|$)/.exec(rest.replace(/\*\s*as\s+[\w$]+/, ""));
-      if (def) out.set(def[1], { spec, imported: "default" });
-      for (const part of braces ? braces[1].split(",") : []) {
-        const [orig, alias] = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
-        if (orig) out.set(alias || orig, { spec, imported: orig });
-      }
-    }
+    const out = jsImportFrom(file.text);
     for (const m of file.text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)(\s*\.\s*([\w$]+))?/g)) {
       out.set(m[1], { spec: m[2], imported: m[4] || "module" });
     }
@@ -83,25 +96,64 @@ function jsImportsOf(file) {
   });
 }
 
+// A definition of `name`. The generator star takes the whitespace after it: `function\s*\*?\s*`
+// could split one run of spaces between its two \s*, and a `function` before 30000 spaces took
+// seconds. Exported for its test.
+export function jsOwnDefinitionPattern(name) {
+  const n = escapeRe(name);
+  return new RegExp(
+    `(?:^|[^\\w$.])(?:export\\s+)?(?:async\\s+)?function\\s*(?:\\*\\s*)?${n}\\s*\\(|(?:^|[^\\w$.])(?:export\\s+)?(?:const|let|var)\\s+${n}\\s*=|(?:^|[^\\w$])(?:module\\s*\\.\\s*)?exports\\s*\\.\\s*${n}\\s*=`,
+    "m"
+  );
+}
+
 /** Where a file itself defines `name`: a function, a const/let/var, or `exports.name =`. */
 function jsOwnDefinition(name, file) {
   return cached(file, "own", name, () => {
-    const n = escapeRe(name);
-    const re = new RegExp(
-      `(?:^|[^\\w$.])(?:export\\s+)?(?:async\\s+)?function\\s*\\*?\\s*${n}\\s*\\(|(?:^|[^\\w$.])(?:export\\s+)?(?:const|let|var)\\s+${n}\\s*=|(?:^|[^\\w$])(?:module\\s*\\.\\s*)?exports\\s*\\.\\s*${n}\\s*=`,
-      "m"
-    );
-    const m = re.exec(file.text);
+    const m = jsOwnDefinitionPattern(name).exec(file.text);
     return m ? m.index + (/^[^\w$]/.test(m[0]) ? 1 : 0) : -1;
   });
 }
 
+// Where a method found at `at` begins, as the earlier pattern `(?:^|[{;,]|\n)\s*name` placed it: the
+// `{`, `;` or `,` before it with only whitespace between, or else the first line break in that
+// whitespace (a `\n` itself, or the place after another line terminator, where `^` matched), not
+// before `from`; -1 when something else comes before it (`x.name(`).
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
+function methodStart(text, at, from) {
+  let i = at - 1;
+  let line = -1;
+  for (; i >= from && /\s/.test(text[i]); i--) {
+    if (text[i] === "\n") line = i;
+    else if (LINE_TERMINATOR.test(text[i])) line = i + 1;
+  }
+  if (i >= from && "{;,".includes(text[i])) return i;
+  // The start of the text is the start of a line. After a match, `from` is past the `{` it ended on.
+  if (i < 0) return 0;
+  return line;
+}
+
 /** Every method `name(...) {` in a class body or object literal in the file. */
-function jsMethods(name, file) {
+export function jsMethods(name, file) {
   return cached(file, "methods", name, () => {
     if (!file.text.includes(name)) return [];
-    const re = new RegExp(`(?:^|[{;,]|\\n)\\s*(?:async\\s+)?${escapeRe(name)}\\s*\\([^)]*\\)\\s*\\{`, "gm");
-    return [...file.text.matchAll(re)].map((m) => ({ file, at: m.index }));
+    // Found by the name, then placed by what comes before it: written `(?:^|[{;,]|\n)\s*name`, every
+    // newline in a run of them began a match that read to the end of the run.
+    const text = file.text;
+    const re = new RegExp(`(?:async\\s+)?${escapeRe(name)}\\s*\\([^)]*\\)\\s*\\{`, "g");
+    const out = [];
+    let from = 0;
+    let m;
+    while ((m = re.exec(text))) {
+      const at = methodStart(text, m.index, from);
+      if (at < 0) {
+        re.lastIndex = m.index + 1;
+        continue;
+      }
+      out.push({ file, at });
+      from = re.lastIndex;
+    }
+    return out;
   });
 }
 
