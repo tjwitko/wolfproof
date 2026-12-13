@@ -1978,6 +1978,18 @@ about them. A sentence about XML external entities is noted as getting an adviso
 changes only what the run says about the task text: no check switches on or off, and no verdict
 moves. None of the task files in this repository is read differently.
 
+**After v1.23.1: every method of an Express chained route is read.** In
+`router.route(path).get(...).post(...)`, the chain was read to its first `;` before a `)`, so a
+handler written `req => { ...; }`, or a `;` in a string among the arguments, ended it: the route was
+neither checked nor listed as unread, and any method after it was dropped. A chain with `.head` or
+`.options` among its methods stopped there the same way. Each method's call is now read to its own
+closing parenthesis. Measured on the calibration projects: express reads 255 routes, not 251, the
+four new ones open and all in its tests; juice-shop reads 265, not 250, and 200 are open, not 185:
+twelve are in its `codefixes` snippets, and three in `server.ts` are the `put` and `delete` of
+`app.route('/api/Users/:id')` and the `delete` of `app.route('/api/Hints/:id')`, read as the same
+calls written `app.delete(path, security.denyAll())` already are. A project with such a route can
+see one more endpoint, open or protected as its call says.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
