@@ -268,12 +268,13 @@ export function injectionSentenceGaps(s) {
     if (t.slice(from, to + 1).every((x) => x.kind !== "word" || DETERMINER.test(x.text))) return;
     while (a < b && t[a].kind === "word" && (DETERMINER.test(t[a].text) || FRAME_VERB.test(t[a].text) || POST_VERB.test(t[a].text) || MEANS_WORD.test(t[a].text) || /^(?:to|against|from)$/i.test(t[a].text))) a++;
     // Trailing framing goes too, unless it is all there is ("protect request data" after "and" is itself
-    // the something else), or it is the object of a preposition ("on top of insecure endpoints").
+    // the something else), it is the object of a preposition ("on top of insecure endpoints"), or it
+    // ends in a place ("encrypt the database").
     let c = b;
     let dangling = false;
     while (c > a && t[c].kind === "word") {
       if (/^(?:of|in|on|to|for|with|from|at|by|against|into)$/i.test(t[c].text)) { dangling = true; break; }
-      if (!(FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text))) break;
+      if (CODE_PLACE.test(t[c].text) || !(FRAME_WORD.test(t[c].text) || CLASS_SUFFIX.test(t[c].text))) break;
       c--;
     }
     if (c === a && /^(?:of|in|on|to|for|with|from|at|by|against|into)$/i.test(t[c].text)) dangling = true;
@@ -289,12 +290,17 @@ export function injectionSentenceGaps(s) {
     if (names.length) for (const n of names) !named.includes(n) && named.push(n);
     else if (!unknown.includes(whole)) unknown.push(whole);
   };
-  // A scope whose head is a place in code or data, and more such joined by "and" or "or".
+  // A scope whose head is a place in code or data, and more such joined by "and" or "or" and a
+  // determiner: "in the login form and the search page". A phrase starts with a determiner, a data
+  // word or a place, so "for logging every request" is not one, and a coordinator followed by
+  // anything but a determiner ends the scope ("and encrypt the database").
   const scope = (k) => {
     const one = (j) => {
+      if (!(word(j, DETERMINER) || word(j, DATA_WORD) || word(j, CODE_PLACE))) return -1;
       for (let n = 0; n < 4 && t[j + n]?.kind === "word"; n++) {
-        if (CODE_PLACE.test(t[j + n].text) && !word(j + n + 1, CODE_PLACE)) return j + n + 1;
-        if (PHRASE_ENDS.test(t[j + n].text) || SCOPE_WORD.test(t[j + n].text) || MEANS_WORD.test(t[j + n].text)) return -1;
+        const w = t[j + n].text;
+        if (CODE_PLACE.test(w) && !word(j + n + 1, CODE_PLACE)) return j + n + 1;
+        if (PHRASE_ENDS.test(w) || SCOPE_WORD.test(w) || MEANS_WORD.test(w)) return -1;
       }
       return -1;
     };
@@ -303,7 +309,7 @@ export function injectionSentenceGaps(s) {
     for (;;) {
       let j = end;
       if (t[j]?.kind === "sep" && t[j].text === ",") j++;
-      if (!word(j, /^(?:and|or)$/i)) break;
+      if (!word(j, /^(?:and|or)$/i) || !word(j + 1, DETERMINER)) break;
       const more = one(j + 1);
       if (more < 0) break;
       end = more;
@@ -359,8 +365,11 @@ export function injectionSentenceGaps(s) {
     clause = -1;
     i = j;
   }
-  // After the first class: more classes, their scope, means and the verb.
+  // After the first class: more classes, their scope, means and the verb. After a coordinator only a
+  // class may follow, or another scope when the coordinator joins two: "in the form, and in the page".
   let afterAnd = false;
+  let scopeEnd = -1;
+  let joinsScopes = false;
   while (i < t.length) {
     const x = t[i];
     if (x.kind === "covered" || x.kind === "named") {
@@ -379,6 +388,7 @@ export function injectionSentenceGaps(s) {
     }
     if (x.kind !== "word") { i++; continue; }
     if (COORDINATOR.test(x.text) || (word(i, /^as$/i) && word(i + 1, /^well$/i) && word(i + 2, /^as$/i))) {
+      joinsScopes = prevOf(i) === scopeEnd - 1;
       i += COORDINATOR.test(x.text) ? 1 : 3;
       afterAnd = true;
       continue;
@@ -389,7 +399,7 @@ export function injectionSentenceGaps(s) {
       if (t[j]?.kind === "covered" || t[j]?.kind === "named") { i = j; continue; }
     }
     if (isClass(i)) { i++; afterAnd = false; continue; }
-    if (SCOPE_WORD.test(x.text) && scope(i) > 0) { i = scope(i); afterAnd = false; continue; }
+    if (SCOPE_WORD.test(x.text) && (!afterAnd || joinsScopes) && scope(i) > 0) { i = scopeEnd = scope(i); afterAnd = false; continue; }
     if (!afterAnd && MEANS_WORD.test(x.text) && means(i) > 0) { i = means(i); continue; }
     if (!afterAnd && (POST_AUX.test(x.text) || POST_VERB.test(x.text))) {
       let j = i;

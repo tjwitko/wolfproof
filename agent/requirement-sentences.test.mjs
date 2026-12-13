@@ -352,9 +352,27 @@ test("anything in the sentence besides framing, scope, means and classes makes i
     // "Of" ends a scope's phrase before its head, and a note keeps the object of a preposition.
     ["Prevent SQL injection on top of insecure endpoints.", notOurs("on top of insecure endpoints")],
     ["Prevent SQL injection for the users.", notOurs("for the users")],
+    ["Prevent SQL injection on top of the users.", notOurs("on top of the users")],
+    // "Of" ends a scope's phrase before its head; a means is not a place.
+    ["Prevent SQL injection in the context of routes.", notOurs("in the context of routes")],
+    ["Prevent SQL injection with the login form.", notOurs("login form")],
     ["Prevent SQL injection and, with request data, race conditions.", `${notOurs("request data")}; ${notOurs("race conditions")}`],
     // A scope's head is a place in code or data, and so is the head of one joined to it.
     ["Prevent SQL injection in the login form and the race conditions.", notOurs("race conditions")],
+    // A scope goes on after "and" or "or" only with a determiner and a noun phrase; a verb ends it.
+    ["Prevent SQL injection in every route, and encrypt the database.", notOurs("encrypt the database")],
+    ["Prevent SQL injection in every route, and log every request.", notOurs("log every request")],
+    ["Prevent SQL injection in the API, and validate all input.", notOurs("validate all input")],
+    ["Prevent SQL injection in every route, and hash all passwords.", notOurs("hash all passwords")],
+    ["Prevent SQL injection in every route and use the database.", notOurs("database")],
+    // A scope's phrase starts with a determiner, a data word or a place, and after "and" a scope may
+    // only follow another scope.
+    ["Prevent SQL injection for logging every request.", notOurs("for logging every request")],
+    ["Prevent SQL injection and for logging every request.", notOurs("for logging every request")],
+    ["Prevent SQL injection, and in encrypting the database.", notOurs("in encrypting the database")],
+    ["Prevent SQL injection and in every route.", notOurs("in every route")],
+    ["Prevent SQL injection in every route and user input.", notOurs("user input")],
+    ["Prevent SQL injection in every route and log, and in every form.", `${notOurs("log")}; ${notOurs("in every form")}`],
     // Hedges and quantifiers over injection in general leave the classes open.
     ["Prevent SQL injection at a minimum.", byExample],
     ["Prevent SQL injection in particular.", byExample],
@@ -385,6 +403,15 @@ test("anything in the sentence besides framing, scope, means and classes makes i
     "Use parameterized queries for every database call.",
     "Never pass unsafe input to eval.",
     "Request data and user input must never reach eval.",
+    "Prevent SQL injection in the routes and every form.",
+    "Prevent SQL injection in the login form, and in the search page.",
+    "Prevent SQL injection in routes.",
+    "Prevent SQL injection in each route.",
+    "Prevent SQL injection in user input.",
+    "Prevent SQL injection in every database call.",
+    "All database queries must use parameterized queries.",
+    "The service must be protected from SQL injection attacks.",
+    "Do not call eval on user input.",
     "Prevent SQL injection and path traversal on request data.",
     "Prevent SQL injection in the login form, and the search page.",
     "Prevent SQL injection and command-injection.",
