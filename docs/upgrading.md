@@ -1959,11 +1959,13 @@ rule does not read. The other 46 projects do not move.
 
 **After v1.23.1: a requirement is covered by the injection check only for what the injection rules
 block on, as the README lists it.** A task or baseline sentence that named a class the rules block
-on beside one they do not was listed as covered by `sast` when the second was open redirect,
-prototype pollution, mass assignment, regex injection or ReDoS, unsafe reflection, any injection
-not listed by name (GraphQL, SMTP, CSV), or a weakness of another kind such as CSRF or IDOR ("prevent
-SQL injection and open redirects"). It is now unread, as one naming LDAP or template injection was,
-and its note says what `sast` does not check for. Deserialization and reflection in general are uncovered;
+on beside anything else was listed as covered by `sast` unless the second was one of the few classes
+it knew to be uncovered: open redirect, prototype pollution, mass assignment, regex injection or
+ReDoS, unsafe reflection, any other injection, or a weakness of another kind ("prevent SQL injection
+and open redirects", "prevent SQL injection and race conditions"). Now every item of the list a
+covered class is named in has to be a class the rules block on, and a list that ends open ("etc.")
+is not covered either. Such a sentence is unread, as one naming LDAP or template injection was, and
+its note says what `sast` does not check for, or which item is none of its classes. Deserialization and reflection in general are uncovered;
 a loader or call the code-injection rules read, named on its own (`pickle.loads`, `yaml.load`,
 `unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`, `call_user_func`), is
 covered. A sentence about XML external entities is noted as getting an advisory, not a block. This

@@ -277,6 +277,9 @@ test("any other injection, and other weaknesses named beside injection, are not 
     ["Prevent SQL injection and session fixation.", "session fixation"],
     ["Prevent command injection and clickjacking.", "clickjacking"],
     ["Prevent SQL injection and broken access control.", "broken access control"],
+    // Named outside the list, or inside an item that also names a covered class.
+    ["Prevent SQL injection in forms that also guard against CSRF.", "CSRF"],
+    ["Prevent SQL injection and eval-based CSV injection.", "CSV injection"],
   ]) {
     assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { notCoveredBecause: `sast does not check for ${named}` }, sentence);
   }
@@ -299,6 +302,57 @@ test("any other injection, and other weaknesses named beside injection, are not 
     "Use parameterized queries to prevent injection.",
     "The service must resist injection attacks such as SQL injection.",
     "Prevent second-order SQL injection.",
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
+  }
+});
+
+// The claim is an allow-list: every item of the list a covered class is named in has to be a class the
+// injection rules block on. An item that is none of theirs, named anywhere or not, makes the sentence
+// uncovered, and so does a list that ends open.
+test("every item of the list a covered class is named in has to be a class the injection rules block on", () => {
+  const notOurs = (item) => `${item} is not one of the injection classes the SAST rules check`;
+  for (const [sentence, reason] of [
+    ["Prevent SQL injection and race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection and weak hashing.", notOurs("weak hashing")],
+    ["Prevent SQL injection and broken authentication.", notOurs("broken authentication")],
+    ["Prevent SQL injection and spam.", notOurs("spam")],
+    ["Prevent SQL injection and use strong cryptography.", notOurs("use strong cryptography")],
+    ["Prevent SQL injection, and never log request bodies.", notOurs("never log request bodies")],
+    ["Prevent SQL injection as well as race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection or race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection, race conditions.", notOurs("race conditions")],
+    ["Prevent all SQL injection and race conditions.", notOurs("race conditions")],
+    ["Prevent SQL injection issues, and race conditions.", notOurs("race conditions")],
+    ["Prevent race conditions, SQL injection and path traversal.", notOurs("race conditions")],
+    ["Prevent SQL, GraphQL and command injection.", notOurs("GraphQL injection")],
+    ["Prevent SQL, LDAP and command injection.", "sast does not check for LDAP injection"],
+    ["Prevent SQL injection, command injection, etc.", "the list ends open, so not every class it asks for is named"],
+    ["Prevent SQL injection and command injection etc.", "the list ends open, so not every class it asks for is named"],
+    ["Prevent SQL injection, command injection and so on.", "the list ends open, so not every class it asks for is named"],
+    ["Prevent SQL injection and other attacks.", "the list ends open, so not every class it asks for is named"],
+    ["Prevent SQL injection and the like.", "the list ends open, so not every class it asks for is named"],
+    ["Prevent SQL injection and all other attacks.", "the list ends open, so not every class it asks for is named"],
+    ["Prevent race conditions and all SQL injection.", notOurs("race conditions")],
+    ["Prevent SQL injection and all race conditions.", notOurs("race conditions")],
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { notCoveredBecause: reason }, sentence);
+  }
+  for (const sentence of [
+    "Prevent SQL injection.",
+    "Prevent SQL injection and path traversal.",
+    "Prevent SQL injection attacks and path traversal vulnerabilities.",
+    "Protect against SQL and command injection.",
+    "Protect against SQL attacks and command injection.",
+    "Prevent SQL injection, command injection and SSRF.",
+    "Verify that SQL injection and command injection are prevented.",
+    "Verify that, in every handler, SQL injection is prevented.",
+    "Verify that, in every route, SQL injection is prevented.",
+    "The login form and the search page must prevent SQL injection.",
+    "Prevent SQL injection; logging and metrics are out of scope.",
+    "Prevent SQL injection in the login form and the search page.",
+    "Never call pickle.loads on request data.",
+    "Never call constantize on params.",
   ]) {
     assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
   }
