@@ -20,16 +20,19 @@ const OLD_HEAD = /(?:\([^()]{0,200}\)|[A-Za-z_$][\w$]*)\s*=>\s*\{|function\s*\*?
 const OLD_PY_ENV =
   /^\s*([A-Z_][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL)[A-Z0-9_]*)\s*=\s*os\.(?:getenv\s*\(|environ\.get\s*\()/gm;
 
-// A fixed sequence, so a failure names a string that fails again.
+// A fixed sequence, so a failure names a string that fails again. The multiplication is Math.imul's:
+// as a double the product passes 2^53 and loses its low bits, and the sequence then repeats after
+// some 10,000 steps, a thousand different strings in 20,000.
 function strings(pieces, count, longest) {
   let seed = 12345;
-  const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff;
   const out = [];
   for (let i = 0; i < count; i++) {
     let s = "";
     for (let k = Math.floor(next() * longest); k > 0; k--) s += pieces[Math.floor(next() * pieces.length)];
     out.push(s);
   }
+  assert.ok(new Set(out).size > count / 2, `${new Set(out).size} different strings in ${count}`);
   return out;
 }
 
