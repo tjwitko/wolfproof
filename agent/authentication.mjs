@@ -230,8 +230,29 @@ const PY_AUTH_DEPENDENCY =
 // by signing the payload, and that path demands corroboration that something actually verifies
 // the signature; letting `x_provider_signature` match as a plain credential would hand a route
 // protection merely for naming the header.
-const PY_CREDENTIAL_HEADER_PARAM =
-  /\b(\w*(?:api_?key|token|secret|credential|authorization)\w*)\s*:[^,)=]*=\s*Header\s*\(/i;
+const PY_HEADER_PARAM = /\b(\w+)\s*:[^,)=]*=\s*Header\s*\(/gi;
+const PY_CREDENTIAL_HEADER_WORDS = "api-?key|token|secret|credential|authorization";
+
+// A header's or parameter's name, in its words: split at `-`, `_`, `.` and space, and before a capital
+// that follows a lower-case letter or a digit, then lower-cased. `X-API-Key`, `x_api_key` and `XApiKey`
+// each read x, api, key.
+const nameWords = (name) =>
+  name
+    .split(/[-_.\s]+|(?<=[a-z0-9])(?=[A-Z])/)
+    .filter(Boolean)
+    .map((w) => w.toLowerCase());
+// Run together in front of a credential word: `apikey`, `accesstoken`, `clientsecret`.
+const CREDENTIAL_WORD_PREFIX =
+  "(?:access|admin|api|app|auth|bearer|client|id|internal|jwt|master|private|refresh|secret|service|session|shared|signing|user|webhook)?";
+
+/**
+ * Whether a header's name names a credential: one of its words is one of `words`, alone, plural,
+ * numbered, or after one of the prefixes above. A word inside a longer one does not count:
+ * `x-author`, `x-tokenizer`, `x-monkey` and `x-secretary` name no credential.
+ */
+export function namesACredential(name, words) {
+  return new RegExp(`(?:^|-)${CREDENTIAL_WORD_PREFIX}(?:${words})s?\\d*(?:-|$)`).test(nameWords(name).join("-"));
+}
 
 // Declaring the parameter is not checking it. Widening the names above without this would widen
 // the surface for the worse error -- a gate that INVENTS protection is more dangerous than one
@@ -387,7 +408,7 @@ export function vacuousCredentialDetails(all) {
 // support token is a better target than a signature, not a worse one: the caller may retry freely,
 // and unlike a per-payload digest the value is stable across every attempt, so a timing oracle
 // recovers one secret that then works forever.
-// The word list is shared with PY_CREDENTIAL_HEADER_PARAM on purpose. They drifted once: that one
+// The word list is shared with PY_CREDENTIAL_HEADER_WORDS on purpose. They drifted once: that one
 // learned `authorization` and this one did not, so a route recognised as protected BY an
 // authorization header was never checked for how it compares one. `authorization != f"Bearer ..."`
 // went unreported in a graded deliverable for exactly that reason -- two lists in one file,
@@ -726,7 +747,7 @@ const pythonAdapter = {
     }
     if (/dependencies\s*=/.test(r.declaration)) return "a route dependency";
     if (PY_AUTH_DEPENDENCY.test(r.context)) return "an auth dependency";
-    const credential = PY_CREDENTIAL_HEADER_PARAM.exec(r.context);
+    const credential = [...r.context.matchAll(PY_HEADER_PARAM)].find((m) => namesACredential(m[1], PY_CREDENTIAL_HEADER_WORDS));
     if (credential) {
       const name = credential[1];
       const body = r.body || "";
@@ -1066,8 +1087,12 @@ function routeHandlerBodies(route, all) {
 }
 
 // A credential arriving in a header, read from the request inside the handler.
-const JS_CREDENTIAL_HEADER_READ =
-  /req\.headers\s*\[\s*['"`][^'"`]*(?:key|token|secret|auth)[^'"`]*['"`]\s*\]|req\.headers\.(?:authorization|apikey|api_?key)|req\.get\s*\(\s*['"`][^'"`]*(?:key|token|secret|auth)[^'"`]*['"`]\s*\)/i;
+const JS_CREDENTIAL_HEADER_PROPERTY = /req\.headers\.(?:authorization|apikey|api_?key)s?(?![\w$])/i;
+const JS_HEADER_BY_LITERAL = /req\.headers\s*\[\s*['"`]([^'"`]*)['"`]\s*\]|req\.get\s*\(\s*['"`]([^'"`]*)['"`]\s*\)/gi;
+const JS_CREDENTIAL_HEADER_WORDS = "key|token|secret|auth|authn|authz|authorization|authentication";
+const readsCredentialHeader = (body) =>
+  JS_CREDENTIAL_HEADER_PROPERTY.test(body) ||
+  [...body.matchAll(JS_HEADER_BY_LITERAL)].some((m) => namesACredential(m[1] ?? m[2], JS_CREDENTIAL_HEADER_WORDS));
 
 // The handler refusing the request. Without this a handler that merely reads the header would count,
 // which is the `Depends(get_db)` mistake in another language: a value is not a control until
@@ -1110,7 +1135,7 @@ function guardedByConstantHeader(body, fileText) {
   for (const m of masked.matchAll(JS_HEADER_BY_NAME)) {
     const constant = m[1] || m[2];
     const declared = new RegExp(`\\b(?:const|let|var)\\s+${constant.replace(/\$/g, "\\$")}\\s*=\\s*(['"\`])([^'"\`\\n]{0,200})\\1`).exec(fileText);
-    if (!declared || !/key|token|secret|auth/i.test(declared[2])) continue;
+    if (!declared || !namesACredential(declared[2], JS_CREDENTIAL_HEADER_WORDS)) continue;
     const holder = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(masked.slice(Math.max(0, m.index - 120), m.index))?.[1];
     // The value carries into what is computed from it: `const ok = verify(expected, key)` holds it
     // too, so `if (!ok) throw new UnauthorizedError()` refuses on it. Followed a few assignments deep.
@@ -1148,7 +1173,7 @@ function guardedByConstantHeader(body, fileText) {
 /** Does the handler this route runs read a credential from the request and refuse without it? */
 function handlerChecksCredential(route, all) {
   for (const [i, body] of routeHandlerBodies(route, all).entries()) {
-    if (JS_CREDENTIAL_HEADER_READ.test(body) && JS_AUTH_REJECTION.test(body)) return true;
+    if (readsCredentialHeader(body) && JS_AUTH_REJECTION.test(body)) return true;
     if (guardedByConstantHeader(body, route.bodyTexts?.[i])) return true;
   }
   return false;
@@ -1591,7 +1616,7 @@ const goAdapter = {
       if (GO_SIGNATURE_VERIFY.test(body) && GO_AUTH_REJECTION.test(body)) {
         return "a verified request signature";
       }
-      if (GO_CREDENTIAL_READ.test(body) && GO_AUTH_REJECTION.test(body)) {
+      if (goReadsCredentialHeader(body) && GO_AUTH_REJECTION.test(body)) {
         return "a credential checked in the handler";
       }
     }
@@ -1602,8 +1627,9 @@ const goAdapter = {
 // `r.Header.Get("Authorization")`, and the http.Status* constants a Go handler refuses with. A
 // value read is not a control until something acts on it, so both halves are required -- the same
 // rule the Python and JavaScript adapters already apply.
-const GO_CREDENTIAL_READ =
-  /\bHeader\s*\.\s*Get\s*\(\s*"[^"]*(?:key|token|secret|auth|signature)[^"]*"\s*\)/i;
+const GO_HEADER_GET = /\bHeader\s*\.\s*Get\s*\(\s*"([^"]*)"\s*\)/gi;
+const goReadsCredentialHeader = (body) =>
+  [...body.matchAll(GO_HEADER_GET)].some((m) => namesACredential(m[1], `${JS_CREDENTIAL_HEADER_WORDS}|signature`));
 const GO_AUTH_REJECTION =
   /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)/;
 // `.Verify(` included because the HMAC itself is usually a call or two deeper -- the deliverable

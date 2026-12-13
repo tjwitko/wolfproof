@@ -1978,6 +1978,21 @@ about them. A sentence about XML external entities is noted as getting an adviso
 changes only what the run says about the task text: no check switches on or off, and no verdict
 moves. None of the task files in this repository is read differently.
 
+### After v1.23.2
+
+**After v1.23.2: a header is a credential header by the words of its name.** A handler that read a
+header and refused without it counted as checking a credential when the header's name held `key`,
+`token`, `secret` or `auth` anywhere, so `x-author`, `x-monkey`, `x-keyboard-layout`, `x-tokenizer`
+and `x-secretary` each counted. That held for a JavaScript header named in place or by a constant,
+Go's `r.Header.Get(...)`, and a FastAPI `Header()` parameter, and a property such as
+`req.headers.authorizationHint` counted as `req.headers.authorization` does. A header now counts when one of the
+words of its name is a credential word, alone or run together after a word such as `api`
+(`x-api-key`, `XApiKey`, `x-apikey`, `x-access-token`), so a route credited only by such a name is
+now reported open. A FastAPI parameter whose credential word is run into a longer word with no
+separator, such as `xapikey`, no longer counts; `x_api_key` and `api_key` do. Measured on the
+calibration projects and this project's controls: no route is read differently, and no finding or
+verdict moves.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
