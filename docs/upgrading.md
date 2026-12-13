@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.23.1
+wolfproof 1.23.2
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.1
-- uses: tjwitko/wolfproof@v1.23.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.2
+- uses: tjwitko/wolfproof@v1.23.2
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.23.1
+npm install --save-dev github:tjwitko/wolfproof#v1.23.2
 ```
 
 ## 3. Refresh what setup wrote
@@ -1933,9 +1933,9 @@ where only the first path was read. A mapping on an annotation type (`@GetMappin
 @interface XGet {}`) is no longer reported as a route. Either can move a project from passing
 to blocked. No calibration route moves.
 
-### After v1.23.1
+### In v1.23.2
 
-**After v1.23.1: a JavaScript route's middleware is read from what its call names, not from its
+**In v1.23.2: a JavaScript route's middleware is read from what its call names, not from its
 inline handler's body.** An inline function among a route's arguments (`(req, res) => {...}`,
 `async function (req, res) {...}`, an arrow with an expression body, one passed through
 `asyncHandler(...)`) was read as route middleware for its first lines, so a handler that checks no
@@ -1957,7 +1957,7 @@ session cookie through a helper the handler rule does not follow. In OWASP Juice
 `GET` and `POST /dataerasure` look the caller up in the shop's own token store, which the handler
 rule does not read. The other 46 projects do not move.
 
-**After v1.23.1: a requirement is covered by the injection check only for what the injection rules
+**In v1.23.2: a requirement is covered by the injection check only for what the injection rules
 block on, as the README lists it.** A task or baseline sentence that named a class the rules block
 on beside anything else was listed as covered by `sast` unless the second was one of the few classes
 it knew to be uncovered: open redirect, prototype pollution, mass assignment, regex injection or
@@ -1978,7 +1978,9 @@ about them. A sentence about XML external entities is noted as getting an adviso
 changes only what the run says about the task text: no check switches on or off, and no verdict
 moves. None of the task files in this repository is read differently.
 
-**After v1.23.1: every method of an Express chained route is read.** In
+### After v1.23.2
+
+**After v1.23.2: every method of an Express chained route is read.** In
 `router.route(path).get(...).post(...)`, the chain was read to its first `;` before a `)`, so a
 handler written `req => { ...; }`, or a `;` in a string among the arguments, ended it: the route was
 neither checked nor listed as unread, and any method after it was dropped. A chain with `.head` or
