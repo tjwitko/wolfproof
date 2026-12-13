@@ -3232,7 +3232,7 @@ with `@RequestMapping("/orders")` read `ANY /orders` as protected, in Kotlin and
 methods. It is not protected by a rule that requires authentication for one method alone. Both
 reproductions above read `ANY /orders` as open; the every-method control still reads as protected.
 
-### 52. An authentication word in a JavaScript route's inline handler credited the route — fixed after v1.23.1
+### 52. An authentication word in a JavaScript route's inline handler credited the route — fixed in v1.23.2
 
 A JavaScript or TypeScript route's middleware was read from the first lines after its path, and an
 inline handler's body sat inside that window. So a handler that checks no one counted as protected
@@ -3253,7 +3253,7 @@ is judged by the rule for checks inside the handler, which credits a refusal, no
 seven reproductions above read `DELETE /users/:id` as open. A named `requireAuth` middleware still
 protects it, and so does an inline middleware that refuses a request without a user.
 
-### 53. A requirement naming a covered injection class and anything else was listed as covered — fixed after v1.23.1
+### 53. A requirement naming a covered injection class and anything else was listed as covered — fixed in v1.23.2
 
 A task or baseline sentence naming a class the injection rules block on was listed as covered by
 `sast` unless it also named one of the few classes the run knew to be uncovered. Open redirect,
