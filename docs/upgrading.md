@@ -1957,6 +1957,27 @@ session cookie through a helper the handler rule does not follow. In OWASP Juice
 `GET` and `POST /dataerasure` look the caller up in the shop's own token store, which the handler
 rule does not read. The other 46 projects do not move.
 
+**After v1.23.1: a requirement is covered by the injection check only for what the injection rules
+block on, as the README lists it.** A task or baseline sentence that named a class the rules block
+on beside anything else was listed as covered by `sast` unless the second was one of the few classes
+it knew to be uncovered: open redirect, prototype pollution, mass assignment, regex injection or
+ReDoS, unsafe reflection, any other injection, or a weakness of another kind ("prevent SQL injection
+and open redirects", "prevent SQL injection and race conditions"). Now nothing else in the sentence
+may ask for more: besides the classes the rules block on, it may hold only the subject and verb
+before them, a scope whose head is a place in code or data ("in the login form"), a means that is
+itself covered or data ("with prepared statements"), and the verb after them ("are prevented"). A
+sentence that gives its classes by example ("injection such as SQL injection"), hedges them ("at a
+minimum"), quantifies over injection in general ("all injection attacks") or leaves them open
+("etc.") is not covered either. Such a sentence is unread, as one
+naming LDAP or template injection was, and its note says what `sast` does not check for, or which
+words are none of its classes. Deserialization and reflection in general are uncovered; a loader or
+call the code-injection rules read, named on its own (`pickle.loads`, `yaml.load`, Ruby's
+`Marshal.load`, `unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`,
+`call_user_func`), is covered. A sentence that names no class the rules block on gets no note
+about them. A sentence about XML external entities is noted as getting an advisory, not a block. This
+changes only what the run says about the task text: no check switches on or off, and no verdict
+moves. None of the task files in this repository is read differently.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
