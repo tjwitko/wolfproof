@@ -309,8 +309,11 @@ function jsValidatedAtStartup(all, name) {
   ].some((re) => re.test(all));
 }
 
-const PY_ENV_CREDENTIAL =
-  /^\s*([A-Z_][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL)[A-Z0-9_]*)\s*=\s*os\.(?:getenv\s*\(|environ\.get\s*\()/gm;
+// Leading space on the name's own line only: a `^\s*` crossed blank lines from every line start, so a
+// run of them was read once per line. The name reaches the end of its run of capitals, and the
+// lookahead finds the word in it once rather than at every split of the run.
+export const PY_ENV_CREDENTIAL =
+  /^[^\S\n]*([A-Z_](?=[A-Z0-9_]*?(?:KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL))[A-Z0-9_]*)\s*=\s*os\.(?:getenv\s*\(|environ\.get\s*\()/gm;
 
 function validatedAtStartup(all, name) {
   const patterns = [
@@ -404,11 +407,72 @@ const CREDENTIAL_WORD = "api_?key|token|secret|credential|password|authorization
 // `i.credentials==="omit"` behind it were one match, and the second was never examined. That
 // operand is read without being consumed, so the scan resumes after the operator. The one on the left stops at an `=`, or in
 // `a.token==b&&c==secret` it would take in `a.token==b&&c` and the token comparison with it.
-const LEAKY_CREDENTIAL_COMPARE = new RegExp(
-  `(typeof\\s+)?\\b(\\w*(?:${CREDENTIAL_WORD})\\w*)\\s*(?:===?|!==?)\\s*(?=([^\\s;,)]+))` +
-    `|([^\\s;,(=]+)\\s*(?:===?|!==?)\\s*(typeof\\s+)?\\b(\\w*(?:${CREDENTIAL_WORD})\\w*)\\b`,
-  "gi"
+//
+// The comparison, as one pattern with two alternatives:
+//   (typeof\s+)?\b(\w*(?:WORD)\w*)\s*(?:===?|!==?)\s*(?=([^\s;,)]+))
+//   | ([^\s;,(=]+)\s*(?:===?|!==?)\s*(typeof\s+)?\b(\w*(?:WORD)\w*)\b
+// Run as a regular expression it took time in the square of a run with no space: the left operand
+// was read to the run's end from every character of it, as was a long name at each split of it.
+// credentialComparisonMatches gives the same matches in one pass. Each alternative is tried at each
+// position, the first before the second, and a match is resumed after, as the pattern was.
+const CREDENTIAL_ON_THE_LEFT = new RegExp(
+  `(typeof\\s+)?\\b(?=\\w*?(?:${CREDENTIAL_WORD}))(\\w+)\\s*(?:===?|!==?)\\s*(?=([^\\s;,)]+))`,
+  "iy"
 );
+// The second alternative from the end of its left operand on.
+const CREDENTIAL_ON_THE_RIGHT = new RegExp(
+  `\\s*(?:===?|!==?)\\s*(typeof\\s+)?\\b(\\w*(?:${CREDENTIAL_WORD})\\w*)\\b`,
+  "iy"
+);
+const ENDS_AN_OPERAND = /[\s;,(=]/;
+
+/** The matches of the pattern above, in order, as arrays with `index`. */
+export function* credentialComparisonMatches(all) {
+  // The left operand is greedy, and holds no `=`: from p it ends at the end of p's run, or, read
+  // back from there, before a `!=` inside it. Which of those ends is followed by the rest does not
+  // depend on p, so it is found once a run: the last such end, used by every p before it.
+  let runEnd = -1;
+  let operandEnd = -1;
+  let rest = null;
+  for (let p = 0; p < all.length; ) {
+    CREDENTIAL_ON_THE_LEFT.lastIndex = p;
+    const left = CREDENTIAL_ON_THE_LEFT.exec(all);
+    if (left) {
+      const m = [left[0], left[1], left[2], left[3], undefined, undefined, undefined];
+      m.index = p;
+      yield m;
+      p += left[0].length;
+      continue;
+    }
+    if (!ENDS_AN_OPERAND.test(all[p])) {
+      if (p >= runEnd) {
+        let e = p;
+        while (e < all.length && !ENDS_AN_OPERAND.test(all[e])) e++;
+        runEnd = e;
+        operandEnd = -1;
+        rest = null;
+        for (let q = e; q > p; q--) {
+          if (q < e && !(all[q] === "!" && all[q + 1] === "=")) continue;
+          CREDENTIAL_ON_THE_RIGHT.lastIndex = q;
+          const r = CREDENTIAL_ON_THE_RIGHT.exec(all);
+          if (r) {
+            operandEnd = q;
+            rest = r;
+            break;
+          }
+        }
+      }
+      if (operandEnd > p) {
+        const m = [all.slice(p, operandEnd) + rest[0], undefined, undefined, undefined, all.slice(p, operandEnd), rest[1], rest[2]];
+        m.index = p;
+        yield m;
+        p = operandEnd + rest[0].length;
+        continue;
+      }
+    }
+    p++;
+  }
+}
 
 // Operands that carry no secret. Comparing against any of these is a presence or type check: it
 // reveals whether a header arrived, not what it contained. A trailing `:` is Python's, ending the
@@ -508,7 +572,7 @@ function* acceptedCredentialComparisons(all) {
   // Every match is examined rather than only the first. A single benign comparison appearing
   // earlier in the file must not stand in for the rest -- that is the same short-circuit as the
   // file-wide bail-out, one scope down.
-  for (const m of all.matchAll(LEAKY_CREDENTIAL_COMPARE)) {
+  for (const m of credentialComparisonMatches(all)) {
     const typeofPrefix = m[1] || m[5];
     const name = m[2] || m[6] || "";
     const other = ownOperand((m[3] || m[4] || "").trim(), Boolean(m[3]));
@@ -840,8 +904,11 @@ function functionBodyAt(text, start) {
 // that window is capped at 300 characters and 4 lines on purpose, so a long handler cannot drag an
 // unrelated `auth` mention into the decision, and widening it would trade this false positive for
 // that false negative.
-const INLINE_HANDLER_HEAD =
-  /(?:\([^()]{0,200}\)|[A-Za-z_$][\w$]*)\s*=>\s*\{|function\s*\*?\s*[A-Za-z_$]*\s*\([^()]{0,200}\)\s*\{/g;
+// A parameter name is read from the first letter of its run of name characters, and not from each
+// character of it: that read a long name once per character. And `function`'s
+// optional star and name each take the space after them, so no two runs of space are adjacent.
+export const INLINE_HANDLER_HEAD =
+  /(?:\([^()]{0,200}\)|[A-Za-z_$](?<=(?:^|[^\w$])\d*.)[\w$]*)\s*=>\s*\{|function\s*(?:\*\s*)?(?:[A-Za-z_$]+\s*)?\([^()]{0,200}\)\s*\{/g;
 
 // The extent of the route call itself. The search for inline bodies is bounded by the call's own
 // closing paren so it cannot run into the next route: an earlier fixed-size window did exactly
