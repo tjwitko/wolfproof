@@ -1985,7 +1985,8 @@ from strings or regular expressions.** A name that reads as authentication count
 arguments. Two places it counted are ones where it protects nothing. After an inline handler that
 cannot pass the request on, `app.delete('/users/:id', async (req, res) => {...}, requireAuth)`, the
 middleware never runs; the same held for a check written in a function after the handler, and for a
-handler passed through a wrapper such as `asyncHandler(...)`. And in a string or a regular
+handler passed through a wrapper such as `asyncHandler(...)`, and for an Express handler that
+hands the request to a controller, `(req, res) => controller.remove(req, res)`. And in a string or a regular
 expression, such as another middleware's option (`cors({ origin: 'requireAuth' })`), a header a
 validator names (`header('authorization')`) or the path of a Fastify
 `route({ url: '/auth/reset', ... })`, the word names no middleware. Such a route was reported protected and is now reported open. A middleware

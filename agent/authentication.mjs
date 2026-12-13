@@ -624,6 +624,15 @@ const JS_FRAMEWORKS = [
   ["Fastify", /(?:from\s*|require\s*\(\s*)(['"`])fastify\1/],
   ["Express", /(?:from\s*|require\s*\(\s*)(['"`])express\1/],
 ];
+// Koa and Hono, whose middleware takes `(ctx, next)`: imported as `koa`, `@koa/router`, `koa-router`,
+// `hono` or `hono/...`.
+const JS_SECOND_PARAMETER_IS_NEXT =
+  /(?:from\s*|require\s*\(\s*)(['"`])(?:koa|@koa\/[^'"`]+|koa-[\w-]+|hono(?:\/[^'"`]+)?)\1/;
+const projectsWhereItIs = new WeakMap();
+function secondParameterIsNextIn(texts) {
+  if (!projectsWhereItIs.has(texts)) projectsWhereItIs.set(texts, texts.some((t) => JS_SECOND_PARAMETER_IS_NEXT.test(t)));
+  return projectsWhereItIs.get(texts);
+}
 const projectFrameworks = new WeakMap();
 function frameworkIn(text, texts, known) {
   const named = (t) => known.filter(([, re]) => re.test(t)).map(([name]) => name);
@@ -853,13 +862,13 @@ function callExtent(text, startOfCall) {
 }
 
 /** Bodies of every inline function expression passed to this route call. */
-function inlineHandlerBodies(text, startOfCall) {
+function inlineHandlerBodies(text, startOfCall, express = true) {
   const extent = callExtent(text, startOfCall);
   if (!extent) return [];
   const [open, close] = extent;
   // Up to the function the request stops at: one written after it never runs, so a check in it
   // is not this route's.
-  const last = inlineFunctionCuts(text.slice(open + 1, close)).cuts.find((c) => c[2]);
+  const last = inlineFunctionCuts(text.slice(open + 1, close), express).cuts.find((c) => c[2]);
   const until = last ? open + 1 + last[1] : close;
   const bodies = [];
   let i = open;
@@ -894,8 +903,8 @@ const FASTIFY_HOOK_KEY = /\b(?:preHandler|onRequest|preValidation)\s*:\s*(?:\[[^
  * What is in a string or a regular expression is blanked: a word there names nothing
  * (`cors({ origin: 'requireAuth' })`, `url: '/auth/reset'`, `matches(/^bearer /)`).
  */
-function withoutInlineFunctions(s, { inOrder = true } = {}) {
-  const { m, cuts } = inlineFunctionCuts(s);
+function withoutInlineFunctions(s, { inOrder = true, express = true } = {}) {
+  const { m, cuts } = inlineFunctionCuts(s, express);
   let out = "";
   let at = 0;
   for (const [a, b, last] of cuts) {
@@ -946,11 +955,14 @@ function parameterNames(list) {
 }
 
 const usesName = (body, name, how) =>
-  name !== null && new RegExp(how.replaceAll("NAME", name.replace(/\$/g, "\\$"))).test(body);
+  name != null && new RegExp(how.replaceAll("NAME", name.replace(/\$/g, "\\$"))).test(body);
 // Not a property of the same name (`res.next`); a spread (`...args`) is a use.
 const NAME_USED = "(?:(?<![\\w$.])|(?<=\\.\\.\\.))NAME(?![\\w$])";
-// Called, or handed to something that can call it: `next()`, `.catch(next)`, `run(ctx, next)`.
-const NAME_CALLED_OR_PASSED = "(?<![\\w$.])NAME\\s*\\(|[(,]\\s*NAME\\s*[,)]";
+// Called: `next()`. Or handed to something that can call it: `.catch(next)`, `run(ctx, next)`.
+const NAME_CALLED = "(?<![\\w$.])NAME\\s*\\(";
+const NAME_PASSED = "[(,]\\s*NAME\\s*[,)]";
+// What Express handlers call the response, where the name is all there is to go by.
+const RESPONSE_NAME = /^(?:res|resp|response|reply)$/;
 const ENDS_RESPONSE = "(?<![\\w$.])NAME\\s*\\.\\s*(?:send|json|jsonp|end|render|redirect|sendStatus|sendFile|download|status)\\s*\\(";
 
 /**
@@ -959,28 +971,35 @@ const ENDS_RESPONSE = "(?<![\\w$.])NAME\\s*\\.\\s*(?:send|json|jsonp|end|render|
  * own arguments inward.
  *
  * Express hands the next step to the third parameter; Koa and Hono to the second. So a function
- * passes the request on when it uses a parameter from the third on, or when it takes two and calls
- * the second or hands it to something. One with four parameters is an Express error handler, which
- * a request that has not failed skips.
+ * passes the request on when it uses a parameter from the third on, or calls its second, which a
+ * response is never. Outside Express (`express` false), one of two parameters also passes it on by
+ * handing the second to something, unless that parameter is named as a response is: in Express it
+ * is the response, and `(req, res) => remove(req, res)` is a handler that ends the request
+ * somewhere else. One with four parameters is an Express error
+ * handler, which a request that has not failed skips.
  *
  * Read only for a function that is itself an argument, or an element of an array that is. One
  * handed to a wrapper (`asyncHandler(fn)`) also has to end the response through its second
- * parameter, since a callback handed to another middleware (a validator's, a key generator's) is
- * not the route's handler. A function inside an object literal is an option of whatever takes the
- * object, and is never where the request stops.
+ * parameter, or hand on a second parameter named as a response is, since a callback
+ * handed to another middleware (a validator's, a key generator's) is not the route's handler. A
+ * function inside an object literal is an option of whatever takes the object, and is never where
+ * the request stops.
  */
-function lastInChain(path, params, body) {
+function lastInChain(path, params, body, express) {
   // Parameters that could not be found say nothing, and the arguments after are still read.
   if (params === null || params.length >= 4 || path.includes("{")) return false;
   if (params.slice(2).some((p) => usesName(body, p, NAME_USED))) return false;
-  if (params.length === 2 && usesName(body, params[1], NAME_CALLED_OR_PASSED)) return false;
+  if (usesName(body, params[1], NAME_CALLED)) return false;
+  const response = RESPONSE_NAME.test(params[1] ?? "");
+  if (params.length === 2 && !express && !response && usesName(body, params[1], NAME_PASSED)) return false;
   if (!path.includes("(")) return true;
-  return params.length >= 2 && usesName(body, params[1], ENDS_RESPONSE);
+  if (usesName(body, params[1], ENDS_RESPONSE)) return true;
+  return response && usesName(body, params[1], NAME_PASSED);
 }
 
 // Each inline function in a route call's arguments: where it starts and ends, and whether the
 // request stops at it.
-function inlineFunctionCuts(s) {
+function inlineFunctionCuts(s, express = true) {
   const m = jsWithoutLiterals(s);
   const cuts = [];
   // Which kinds of bracket are open at each index: read once, on the first function found, so a
@@ -1074,7 +1093,7 @@ function inlineFunctionCuts(s) {
     const async = /\basync\s+$/.exec(m.slice(Math.max(0, start - 12), start));
     if (async) start -= async[0].length;
     if (!FASTIFY_HOOK_KEY.test(m.slice(Math.max(0, start - 240), start))) {
-      cuts.push([start, end, lastInChain(pathTo(start), params, body)]);
+      cuts.push([start, end, lastInChain(pathTo(start), params, body, express)]);
     }
     head.lastIndex = Math.max(end, h.index + h[0].length);
   }
@@ -1457,6 +1476,12 @@ const jsAdapter = {
     const own = JS_FRAMEWORKS.filter(([, re]) => re.test(text)).map(([name]) => name);
     const fw = own.length ? null : frameworkIn(text, texts, JS_FRAMEWORKS);
     const unplaced = own.some((n) => n !== "Express") || fw === "NestJS" || fw === "Fastify";
+    // Whether a handler's second parameter is Express's response, and not the next step as it is in
+    // Koa and Hono: the file names Express and neither of those, or names no framework in a project
+    // whose one framework is Express and where no file names either.
+    const express = own.length
+      ? own.includes("Express") && !JS_SECOND_PARAMETER_IS_NEXT.test(text)
+      : fw === "Express" && !secondParameterIsNextIn(texts);
     const placed = (object, offset) => (object && ctx.rel && !unplaced ? { object, offset, rel: ctx.rel } : {});
     // Not placed: a NestJS route by Nest's own `.use`, any other by its instance's (useCredit).
     const notPlaced = (object, offset, nest = false) => (ctx.rel ? { unplaced: { nest, object, offset, rel: ctx.rel } } : {});
@@ -1479,7 +1504,7 @@ const jsAdapter = {
       const args = callArgs(text, open);
       const start = m.index + m[0].length;
       // An inline handler's body is not middleware: it is taken out before the window is cut.
-      const tail = withoutInlineFunctions(text.slice(start, args === null ? start + 300 : open + 2 + args.length))
+      const tail = withoutInlineFunctions(text.slice(start, args === null ? start + 300 : open + 2 + args.length), { express })
         .slice(0, 300)
         .split("\n")
         .slice(0, 4)
@@ -1489,7 +1514,7 @@ const jsAdapter = {
         route: m[4],
         declaration: m[0],
         context: tail,
-        inlineBodies: inlineHandlerBodies(text, m.index),
+        inlineBodies: inlineHandlerBodies(text, m.index, express),
         line: lineAt(m.index),
         // Where it is registered, for the middleware registered before it (js-middleware-order.mjs).
         ...placed(m[1], m.index),
@@ -1540,8 +1565,8 @@ const jsAdapter = {
           route,
           declaration: v[0],
           // Less its inline functions: one written `req => {` has no `)` to stop `[^)]*` before its body.
-          context: withoutInlineFunctions(v[2]),
-          inlineBodies: inlineHandlerBodies(text, chainStart + v.index),
+          context: withoutInlineFunctions(v[2], { express }),
+          inlineBodies: inlineHandlerBodies(text, chainStart + v.index, express),
           line,
           ...placed(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index),
           ...(unplaced ? notPlaced(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index) : {}),
