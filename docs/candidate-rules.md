@@ -3232,6 +3232,48 @@ with `@RequestMapping("/orders")` read `ANY /orders` as protected, in Kotlin and
 methods. It is not protected by a rule that requires authentication for one method alone. Both
 reproductions above read `ANY /orders` as open; the every-method control still reads as protected.
 
+### 52. An authentication word in a JavaScript route's inline handler credited the route — fixed after v1.23.1
+
+A JavaScript or TypeScript route's middleware was read from the first lines after its path, and an
+inline handler's body sat inside that window. So a handler that checks no one counted as protected
+by route middleware when its first lines said `unauthorized`, `currentUser`, `bearer`, `jwt` or
+`auth` anywhere: in an error string, a log line or a local.
+
+**Measured** on v1.23.1, with the authentication check: an Express
+`app.delete('/users/:id', async (req, res) => { ... })` that deletes the user read as protected by
+route middleware when its body held any one of
+`if (req.query.dry) return res.status(401).json({ error: 'unauthorized' })`,
+`log.info('currentUser not required here')`, `console.log("unauthorized access is logged elsewhere")`,
+`const currentUser = "system"` or `const bearer = null`. So did the same route behind an inline
+middleware that only logs, and behind an inline function named `authCheck` that checks nothing.
+With a plain comment there it read as open.
+
+**Fixed:** an inline function among a route's arguments is no longer read as middleware text. It
+is judged by the rule for checks inside the handler, which credits a refusal, not a word. The
+seven reproductions above read `DELETE /users/:id` as open. A named `requireAuth` middleware still
+protects it, and so does an inline middleware that refuses a request without a user.
+
+### 53. A requirement naming a covered injection class and anything else was listed as covered — fixed after v1.23.1
+
+A task or baseline sentence naming a class the injection rules block on was listed as covered by
+`sast` unless it also named one of the few classes the run knew to be uncovered. Open redirect,
+prototype pollution, mass assignment, regex injection and ReDoS, and unsafe reflection were not
+among them, and neither was anything that is not injection at all. So the run said such a sentence
+was checked when only half of it was.
+
+**Measured** on v1.23.1, with `alwaysOnCoverage`: "The app must prevent SQL injection and open
+redirects.", "Inputs must be safe from SQL injection and prototype pollution.", "Prevent SQL
+injection and mass assignment.", "Prevent command injection and ReDoS." and "Prevent code injection
+and unsafe reflection." were each listed as covered by `sast`. "Prevent SQL injection and XSS." was
+not, correctly.
+
+**Fixed:** a sentence is covered only when everything it asks for is a class the rules block on.
+Besides those classes it may hold only its subject and verb, a scope that is a place in code or
+data, and a means that is itself covered or data. A sentence that gives its classes by example,
+hedges them or leaves them open is not covered either. All five reproductions are now unread, with
+a note naming what `sast` does not check for. "Prevent SQL injection." is still covered. No verdict
+moves: this changes only what the run says about the task text.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
