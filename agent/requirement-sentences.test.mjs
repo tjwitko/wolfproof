@@ -365,9 +365,50 @@ test("a loader or call by name the code-injection rules read is covered when nam
     "Request parameters must never be passed to constantize or const_get.",
     "User input must not reach unserialize or call_user_func.",
     "Never call Type.GetType with request data.",
+    "Request data must never reach Marshal.load.",
+    "Never pass request data to YAML.load.",
   ]) {
     assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
   }
+  // Python's `marshal.load` is not read: not covered alone, and an item that is none of theirs in a list.
+  assert.equal(alwaysOnCoverage("Never call marshal.loads on request data.", EVERYTHING_RAN), null);
+  assert.deepEqual(alwaysOnCoverage("Prevent SQL injection and marshal.loads.", EVERYTHING_RAN), {
+    notCoveredBecause: "marshal.loads is not one of the injection classes the SAST rules check",
+  });
+  assert.equal(alwaysOnCoverage("Never call marshal.load on request data.", EVERYTHING_RAN), null);
+  assert.deepEqual(alwaysOnCoverage("Prevent SQL injection and marshal.load.", EVERYTHING_RAN), {
+    notCoveredBecause: "marshal.load is not one of the injection classes the SAST rules check",
+  });
+});
+
+// A word before "injection" that names no class is not taken for one.
+test("a word before injection that is not a class does not make a covered sentence uncovered", () => {
+  for (const sentence of [
+    "Use parameterized queries to reject injection.",
+    "Defend against common injection attacks with prepared statements.",
+    "Use prepared statements to block possible injection.",
+  ]) {
+    assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);
+  }
+  assert.deepEqual(alwaysOnCoverage("Prevent SQL injection and other injection attacks.", EVERYTHING_RAN), {
+    notCoveredBecause: "the list ends open, so not every class it asks for is named",
+  });
+});
+
+// Only a sentence that names a class the injection rules block on is told what they do not check.
+test("a sentence that names no covered class gets no note about what sast does not check", () => {
+  for (const sentence of [
+    "Uploaded files use CRLF line endings.",
+    "Plugins are loaded by reflection.",
+    "Add CSRF tokens to every form.",
+    "The service must unmarshal protobuf messages.",
+    "Prevent open redirects.",
+  ]) {
+    assert.equal(alwaysOnCoverage(sentence, EVERYTHING_RAN), null, sentence);
+  }
+  assert.deepEqual(alwaysOnCoverage("Prevent open redirects and SQL injection.", EVERYTHING_RAN), {
+    notCoveredBecause: "sast does not check for open redirect",
+  });
 });
 
 test("a sentence asking about XXE is said to get an advisory, not to be read by nothing", () => {

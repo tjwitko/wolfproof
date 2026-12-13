@@ -129,6 +129,8 @@ deserialization or reflection in general, a loader or call the rules do not read
 (`ObjectInputStream`, `getattr`), a weakness of another kind (CSRF, IDOR, weak hashing), or a clause
 joined to the list ("and use strong cryptography"). So does a list that ends open ("etc.", "and so
 on", "and other attacks"). Words like "attacks" or "vulnerabilities" after a class do not count as
-items. The note names what `sast` does not check for, or the item that is none of its classes. A loader or call the code-injection rules do read, named on its own
-(`pickle.loads`, `constantize`), is covered. A sentence asking about XML external entities (XXE) is
+items. The note names what `sast` does not check for, or the item that is none of its classes; a
+sentence that names no class `sast` blocks on ("add CSRF tokens to every form") gets no such note. A
+loader or call the code-injection rules do read, named on its own (`pickle.loads`, Ruby's
+`Marshal.load`, `constantize`), is covered. A sentence asking about XML external entities (XXE) is
 noted as getting an advisory from `sast`, not a block.

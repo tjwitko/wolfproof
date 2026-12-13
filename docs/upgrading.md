@@ -1967,8 +1967,9 @@ covered class is named in has to be a class the rules block on, and a list that 
 is not covered either. Such a sentence is unread, as one naming LDAP or template injection was, and
 its note says what `sast` does not check for, or which item is none of its classes. Deserialization and reflection in general are uncovered;
 a loader or call the code-injection rules read, named on its own (`pickle.loads`, `yaml.load`,
-`unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`, `call_user_func`), is
-covered. A sentence about XML external entities is noted as getting an advisory, not a block. This
+Ruby's `Marshal.load`, `unserialize`, `constantize`, `const_get`, `public_send`, `Type.GetType`,
+`call_user_func`), is covered. A sentence that names no class the rules block on gets no note
+about them. A sentence about XML external entities is noted as getting an advisory, not a block. This
 changes only what the run says about the task text: no check switches on or off, and no verdict
 moves. None of the task files in this repository is read differently.
 

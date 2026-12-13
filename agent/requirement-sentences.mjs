@@ -86,12 +86,15 @@ const IN_SOURCE = /\b(?:hard[- ]?cod\w*|embedded in (?:the )?(?:source|code)|in 
 
 // The classes the injection rules block on. Any other class named in the same sentence means it asks
 // for more than they read. The loaders and calls by name the code-injection rules take request data
-// into count when a sentence names them alone: `pickle.loads`, `yaml.load`, PHP's `unserialize`,
-// Ruby's `constantize`, `const_get` and `public_send`, C#'s `Type.GetType`, PHP's `call_user_func`.
+// into count when a sentence names them alone: `pickle.loads`, `yaml.load`, Ruby's `Marshal.load`,
+// PHP's `unserialize`, Ruby's `constantize`, `const_get` and `public_send`, C#'s `Type.GetType`, PHP's
+// `call_user_func`.
 const INJECTION_COVERED = [
   /\bparameteri[sz]ed (?:quer(?:y|ies)|statements?|sql)\b|\bprepared statements?\b|\bbind (?:variables|parameters)\b|\bsql injection\b/i,
   /\b(?:os |shell )?command injection\b|\bshell injection\b/i,
   /\bcode injection\b|\beval\(?\b|\bpickle\.loads\b|\byaml\.load\b|\bunserialize\b|\bconstantize\b|\bconst_get\b|\bpublic_send\b|\bType\.GetType\b|\bcall_user_func(?:_array)?\b/i,
+  // Ruby's `Marshal.load` by its capital: Python's `marshal.load` is not read.
+  /\bMarshal\.load\b/,
   /\bssrf\b|\bserver[- ]side request forgery\b/i,
   /\b(?:path|directory) traversal\b/i,
 ];
@@ -108,7 +111,7 @@ export const INJECTION_NOT_COVERED = [
   { name: "open redirect", re: /\bopen[- ]redirect\w*\b|\bunvalidated redirect\w*\b|\burl redirection\b/i },
   {
     name: "deserialization",
-    re: /\bdeserializ\w*\b|\bunmarshal\w*\b|\bmarshal\.loads?\b|\bObjectInputStream\b|\breadObject\b|\bBinaryFormatter\b|\bXMLDecoder\b|\bjsonpickle\b|\bnode-serialize\b/i,
+    re: /\bdeserializ\w*\b|\bunmarshal\w*\b|\bObjectInputStream\b|\breadObject\b|\bBinaryFormatter\b|\bXMLDecoder\b|\bjsonpickle\b|\bnode-serialize\b/i,
   },
   {
     name: "unsafe reflection",
@@ -143,7 +146,7 @@ const OTHER_NOT_COVERED = [
 // GraphQL, SMTP and CSV injection need no entry each. The words before it are read with it, so
 // `OS command injection` and `XML external entity injection` are the classes they are.
 const ANY_INJECTION = /((?:[\w$]+[- ]){0,2})([\w$]+)[- ]injection\b/gi;
-const NOT_A_CLASS = /^(?:prevent\w*|against|from|to|and|or|nor|any|all|no|of|the|an?|avoid\w*|block\w*|stop\w*|resist\w*|for|other|such|by|via|through|including|like|as|with|without|its|their|every|each|mitigat\w*|protect\w*|guard\w*|detect\w*|safe|secure|is|are|be|must|should|not|never|on|in|at|vs|versus|against)$/i;
+const NOT_A_CLASS = /^(?:reject\w*|refus\w*|den(?:y|ies|ied)|disallow\w*|forbid\w*|prohibit\w*|common|typical|possible|potential|known|basic|classic|generic|general|various|many|most|these|those|this|that|further|future|more|prevent\w*|against|from|to|and|or|nor|any|all|no|of|the|an?|avoid\w*|block\w*|stop\w*|resist\w*|for|other|such|by|via|through|including|like|as|with|without|its|their|every|each|mitigat\w*|protect\w*|guard\w*|detect\w*|safe|secure|is|are|be|must|should|not|never|on|in|at|vs|versus|against)$/i;
 
 /** The classes a sentence names that the injection rules do not block on. */
 export function injectionNotCovered(s) {
@@ -183,7 +186,7 @@ const coveredSpan = (seg) => {
   let start = -1;
   let end = -1;
   for (const re of INJECTION_COVERED) {
-    const m = new RegExp(re.source, "gi");
+    const m = new RegExp(re.source, `${re.flags.replace("g", "")}g`);
     for (const x of seg.matchAll(m)) {
       if (start < 0 || x.index < start) start = x.index;
       end = Math.max(end, x.index + x[0].length);
@@ -310,6 +313,12 @@ export const ALWAYS_ON = [
   },
 ];
 
+// A sentence names a class the injection rules block on, by itself or as part of a shared "injection"
+// ("protected against SQL and LDAP injection"). Only such a sentence is told what `sast` does not
+// check for: "Add CSRF tokens to every form" is not about the injection rules at all.
+const COVERED_BY_ELLIPSIS = /\b(?:sql|(?:os )?command|shell|code)\b(?:\s*(?:,|\band\b|\bor\b|\/|&)\s*[\w$-]+){1,4}\s+injection\b/i;
+const namesCoveredClass = (s) => INJECTION_COVERED.some((re) => re.test(s)) || COVERED_BY_ELLIPSIS.test(s);
+
 /**
  * Whether an always-on check holds this project to `sentence`.
  * Returns { coveredBy } when it does, { notCoveredBecause } when a check would but cannot here, or
@@ -321,9 +330,11 @@ export const ALWAYS_ON = [
 export function alwaysOnCoverage(sentence, { languages = {}, ran = [], couldNotRun = [] } = {}) {
   const r = ALWAYS_ON.find((x) => x.recognises(sentence));
   if (!r) {
-    // A class the injection rules do not block on is named, so the sentence is not held to; say
-    // what it asks that they do not, and that XXE is reported, only not blocked on.
-    const names = injectionNotCovered(sentence);
+    // A class the injection rules do not block on is named beside one they do, so the sentence is not
+    // held to; say what it asks that they do not. XXE is reported, only not blocked on, and a
+    // sentence asking about it is told so on its own.
+    const about = namesCoveredClass(sentence);
+    const names = injectionNotCovered(sentence).filter((n) => about || n === "XXE");
     const gaps = INJECTION_COVERED.some((re) => re.test(sentence)) ? injectionListGaps(sentence) : { named: [], unknown: [], open: false };
     for (const n of gaps.named) if (!names.includes(n)) names.push(n);
     if (!names.length && !gaps.unknown.length && !gaps.open) return null;
