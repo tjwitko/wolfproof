@@ -52,26 +52,68 @@ function jsModuleFile(spec, from, project) {
   return null;
 }
 
-// `import CLAUSE from 'SPEC'`. The clause is read as words each after its own whitespace, so a run of
-// spaces is matched one way only. Written `import\s+(?!type\b)([\w$*{}\s,]+?)\s+from`, three
-// quantifiers could each take part of one run, and an `import` followed by 3000 spaces held the
-// check for seconds. Two things are kept as that pattern had them, so that the same text is matched:
-// `import type` is skipped when one whitespace character is between them, and a clause of
-// whitespace alone (`import   from 'x'`, which names nothing) is still a match.
-const JS_IMPORT_FROM = /\bimport(?!\stype\b)((?:\s+[\w$*{},]+)+?|\s\s)\s+from\s*['"]([^'"]+)['"]/g;
+// `import CLAUSE from 'SPEC'`, matched as `import\s+(?!type\b)([\w$*{}\s,]+?)\s+from\s*['"]([^'"]+)['"]`
+// matched it, and read in one pass. As a pattern, a clause was looked for from every `import` to the
+// end of the run of characters a clause can hold, so a file of 15,000 `import` lines held the check
+// for seconds. A quote ends that run, and the clause ends just before `from` and the quote, so the
+// run's end decides where every clause in it ends, and is worked out once per run.
+const CLAUSE_CHAR = /[\w$*{},\s]/;
+const SPACE = /\s/;
+function* importsIn(text) {
+  const re = /\bimport(?!\stype\b)/g;
+  let runFrom = -1;
+  let runEnd = -1;
+  let tail = null;
+  let m;
+  while ((m = re.exec(text))) {
+    const at = m.index + 6;
+    if (!SPACE.test(text[at] ?? "")) continue;
+    if (!(runFrom <= at && at < runEnd)) {
+      runFrom = runEnd = at;
+      while (runEnd < text.length && CLAUSE_CHAR.test(text[runEnd])) runEnd++;
+      tail = importTail(text, runEnd);
+    }
+    if (!tail) continue;
+    // A clause of words ends at the last word before `from`. One of whitespace alone is two
+    // characters long, as the pattern's other branch had it, with more whitespace before `from`.
+    let clause;
+    if (tail.spaceFrom > at) clause = text.slice(at, tail.spaceFrom);
+    else if (tail.from - at >= 3) clause = text.slice(at, at + 2);
+    else continue;
+    yield [clause, tail.spec];
+    re.lastIndex = tail.end;
+  }
+}
+// What follows a run of clause characters ending at `end`, if it closes an import: the run's last
+// word is `from`, after whitespace, and the quoted name comes next.
+function importTail(text, end) {
+  if (text[end] !== "'" && text[end] !== '"') return null;
+  let i = end;
+  while (SPACE.test(text[i - 1] ?? "")) i--;
+  const from = i - 4;
+  if (from < 0 || text.slice(from, i) !== "from") return null;
+  let spaceFrom = from;
+  while (SPACE.test(text[spaceFrom - 1] ?? "")) spaceFrom--;
+  if (spaceFrom === from) return null;
+  let close = end + 1;
+  while (close < text.length && text[close] !== "'" && text[close] !== '"') close++;
+  if (close >= text.length || close === end + 1) return null;
+  return { spaceFrom, from, spec: text.slice(end + 1, close), end: close + 1 };
+}
 
-/** What a file's `import ... from` statements name, read with `pattern`: exported for its test. */
-export function jsImportFrom(text, pattern = JS_IMPORT_FROM, out = new Map()) {
-  for (const m of text.matchAll(pattern)) {
-    const clause = m[1];
-    const spec = m[2];
-    const braces = /\{([^}]*)\}/.exec(clause);
-    const rest = clause.replace(/\{[^}]*\}/, "");
+/** What a file's `import ... from` statements name: exported for its test. */
+export function jsImportFrom(text, out = new Map()) {
+  for (const [clause, spec] of importsIn(text)) {
+    // The first `{...}`. Written `/\{([^}]*)\}/`, a clause of 30,000 `{` took six seconds.
+    const open = clause.indexOf("{");
+    const close = open < 0 ? -1 : clause.indexOf("}", open);
+    const braces = close < 0 ? null : clause.slice(open + 1, close);
+    const rest = close < 0 ? clause : clause.slice(0, open) + clause.slice(close + 1);
     const ns = /\*\s*as\s+([\w$]+)/.exec(rest);
     if (ns) out.set(ns[1], { spec, imported: "*" });
     const def = /^\s*([\w$]+)\s*(?:,|$)/.exec(rest.replace(/\*\s*as\s+[\w$]+/, ""));
     if (def) out.set(def[1], { spec, imported: "default" });
-    for (const part of braces ? braces[1].split(",") : []) {
+    for (const part of braces === null ? [] : braces.split(",")) {
       const [orig, alias] = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
       if (orig) out.set(alias || orig, { spec, imported: orig });
     }
@@ -138,20 +180,33 @@ export function jsMethods(name, file) {
   return cached(file, "methods", name, () => {
     if (!file.text.includes(name)) return [];
     // Found by the name, then placed by what comes before it: written `(?:^|[{;,]|\n)\s*name`, every
-    // newline in a run of them began a match that read to the end of the run.
+    // newline in a run of them began a match that read to the end of the run. The parameter list
+    // `\([^)]*\)` ends at the first `)` after its `(`, the same one for every name before that `)`,
+    // so it is looked for once and not from each name: `foo(` written 30,000 times took seconds.
     const text = file.text;
-    const re = new RegExp(`(?:async\\s+)?${escapeRe(name)}\\s*\\([^)]*\\)\\s*\\{`, "g");
+    const re = new RegExp(`(?:async\\s+)?${escapeRe(name)}\\s*\\(`, "g");
     const out = [];
     let from = 0;
+    let close = -1;
+    let body = -1;
     let m;
     while ((m = re.exec(text))) {
-      const at = methodStart(text, m.index, from);
+      const open = m.index + m[0].length;
+      if (close < open) {
+        close = text.indexOf(")", open);
+        // With no `)` after this `(`, there is none after a later one either.
+        if (close < 0) break;
+        let i = close + 1;
+        while (SPACE.test(text[i] ?? "")) i++;
+        body = text[i] === "{" ? i + 1 : -1;
+      }
+      const at = body < 0 ? -1 : methodStart(text, m.index, from);
       if (at < 0) {
         re.lastIndex = m.index + 1;
         continue;
       }
       out.push({ file, at });
-      from = re.lastIndex;
+      from = re.lastIndex = body;
     }
     return out;
   });

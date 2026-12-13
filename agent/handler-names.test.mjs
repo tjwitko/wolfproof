@@ -10,7 +10,25 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { jsImportFrom, jsMethods, jsOwnDefinitionPattern } from "./handler-names.mjs";
 
-const OLD_IMPORT_FROM = /\bimport\s+(?!type\b)([\w$*{}\s,]+?)\s+from\s*['"]([^'"]+)['"]/g;
+// How the import statements were read before, as it was written.
+function oldImportFrom(text) {
+  const out = new Map();
+  for (const m of text.matchAll(/\bimport\s+(?!type\b)([\w$*{}\s,]+?)\s+from\s*['"]([^'"]+)['"]/g)) {
+    const clause = m[1];
+    const spec = m[2];
+    const braces = /\{([^}]*)\}/.exec(clause);
+    const rest = clause.replace(/\{[^}]*\}/, "");
+    const ns = /\*\s*as\s+([\w$]+)/.exec(rest);
+    if (ns) out.set(ns[1], { spec, imported: "*" });
+    const def = /^\s*([\w$]+)\s*(?:,|$)/.exec(rest.replace(/\*\s*as\s+[\w$]+/, ""));
+    if (def) out.set(def[1], { spec, imported: "default" });
+    for (const part of braces ? braces[1].split(",") : []) {
+      const [orig, alias] = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
+      if (orig) out.set(alias || orig, { spec, imported: orig });
+    }
+  }
+  return out;
+}
 const oldOwnDefinition = (n) =>
   new RegExp(
     `(?:^|[^\\w$.])(?:export\\s+)?(?:async\\s+)?function\\s*\\*?\\s*${n}\\s*\\(|(?:^|[^\\w$.])(?:export\\s+)?(?:const|let|var)\\s+${n}\\s*=|(?:^|[^\\w$])(?:module\\s*\\.\\s*)?exports\\s*\\.\\s*${n}\\s*=`,
@@ -37,13 +55,15 @@ function strings(pieces, count, longest) {
 test("an import clause names what the earlier pattern had it name", () => {
   const pieces = ["import", "import ", "import  ", "type", "type ", " ", "  ", "\n", "\t", "a", "b1", "$c", "{", "}",
     "{ a }", "{ a, b as c }", "{ type T }", "*", "* as ns", "as", ",", "from", " from ", "from'x'", " from 'x'",
-    ' from "./y"', "'", '"', "x", ";", "(", "export", "."];
+    ' from "./y"', "'", '"', "x", ";", "(", "export", ".", "\r", "\u00a0", "\u2028", "{ a", "b }", "}{", "* as", "as b"];
   const fixed = ["import a from 'x'", "import { a, b as c } from './y'", "import * as ns from 'x'", "import a, { b } from 'x'",
     "import type { T } from 'x'", "import  type { T } from 'x'", "import\ntype { T } from 'x'", "import typed from 'x'",
-    "import   from 'x'", "import  from 'x'", "import   from \"import  type from 'x'", "import   from from 'x'", "import  from \"import a from 'x'", "import a\n  from\n'x'", "import a from 'x';import b from 'y'", "import { type T, a } from 'x'"];
+    "import   from 'x'", "import  from 'x'", "import   from \"import  type from 'x'", "import   from from 'x'", "import  from \"import a from 'x'", "import a\n  from\n'x'", "import a from 'x';import b from 'y'", "import { type T, a } from 'x'",
+    "import {{ a }} from 'x'", "import { a }{ b } from 'x'", "import } a { from 'x'", "import a\u00a0from 'x'", "import\u00a0a from 'x'",
+    "import a from ''", "import a from 'x", "import a from \"x'", "import import a from 'x'", "import a from from 'x'", "import a import b from 'x'"];
   let named = 0;
-  for (const s of [...fixed, ...strings(pieces, 20000, 14)]) {
-    const want = [...jsImportFrom(s, OLD_IMPORT_FROM)];
+  for (const s of [...fixed, ...strings(pieces, 40000, 14)]) {
+    const want = [...oldImportFrom(s)];
     if (want.length) named++;
     assert.deepEqual([...jsImportFrom(s)], want, JSON.stringify(s));
   }
@@ -91,9 +111,17 @@ test("a method is placed where the earlier pattern placed it", () => {
     "x\r\n  handle() {}",
     "x \u2028\thandle() {}",
     "handle() {}\rhandle() {}",
+    // Each name before one `)` shares its parameter list's end.
+    "handle(handle(handle() {",
+    "{handle(a {handle(b) {",
+    "handle(a) x\nhandle(b) {",
+    "handle(a)\n\n {",
+    "handle(a)\u00a0{",
+    "handle(",
+    "handle() {handle(",
   ];
   const pieces = ["handle", "handle(", "handle() {", "handle (a) {", "async ", "async", ") {", "(", ")", "{", "}", ";", ",",
-    "\n", "\n\n", " ", "\t", "x", "x.", ".", "a", "\r", "\r\n", "\u2028"];
+    "\n", "\n\n", " ", "\t", "x", "x.", ".", "a", "\r", "\r\n", "\u2028", "\u00a0", ") ", ")\n{"];
   let placed = 0;
   for (const text of [...fixed, ...strings(pieces, 20000, 14)]) {
     const want = oldMethods("handle", text);
@@ -103,16 +131,25 @@ test("a method is placed where the earlier pattern placed it", () => {
   assert.ok(placed > 3000, `${placed} strings held a method`);
 });
 
-test("a handler's name is resolved in time that grows with a run of whitespace", () => {
+test("a handler's name is resolved in time that grows with the length of the text", () => {
   // Each shape is timed in a child process of its own, so one that is read once per character fails
   // the test when the child is stopped after 20 s, instead of stalling the run. The bound is 1000 ms,
   // far above what each takes (under 150 ms here), so a loaded machine does not fail it, while each
-  // shape read the old way takes several seconds at this size.
+  // shape read the old way takes several seconds at this size. The text is written into the child's
+  // source, so `\\n` here is a newline there.
   const route = "const express = require('express');\\nconst app = express();\\napp.post('/x', handle);\\n";
   const shapes = {
-    "spaces after import": `route("${route}import" + " ".repeat(3000) + "\\\\n")`,
-    "spaces after function": `route("${route}function" + " ".repeat(30000) + "x\\\\n")`,
-    "newlines before a method's name": `h.jsMethods("handle", { text: "\\\\n".repeat(40000) + "handle(\\\\n" })`,
+    "spaces after import": `route("${route}import" + " ".repeat(3000) + "\\n")`,
+    "spaces after function": `route("${route}function" + " ".repeat(30000) + "x\\n")`,
+    "newlines before a method's name, its list unclosed": `h.jsMethods("handle", { text: "\\n".repeat(40000) + "handle(\\n" })`,
+    "newlines before a name that is not a method's": `h.jsMethods("handle", { text: "\\n".repeat(40000) + "x handle() {}" })`,
+    // Each `(` reaches the same `)`, or none: found from each, either is read in time that grows with
+    // the square of the length, if fast enough per character to need a long text to show it.
+    "a name and its open parenthesis, again and again": `h.jsMethods("foo", { text: "foo(".repeat(200000) })`,
+    "the same, closed once at the end": `h.jsMethods("foo", { text: "foo(".repeat(200000) + ")" })`,
+    "the same after a brace": `h.jsMethods("foo", { text: "{foo(".repeat(24000) })`,
+    "a line of import, again and again": `h.jsImportFrom("import \\n".repeat(15000))`,
+    "braces in an import clause": `h.jsImportFrom("import " + "{".repeat(120000) + " from 'x'")`,
   };
   const here = path.dirname(fileURLToPath(import.meta.url));
   for (const [name, call] of Object.entries(shapes)) {
