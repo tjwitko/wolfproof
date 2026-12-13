@@ -890,15 +890,33 @@ const FASTIFY_HOOK_KEY = /\b(?:preHandler|onRequest|preValidation)\s*:\s*(?:\[[^
  * The arguments of a route call run in the order written, so the text ends at the first inline
  * function that cannot pass the request on (lastInChain): what is written after it never runs.
  * `inOrder: false` is for Fastify's options object, whose keys are in no order.
+ *
+ * What is in a string or a regular expression is blanked: a word there names nothing
+ * (`cors({ origin: 'requireAuth' })`, `url: '/auth/reset'`, `matches(/^bearer /)`).
  */
 function withoutInlineFunctions(s, { inOrder = true } = {}) {
-  const { cuts } = inlineFunctionCuts(s);
+  const { m, cuts } = inlineFunctionCuts(s);
   let out = "";
   let at = 0;
   for (const [a, b, last] of cuts) {
-    out += s.slice(at, a) + "function(){}";
+    out += m.slice(at, a) + "function(){}";
     at = b;
     if (last && inOrder) return out;
+  }
+  return out + m.slice(at);
+}
+
+// JavaScript with the text of its strings and regular expressions turned to spaces, every position
+// kept. Read by the lexer that knows a regular expression from a division, so a quote in
+// `matches(/^[a-z' -]+$/i)` opens no string.
+function jsWithoutLiterals(s) {
+  const regexes = [];
+  const spans = [...jsStringSpans(s, null, regexes), ...regexes].sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let at = 0;
+  for (const [from, to] of spans) {
+    out += s.slice(at, from) + s.slice(from, to).replace(/[^\n]/g, " ");
+    at = to;
   }
   return out + s.slice(at);
 }
@@ -963,7 +981,7 @@ function lastInChain(path, params, body) {
 // Each inline function in a route call's arguments: where it starts and ends, and whether the
 // request stops at it.
 function inlineFunctionCuts(s) {
-  const m = maskStrings(s, "brace");
+  const m = jsWithoutLiterals(s);
   const cuts = [];
   // Which kinds of bracket are open at each index: read once, on the first function found, so a
   // long run of functions is not read from its start for each.
@@ -1060,7 +1078,7 @@ function inlineFunctionCuts(s) {
     }
     head.lastIndex = Math.max(end, h.index + h[0].length);
   }
-  return { cuts };
+  return { m, cuts };
 }
 
 // A request being made has the same shape as a route being declared: `api.post("/api/groups", {...})`
@@ -1596,9 +1614,7 @@ const jsAdapter = {
     // reads a credential header and refuses without it was reported open, while the identical guard
     // moved into a named middleware passed -- a false positive decided by handler shape alone.
     if (handlerChecksCredential(r, all)) return "a credential checked in the handler";
-    // A word in a string names nothing: `cors({ origin: 'requireAuth' })`, `url: '/auth/reset'`.
-    const named = (s) => AUTH_WORD.test(maskStrings(s, "brace"));
-    if (/\b(preHandler|onRequest|preValidation)\s*:/.test(r.declaration) && named(r.declaration)) {
+    if (/\b(preHandler|onRequest|preValidation)\s*:/.test(r.declaration) && AUTH_WORD.test(r.declaration)) {
       return "a Fastify hook";
     }
     // A hook in the route's directory's `autohooks` file, or a parent's, as @fastify/autoload applies it.
@@ -1607,7 +1623,7 @@ const jsAdapter = {
       if (hooked) return hooked;
     }
     // Route middleware: an identifier between the path and the handler that names authentication.
-    if (named(r.context)) return "route middleware";
+    if (AUTH_WORD.test(r.context)) return "route middleware";
     return null;
   },
 };

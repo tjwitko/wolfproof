@@ -163,8 +163,8 @@ its second parameter (`res.json(...)`, `res.sendStatus(...)`). A function of fou
 Express error handler, which a request that has not failed skips, and a function among another
 middleware's options (`rateLimit({ handler: ... })`) is not the route's: neither ends what is read.
 The keys of Fastify's `route({...})` are in no order, so all of them are read. A word in a string
-names no middleware: `cors({ origin: 'requireAuth' })` protects nothing, and nor does a Fastify
-`url: '/auth/reset'`.
+or a regular expression names no middleware: `cors({ origin: 'requireAuth' })` protects nothing, and
+nor does a Fastify `url: '/auth/reset'` or a `matches(/^bearer /)`.
 A middleware written in place as a conditional expression (`(req, res, next) => req.isAuthenticated()
 ? next() : res.sendStatus(401)`) is not read as a check, and its route is reported open.
 

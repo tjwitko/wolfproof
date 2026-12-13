@@ -3953,14 +3953,28 @@ test("what a route names after a function that can pass the request on is still 
   );
 });
 
-test("a word in a string among a route's arguments names no middleware", () => {
+test("a word in a string or a regular expression among a route's arguments names no middleware", () => {
   const open = {
     "another middleware's option": `app.delete('/users/:id', cors({ origin: 'requireAuth' }), ${ORDER_HANDLER});\n`,
     "a header a validator names": `app.delete('/users/:id', header('authorization').exists(), ${ORDER_HANDLER});\n`,
     "double quotes": `app.delete('/users/:id', tag("jwt"), ${ORDER_HANDLER});\n`,
     "a template string": "app.delete('/users/:id', label(`bearer ${kind}`), " + ORDER_HANDLER + ");\n",
   };
-  for (const [name, src] of Object.entries(open)) assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, name), null, name);
+  // A quote in a regular expression opens no string, so what follows it is read as written.
+  const STRING = `cors({ origin: 'requireAuth' }), ${ORDER_HANDLER});\n`;
+  const afterRegex = {
+    "a word in a regular expression": `app.delete('/users/:id', check(/^bearer /), ${ORDER_HANDLER});\n`,
+    "a string after a regular expression holding a quote": `app.delete('/users/:id', check(/'/), ${STRING}`,
+    "after one holding a double quote": `app.delete('/users/:id', check(/"/), cors({ origin: "requireAuth" }), ${ORDER_HANDLER});\n`,
+    "after one holding a backtick": "app.delete('/users/:id', check(/`/), cors({ origin: `requireAuth` }), " + ORDER_HANDLER + ");\n",
+    "after one with a slash and a quote in a class": `app.delete('/users/:id', check(/[/']/), ${STRING}`,
+    "after one with an escaped slash and a quote": `app.delete('/users/:id', check(/\\/'/), ${STRING}`,
+    "a name after a handler that follows one": `app.delete('/users/:id', check(/'/), ${ORDER_HANDLER}, requireAuth);\n`,
+    "a word in the body of a handler that follows one": `app.delete('/users/:id', check(/'/), async (req, res) => { const bearer = null; ${INLINE_DELETE} });\n`,
+  };
+  for (const [name, src] of Object.entries({ ...open, ...afterRegex })) {
+    assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, name), null, name);
+  }
   const fastify = {
     "a path": "fastify.route({ method: 'POST', url: '/auth/reset', handler: reset });\n",
     "a path, beside a hook that is not authentication": "fastify.route({ method: 'POST', url: '/auth/reset', preHandler: rateLimit, handler: reset });\n",
@@ -3972,6 +3986,12 @@ test("a word in a string among a route's arguments names no middleware", () => {
     "a call that takes a role": `app.delete('/users/:id', auth('admin'), ${ORDER_HANDLER});\n`,
     "a name handed to a wrapper": `app.delete('/users/:id', wrap(requireAuth), ${ORDER_HANDLER});\n`,
     "a name after a string": `app.delete('/users/:id', cors({ origin: 'https://a.example' }), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after a regular expression holding a quote": `app.delete('/users/:id', body('name').matches(/^[a-z' -]+$/i), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after one holding a double quote": `app.delete('/users/:id', check(/"/), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after one and a function that calls next": `app.delete('/users/:id', check(/'/), (req, res, next) => { next(); }, requireAuth, ${ORDER_HANDLER});\n`,
+    // A division is not a regular expression: the quotes between two are strings.
+    "a name after divisions": `app.delete('/users/:id', limit(a / 2, b / 3), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after divisions with a string between": `app.delete('/users/:id', limit(size(a) / 2, 'x', xs[0] / 3), requireAuth, ${ORDER_HANDLER});\n`,
   };
   for (const [name, src] of Object.entries(named)) {
     assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, name), "route middleware", name);
