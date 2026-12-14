@@ -3197,6 +3197,39 @@ test("a Go route's middleware is read from its own registration call", () => {
   assert.deepEqual(wrong, []);
 });
 
+// Gin's ways of reading a header and refusing, judged by the same rule as net/http's: a credential
+// header read, and a 401 or 403 that ends the request. A Gin literal was credited only by the
+// words beside the route before a literal's body was read as the handler.
+const GIN_IN_BODY_CASES = [
+  ["a one-line literal middleware: GetHeader and AbortWithStatus(401)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { if c.GetHeader("Authorization") == "" { c.AbortWithStatus(401); return } }, list)'), "a credential checked in the handler"],
+  ["a literal middleware verifying a JWT, refusing with AbortWithStatusJSON(401)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif _, err := jwt.Parse(c.GetHeader("Authorization"), key); err != nil {\n\t\t\tc.AbortWithStatusJSON(401, gin.H{})\n\t\t\treturn\n\t\t}\n\t\tc.Next()\n\t}, list)'), "a credential checked in the handler"],
+  ["a literal middleware writing c.JSON(401) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("X-API-Key") != apiKey {\n\t\t\tc.JSON(401, gin.H{})\n\t\t\tc.Abort()\n\t\t\treturn\n\t\t}\n\t}, list)'), "a credential checked in the handler"],
+  ["a literal handler checking inside itself", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.AbortWithStatus(401)\n\t\t\treturn\n\t\t}\n\t\tdeleteAll()\n\t})'), "a credential checked in the handler"],
+  ["c.Request.Header.Get and AbortWithError(403)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.Request.Header.Get("Authorization") == "" {\n\t\t\tc.AbortWithError(403, errNo)\n\t\t\treturn\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.String(403) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("X-Auth-Token") == "" {\n\t\t\tc.String(403, "no")\n\t\t\tc.Abort()\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.Status(401) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.Status(401)\n\t\t\tc.Abort()\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["a named Gin handler checking inside itself", GO_GIN('\tr.DELETE("/x", deleteX)') + 'func deleteX(c *gin.Context) {\n\tif c.GetHeader("Authorization") == "" {\n\t\tc.AbortWithStatus(http.StatusUnauthorized)\n\t\treturn\n\t}\n}\n', "a credential checked in the handler"],
+  // Each half alone, and the forms that do not end the request.
+  ["a literal middleware with no check at all", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { c.Next() }, list)'), null],
+  ["AbortWithStatus(401) without reading a credential", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { c.AbortWithStatus(401) })'), null],
+  ["GetHeader of a header that names no credential", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { if c.GetHeader("X-Request-Id") == "" { c.AbortWithStatus(401) } })'), null],
+  ["a credential read, refused with AbortWithStatus(400)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { if c.GetHeader("Authorization") == "" { c.AbortWithStatus(400) } })'), null],
+  ["c.JSON(401) with no c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{})\n\t\t}\n\t\tdeleteAll()\n\t})'), null],
+  ["c.JSON(200) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(200, gin.H{})\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
+  ["c.Abort() written before c.JSON(401)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tc.Abort()\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{})\n\t\t}\n\t})'), null],
+];
+
+test("a Gin handler or middleware literal is judged by the same in-body rule as net/http's", () => {
+  const wrong = [];
+  for (const [name, src, want] of GIN_IN_BODY_CASES) {
+    const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));
+    const route = routes.find((r) => r.route === "/x");
+    const got = route ? route.protectedBy : "no route";
+    if (got !== want) wrong.push(`${name}: ${JSON.stringify(got)}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test("a Go health endpoint stays exempt", () => {
   const { failures } = run(GO_SERVER(GUARDED_WEBHOOK, GUARDED_LOOKUP), (d) => authenticationFailures(d));
   assert.doesNotMatch(failures.join(" "), /health/);

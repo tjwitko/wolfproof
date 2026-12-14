@@ -1876,14 +1876,16 @@ const goAdapter = {
   },
 };
 
-// `r.Header.Get("Authorization")`, and the http.Status* constants a Go handler refuses with. A
-// value read is not a control until something acts on it, so both halves are required -- the same
-// rule the Python and JavaScript adapters already apply.
-const GO_HEADER_GET = /\bHeader\s*\.\s*Get\s*\(\s*"([^"]*)"\s*\)/gi;
+// `r.Header.Get("Authorization")`, or Gin's `c.GetHeader("Authorization")`, and the ways a Go
+// handler refuses: the http.Status* constants, `WriteHeader(401)`, Gin's `c.AbortWithStatus(401)`
+// and its JSON and error forms, or a 401 or 403 written with `c.JSON`, `c.String` or `c.Status` and
+// then `c.Abort()`. A value read is not a control until something acts on it, so both halves are
+// required -- the same rule the Python and JavaScript adapters already apply.
+const GO_HEADER_GET = /\b(?:Header\s*\.\s*Get|GetHeader)\s*\(\s*"([^"]*)"\s*\)/gi;
 const goReadsCredentialHeader = (body) =>
   [...body.matchAll(GO_HEADER_GET)].some((m) => namesACredential(m[1], `${JS_CREDENTIAL_HEADER_WORDS}|signature`));
 const GO_AUTH_REJECTION =
-  /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)/;
+  /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)|\bAbortWith(?:Status|StatusJSON|Error)\s*\(\s*(?:401|403)\b|\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b[\s\S]*?\.\s*Abort\s*\(\s*\)/;
 // `.Verify(` included because the HMAC itself is usually a call or two deeper -- the deliverable
 // that exposed this wrote `s.signer.Verify(body, signature, signingTime, s.sharedKey)` in the
 // handler and did the hmac work in another file. In Go a `.Verify(` call is signature or

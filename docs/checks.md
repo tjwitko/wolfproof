@@ -406,9 +406,13 @@ spelling (`x-csrf-token`, `X-CSRFToken`, `x-xsrftoken`, a FastAPI `csrf_token`):
 request came from the site's own page, not who sent it. The same holds for a header named in
 place and one named by a constant, and a header read as a property counts when the property is
 the whole name (`req.headers.authorization`, `req.headers.apiKey`, not
-`req.headers.authorizationHint`). A Go handler's `r.Header.Get(...)` is read by the same rule, with
-`signature` as a credential word too, and so is a FastAPI `Header()` parameter, whose words are
-`authorization`, `api_key`, `token`, `secret` and `credential`.
+`req.headers.authorizationHint`). A Go handler's `r.Header.Get(...)`, or gin's `c.GetHeader(...)`,
+is read by the same rule, with `signature` as a credential word too, and the handler must refuse:
+`http.StatusUnauthorized` or `http.StatusForbidden`, `WriteHeader(401)`, gin's
+`c.AbortWithStatus(401)`, `AbortWithStatusJSON` or `AbortWithError`, or a 401 or 403 written with
+`c.JSON`, `c.String` or `c.Status` and then `c.Abort()`. A `func` literal passed as a gin handler or
+middleware is read this way too. A FastAPI `Header()` parameter is read by the same rule, and its
+words are `authorization`, `api_key`, `token`, `secret` and `credential`.
 
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a
 check that is not one is the way this can be wrong in the dangerous direction. Not read: a check in a

@@ -2033,7 +2033,13 @@ call takes, with comments, the contents of strings and the body of a `func` lite
 out, so an auth word in a string argument (`withLog("requireAuth", h)`) no longer counts. On the
 calibration projects only gitea moves: 706 to 741 of 823 routes open, still blocked as before. Of
 the 35, 18 were credited by a neighbouring route's middleware, and 17 by the middleware written
-after the end of the group they close, which this check does not read as theirs.
+after the end of the group they close, which this check does not read as theirs. A `func` literal
+handler or middleware is judged by what its body does, and the Go check now reads gin's forms there
+as it reads net/http's: a credential header read with `c.GetHeader(...)`, refused with
+`c.AbortWithStatus(401)`, `AbortWithStatusJSON`, `AbortWithError`, or a 401 or 403 written with
+`c.JSON`, `c.String` or `c.Status` and then `c.Abort()`. A literal with such a check counts as a
+credential checked in the handler; one without stays open. No calibration route reads differently
+for it.
 
 ## Keeping current
 
