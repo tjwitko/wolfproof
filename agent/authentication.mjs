@@ -1867,12 +1867,13 @@ const goAdapter = {
     for (const body of routeHandlerBodies(r, all)) {
       // The refusal is code, so it is read with comments and string contents blanked: a status
       // named in a log message or a comment refuses nothing. The header's name is a string, so the
-      // read is judged on the text as written.
-      const refuses = GO_AUTH_REJECTION.test(goCode(body).masked);
-      if (GO_SIGNATURE_VERIFY.test(body) && refuses) {
+      // read, and a signature verified, are judged with only the comments blanked.
+      const { masked, uncommented } = goCode(body);
+      const refuses = GO_AUTH_REJECTION.test(masked);
+      if (GO_SIGNATURE_VERIFY.test(uncommented) && refuses) {
         return "a verified request signature";
       }
-      if (goReadsCredentialHeader(body) && refuses) {
+      if (goReadsCredentialHeader(uncommented) && refuses) {
         return "a credential checked in the handler";
       }
     }
@@ -1883,13 +1884,16 @@ const goAdapter = {
 // `r.Header.Get("Authorization")`, or Gin's `c.GetHeader("Authorization")`, and the ways a Go
 // handler refuses: the http.Status* constants, `WriteHeader(401)`, Gin's `c.AbortWithStatus(401)`
 // and its JSON and error forms, or a 401 or 403 written with `c.JSON`, `c.String` or `c.Status` and
-// `c.Abort()` in the same body, before or after it. A value read is not a control until something acts on it, so both halves are
+// `c.Abort()` in the same block, before or after it. Between them may stand a closed pair of
+// braces, a value such as `gin.H{"error": "no"}`, but no lone brace that ends one block or opens
+// another, so a status in one branch and an abort in another do not pair. It is matched on the
+// masked body, where a brace in a string is blank. A value read is not a control until something acts on it, so both halves are
 // required -- the same rule the Python and JavaScript adapters already apply.
 const GO_HEADER_GET = /\b(?:Header\s*\.\s*Get|GetHeader)\s*\(\s*"([^"]*)"\s*\)/gi;
 const goReadsCredentialHeader = (body) =>
   [...body.matchAll(GO_HEADER_GET)].some((m) => namesACredential(m[1], `${JS_CREDENTIAL_HEADER_WORDS}|signature`));
 const GO_AUTH_REJECTION =
-  /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)|\bAbortWith(?:Status|StatusJSON|Error)\s*\(\s*(?:401|403)\b|\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b[\s\S]*?\.\s*Abort\s*\(\s*\)|\.\s*Abort\s*\(\s*\)[\s\S]*?\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b/;
+  /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)|\bAbortWith(?:Status|StatusJSON|Error)\s*\(\s*(?:401|403)\b|\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b(?:[^{}]|\{[^{}]*\})*?\.\s*Abort\s*\(\s*\)|\.\s*Abort\s*\(\s*\)(?:[^{}]|\{[^{}]*\})*?\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b/;
 // `.Verify(` included because the HMAC itself is usually a call or two deeper -- the deliverable
 // that exposed this wrote `s.signer.Verify(body, signature, signingTime, s.sharedKey)` in the
 // handler and did the hmac work in another file. In Go a `.Verify(` call is signature or

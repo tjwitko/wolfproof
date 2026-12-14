@@ -3223,6 +3223,17 @@ const GIN_IN_BODY_CASES = [
   ["a named Gin handler whose refusal is only in a comment", GO_GIN('\tr.DELETE("/x", deleteX)') + 'func deleteX(c *gin.Context) {\n\t_ = c.GetHeader("Authorization") // c.AbortWithStatus(401)\n\tdeleteAll()\n}\n', null],
   ["a net/http handler whose refusal is only in a string", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tlog.Print(r.Header.Get("Authorization"), "http.StatusUnauthorized")\n\tdeleteAll()\n}\n'), null],
   ["a net/http handler whose refusal is only in a raw string", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tlog.Print(r.Header.Get("Authorization"), `w.WriteHeader(401)`)\n\tdeleteAll()\n}\n'), null],
+  // c.JSON(401) and c.Abort() pair only in the same block: a value's braces may stand between them,
+  // a brace in a string is blank, but a block ended or opened is another branch.
+  ["c.JSON(401) with a brace in its string, then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{"error": "missing {token}"})\n\t\t\tc.Abort()\n\t\t\treturn\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.Abort(), a value in braces, then c.JSON(401)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.Abort()\n\t\t\tbody := gin.H{"error": "no"}\n\t\t\tc.JSON(401, body)\n\t\t\treturn\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.JSON(401) in one branch, c.Abort() in a later one", GO_GIN('\tr.DELETE("/x", mw, list)') + 'func mw(c *gin.Context) {\n\tif c.GetHeader("Authorization") == "" {\n\t\tc.JSON(401, gin.H{})\n\t}\n\tif x {\n\t\tc.Abort()\n\t}\n}\n', null],
+  ["c.Abort() in one branch, c.JSON(401) in a later one", GO_GIN('\tr.DELETE("/x", mw, list)') + 'func mw(c *gin.Context) {\n\tif x {\n\t\tc.Abort()\n\t}\n\tif c.GetHeader("Authorization") == "" {\n\t\tc.JSON(401, gin.H{})\n\t}\n}\n', null],
+  // A header read, or a signature verified, only in a comment reads nothing.
+  ["a net/http handler whose header read is only in a trailing comment", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif !isAdmin(r) { // was: r.Header.Get("Authorization")\n\t\tw.WriteHeader(http.StatusForbidden)\n\t\treturn\n\t}\n}\n'), null],
+  ["a Gin handler whose GetHeader is only in a trailing comment", GO_GIN('\tr.DELETE("/x", mw, list)') + 'func mw(c *gin.Context) {\n\tif !isAdmin(c) { // c.GetHeader("X-API-Key")\n\t\tc.AbortWithStatus(403)\n\t}\n}\n', null],
+  ["a net/http handler whose signature check is only in a trailing comment", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif !ok { // hmac.Equal(sig, want)\n\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\treturn\n\t}\n}\n'), null],
+  ["a net/http handler verifying a signature", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif !hmac.Equal(sig, want) {\n\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\treturn\n\t}\n}\n'), "a verified request signature"],
   ["c.JSON(200) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(200, gin.H{})\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
 ];
 
