@@ -381,6 +381,24 @@ computed into (`if (key !== process.env.API_KEY) return res.status(401).end()`):
 lookup key, with a `throw` for a cache miss further down, is not a check, and nor is a branch that
 only logs or counts the word (`log.warn('unauthorized')`).
 
+A header is a credential header by the words of its name, split at `-`, `_`, `.` and capitals,
+an acronym ending before the next word's capital (`X-SSOToken` reads `x`, `sso`, `token`): one
+of them is `authorization`, `auth`, `key`, `token` or `secret`, alone, plural, numbered or run
+together after a word such as `api`, `access`, `oauth` or `sso` (`x-api-key`, `XApiKey`,
+`x-apikey`, `x-auth-token`, `x-access-token`, `x-oauthtoken`). A credential word inside a longer
+word does not count: `x-author`, `x-tokenizer` and `x-monkey` name no credential. Nor does one run
+together after a word that is not such a prefix, or a name in capitals with nothing to split it at,
+which is one word: `x-licensekey` and `XAPIKEY` name no credential in JavaScript or in Go
+(`X-API-KEY` does). Node gives header names in lower case, so this is the form a JavaScript handler
+usually reads: `req.headers['x-ssotoken']` counts. A CSRF token's header never counts, in any
+spelling (`x-csrf-token`, `X-CSRFToken`, `x-xsrftoken`, a FastAPI `csrf_token`): it proves the
+request came from the site's own page, not who sent it. The same holds for a header named in
+place and one named by a constant, and a header read as a property counts when the property is
+the whole name (`req.headers.authorization`, `req.headers.apiKey`, not
+`req.headers.authorizationHint`). A Go handler's `r.Header.Get(...)` is read by the same rule, with
+`signature` as a credential word too, and so is a FastAPI `Header()` parameter, whose words are
+`authorization`, `api_key`, `token`, `secret` and `credential`.
+
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a
 check that is not one is the way this can be wrong in the dangerous direction. Not read: a check in a
 helper the handler calls (`require_admin()`), and a check in a base class or filter the readers above

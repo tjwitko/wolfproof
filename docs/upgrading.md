@@ -2007,6 +2007,24 @@ twelve are in its `codefixes` snippets, and three in `server.ts` are the `put` a
 calls written `app.delete(path, security.denyAll())` already are. A project with such a route can
 see one more endpoint, open or protected as its call says.
 
+**After v1.23.2: a header is a credential header by the words of its name.** A handler that read a
+header and refused without it counted as checking a credential when the header's name held `key`,
+`token`, `secret` or `auth` anywhere, so `x-author`, `x-monkey`, `x-keyboard-layout`, `x-tokenizer`
+and `x-secretary` each counted. That held for a JavaScript header named in place or by a constant,
+Go's `r.Header.Get(...)`, and a FastAPI `Header()` parameter, and a property such as
+`req.headers.authorizationHint` counted as `req.headers.authorization` does. A header now counts when one of the
+words of its name is a credential word, alone or run together after a word such as `api`
+(`x-api-key`, `XApiKey`, `x-apikey`, `x-access-token`, `x-oauthtoken`), so a route credited only
+by such a name is now reported open. A name whose credential word is run into a word that is not
+such a prefix no longer counts, nor does a name in capitals with nothing to split it at: in
+JavaScript `req.get('x-licensekey')` and in Go `r.Header.Get("XAPIKEY")` name no credential, where
+`x-api-key` and `X-API-KEY` do; and a FastAPI parameter such as `xapikey` no longer counts, where
+`x_api_key` and `api_key` do. A CSRF token's header no longer counts in any spelling
+(`x-csrf-token`, `X-CSRFToken`, `x-xsrftoken`, a FastAPI `csrf_token`): it proves the request came
+from the site's own page, not who sent it, so a route whose only check was one is now reported open.
+Measured on the calibration projects and this project's controls: no route is read differently, and
+no finding or verdict moves.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
