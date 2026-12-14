@@ -1995,6 +1995,18 @@ whose own arguments are strings (`passport.authenticate('jwt')`, `auth('admin')`
 calibration projects and this project's controls: no route is read differently, and no finding or
 verdict moves.
 
+**After v1.23.2: every method of an Express chained route is read.** In
+`router.route(path).get(...).post(...)`, the chain was read to its first `;` before a `)`, so a
+handler written `req => { ...; }`, or a `;` in a string among the arguments, ended it: the route was
+neither checked nor listed as unread, and any method after it was dropped. A chain with `.head` or
+`.options` among its methods stopped there the same way. Each method's call is now read to its own
+closing parenthesis. Measured on the calibration projects: express reads 255 routes, not 251, the
+four new ones open and all in its tests; juice-shop reads 265, not 250, and 200 are open, not 185:
+twelve are in its `codefixes` snippets, and three in `server.ts` are the `put` and `delete` of
+`app.route('/api/Users/:id')` and the `delete` of `app.route('/api/Hints/:id')`, read as the same
+calls written `app.delete(path, security.denyAll())` already are. A project with such a route can
+see one more endpoint, open or protected as its call says.
+
 **After v1.23.2: a header is a credential header by the words of its name.** A handler that read a
 header and refused without it counted as checking a credential when the header's name held `key`,
 `token`, `secret` or `auth` anywhere, so `x-author`, `x-monkey`, `x-keyboard-layout`, `x-tokenizer`

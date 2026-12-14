@@ -851,8 +851,11 @@ const JS_FASTIFY_ROUTE_RE = /\.\s*route\s*\(\s*\{([\s\S]{0,600}?)\}\s*\)/g;
 // Express's chained form: `.route(PATH).get(handler).post(requireAuth, handler)`. Distinct
 // from Fastify's `.route(` by taking a string rather than an object, and easy to miss entirely --
 // the chained verbs carry no path of their own, so JS_ROUTE_RE never sees them.
-const JS_CHAIN_ROUTE_RE = /\.\s*route\s*\(\s*(['"`])(\/[^'"`]*)\1\s*\)((?:\s*\.\s*(?:get|post|put|patch|delete|all)\s*\([^;]*?\))+)/g;
-const JS_CHAIN_VERB_RE = /\.\s*(get|post|put|patch|delete|all)\s*\(([^)]*)\)/g;
+const JS_CHAIN_ROUTE_RE = /\.\s*route\s*\(\s*(['"`])(\/[^'"`]*)\1\s*\)/g;
+// One link of the chain, read from where the last one closed (comments are blanked by then). Each
+// call is then read to its own closing parenthesis (callArgs), so a handler's body -- its `;`, its
+// `)` -- is inside the call it belongs to and does not end the chain.
+const JS_CHAIN_VERB_HEAD = /\s*\.\s*(get|post|put|patch|delete|all|head|options)\s*\(/y;
 
 // NestJS controller methods. The path is optional -- a bare Post decorator with no argument means
 // the controller's own base path --
@@ -1653,29 +1656,32 @@ const jsAdapter = {
     while ((m = JS_CHAIN_ROUTE_RE.exec(text))) {
       if (quoted(m.index)) continue;
       const route = m[2];
-      const chain = m[3];
       const line = lineAt(m.index);
-      // The chain group is the trailing capture, so its offset is fixed from the match's end --
-      // needed because JS_CHAIN_VERB_RE reads a substring while inline bodies must be brace-matched
-      // against the real file. Its `[^)]*` argument capture also stops at the first `)`, which an
-      // inline arrow's own parameter list supplies, so `context` alone cannot see an inline guard.
-      const chainStart = m.index + m[0].length - chain.length;
-      JS_CHAIN_VERB_RE.lastIndex = 0;
+      const object = /([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1];
+      let at = m.index + m[0].length;
       let v;
-      while ((v = JS_CHAIN_VERB_RE.exec(chain))) {
+      for (JS_CHAIN_VERB_HEAD.lastIndex = at; (v = JS_CHAIN_VERB_HEAD.exec(text)); JS_CHAIN_VERB_HEAD.lastIndex = at) {
+        const open = v.index + v[0].length - 1;
+        const args = callArgs(text, open);
+        // A call that never closes is still a route: it is judged from its first lines, as an
+        // unclosed `app.get(` is, rather than dropped, and the chain ends with it.
+        const inner = args === null ? text.slice(open + 1, open + 301) : args;
+        // Less its inline functions: what the call names before and around its handler.
+        const context = withoutInlineFunctions(inner, { express }).slice(0, 300).split("\n").slice(0, 4).join("\n");
         // Each verb carries its own middleware list, so they are judged separately -- the whole
         // point of this check is that `.get(handler).post(requireAuth, handler)` is a gap.
         out.push({
           method: v[1].toUpperCase(),
           route,
-          declaration: v[0],
-          // Less its inline functions: one written `req => {` has no `)` to stop `[^)]*` before its body.
-          context: withoutInlineFunctions(v[2], { express }),
-          inlineBodies: inlineHandlerBodies(text, chainStart + v.index, express),
+          declaration: text.slice(v.index, open + 1).trim(),
+          context,
+          inlineBodies: inlineHandlerBodies(text, v.index, express),
           line,
-          ...placed(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index),
-          ...(unplaced ? notPlaced(/([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, m.index - 80), m.index))?.[1], m.index) : {}),
+          ...placed(object, m.index),
+          ...(unplaced ? notPlaced(object, m.index) : {}),
         });
+        if (args === null) break;
+        at = open + args.length + 2;
       }
     }
 
