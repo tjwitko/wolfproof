@@ -2025,6 +2025,26 @@ from the site's own page, not who sent it, so a route whose only check was one i
 Measured on the calibration projects and this project's controls: no route is read differently, and
 no finding or verdict moves.
 
+**After v1.23.2: a Go route's middleware is read from its own registration call.** It was read
+from the three lines or 240 characters after the call, so a route took middleware from whatever
+followed: a handler declared on the next line that answered 401, the next route's middleware, or a
+comment. A route is now read as far as its call's closing parenthesis, over as many lines as the
+call takes, with comments, the contents of strings and the body of a `func` literal handler left
+out, so an auth word in a string argument (`withLog("requireAuth", h)`) no longer counts. On the
+calibration projects only gitea moves: 706 to 741 of 823 routes open, still blocked as before. Of
+the 35, 18 were credited by a neighbouring route's middleware, and 17 by the middleware written
+after the end of the group they close, which this check does not read as theirs. A `func` literal
+handler or middleware is judged by what its body does, and the Go check now reads gin's forms there
+as it reads net/http's: a credential header read with `c.GetHeader(...)`, refused with
+`c.AbortWithStatus(401)`, `AbortWithStatusJSON`, `AbortWithError`, or a 401 or 403 written with
+`c.JSON`, `c.String` or `c.Status` and `c.Abort()` in the same block. A literal with such a check
+counts as a credential checked in the handler; one without stays open. A Go handler's refusal is
+now read as code, so a status named only in a string or a comment, such as
+`log.Print(r.Header.Get("Authorization"), "http.StatusUnauthorized")`, no longer counts as a
+check, and a header read or a signature check only in a trailing comment
+(`if !isAdmin(r) { // was: r.Header.Get("Authorization")`) no longer counts either. No calibration
+route reads differently for any of these.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

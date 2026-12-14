@@ -177,6 +177,17 @@ nor does a Fastify `url: '/auth/reset'` or a `matches(/^bearer /)`.
 A middleware written in place as a conditional expression (`(req, res, next) => req.isAuthenticated()
 ? next() : res.sendStatus(401)`) is not read as a check, and its route is reported open.
 
+In Go, a route's own middleware is read from its registration call: the arguments after its path, as
+far as the call's closing parenthesis, over as many lines as the call takes
+(`http.Handle("/x", requireAuth(h))`, gin's `r.GET("/x", AuthRequired(), h)`, echo's
+`e.GET("/x", h, requireAuth)`). Nothing after the call is the route's: not the next route's
+middleware, not a handler declared below it. Comments and the contents of strings are not read, so
+`withLog("requireAuth", h)` names no middleware, and the body of a `func` literal
+passed as the handler is judged by the [rule for checks inside the handler](#authentication-checked-inside-the-handler),
+not read for a name. A router-wide `Use(...)` that names authentication counts for every route. A
+group's middleware written after the group's routes (`m.Group("/x", func() {...}, reqToken())`) is not
+read.
+
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its
 directory, and of the directories above it when `cascadeHooks: true`, as autoload applies them;
@@ -395,9 +406,16 @@ spelling (`x-csrf-token`, `X-CSRFToken`, `x-xsrftoken`, a FastAPI `csrf_token`):
 request came from the site's own page, not who sent it. The same holds for a header named in
 place and one named by a constant, and a header read as a property counts when the property is
 the whole name (`req.headers.authorization`, `req.headers.apiKey`, not
-`req.headers.authorizationHint`). A Go handler's `r.Header.Get(...)` is read by the same rule, with
-`signature` as a credential word too, and so is a FastAPI `Header()` parameter, whose words are
-`authorization`, `api_key`, `token`, `secret` and `credential`.
+`req.headers.authorizationHint`). A Go handler's `r.Header.Get(...)`, or gin's `c.GetHeader(...)`,
+is read by the same rule, with `signature` as a credential word too, and the handler must refuse:
+`http.StatusUnauthorized` or `http.StatusForbidden`, `WriteHeader(401)`, gin's
+`c.AbortWithStatus(401)`, `AbortWithStatusJSON` or `AbortWithError`, or a 401 or 403 written with
+`c.JSON`, `c.String` or `c.Status` and `c.Abort()` in the same block, not one in a branch and the
+other in another. A refusal is read as code: one named only in a string or a comment
+(`log.Print("http.StatusUnauthorized")`) refuses nothing, and a header read or a signature check
+only in a comment reads nothing. A `func` literal passed as a gin handler or middleware is read
+this way too. A FastAPI `Header()` parameter is read by the same rule, and its
+words are `authorization`, `api_key`, `token`, `secret` and `credential`.
 
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a
 check that is not one is the way this can be wrong in the dangerous direction. Not read: a check in a

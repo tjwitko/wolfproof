@@ -1812,19 +1812,34 @@ const goAdapter = {
     return routeHandlerBodies(r, all);
   },
 
+  // A route's context is its registration call's own arguments after the path: the handler and the
+  // middleware wrapped around it or chained before it, as far as the call's closing parenthesis.
+  // Comments and the contents of strings and runes are left out, and so is the body of a `func`
+  // literal handler, which is read as a handler body instead. Nothing after the call is the
+  // route's: not the handler declared below `main`, not the next route's middleware.
   routes(text) {
     const out = [];
+    let code = null;
     GO_ROUTE_RE.lastIndex = 0;
     let m;
     while ((m = GO_ROUTE_RE.exec(text))) {
+      code ??= goCode(text);
       const verb = m[2];
       const method = /^(HandleFunc|Handle)$/.test(verb) ? "ANY" : verb.toUpperCase();
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 240).split("\n").slice(0, 3).join("\n");
+      const from = m.index + m[0].length;
+      const open = m.index + m[0].indexOf("(");
+      const close = code.closeAt.get(open);
+      const lineEnd = text.indexOf("\n", from);
+      // The closing parenthesis is kept: the handler names are read up to it (routeHandlerNames).
+      const to = close === undefined ? (lineEnd === -1 ? text.length : lineEnd) : close + 1;
+      const { context, inlineBodies } = goCallContext(text, code, from, to);
+      const firstLine = text.slice(from, Math.min(lineEnd === -1 ? text.length : lineEnd, from + 240));
       out.push({
         method,
         route: m[3],
-        declaration: m[0] + tail.split("\n")[0],
-        context: tail,
+        declaration: m[0] + firstLine,
+        context,
+        inlineBodies,
         line: text.slice(0, m.index).split("\n").length,
       });
     }
@@ -1850,10 +1865,15 @@ const goAdapter = {
     // protected by a verified HMAC is the same defect as a near-miss suggestion naming the wrong
     // policy -- right verdict, wrong reason, and a reader who notices that learns to skim verdicts.
     for (const body of routeHandlerBodies(r, all)) {
-      if (GO_SIGNATURE_VERIFY.test(body) && GO_AUTH_REJECTION.test(body)) {
+      // The refusal is code, so it is read with comments and string contents blanked: a status
+      // named in a log message or a comment refuses nothing. The header's name is a string, so the
+      // read, and a signature verified, are judged with only the comments blanked.
+      const { masked, uncommented } = goCode(body);
+      const refuses = GO_AUTH_REJECTION.test(masked);
+      if (GO_SIGNATURE_VERIFY.test(uncommented) && refuses) {
         return "a verified request signature";
       }
-      if (goReadsCredentialHeader(body) && GO_AUTH_REJECTION.test(body)) {
+      if (goReadsCredentialHeader(uncommented) && refuses) {
         return "a credential checked in the handler";
       }
     }
@@ -1861,20 +1881,118 @@ const goAdapter = {
   },
 };
 
-// `r.Header.Get("Authorization")`, and the http.Status* constants a Go handler refuses with. A
-// value read is not a control until something acts on it, so both halves are required -- the same
-// rule the Python and JavaScript adapters already apply.
-const GO_HEADER_GET = /\bHeader\s*\.\s*Get\s*\(\s*"([^"]*)"\s*\)/gi;
+// `r.Header.Get("Authorization")`, or Gin's `c.GetHeader("Authorization")`, and the ways a Go
+// handler refuses: the http.Status* constants, `WriteHeader(401)`, Gin's `c.AbortWithStatus(401)`
+// and its JSON and error forms, or a 401 or 403 written with `c.JSON`, `c.String` or `c.Status` and
+// `c.Abort()` in the same block, before or after it. Between them may stand a closed pair of
+// braces, a value such as `gin.H{"error": "no"}`, but no lone brace that ends one block or opens
+// another, so a status in one branch and an abort in another do not pair. It is matched on the
+// masked body, where a brace in a string is blank. A value read is not a control until something acts on it, so both halves are
+// required -- the same rule the Python and JavaScript adapters already apply.
+const GO_HEADER_GET = /\b(?:Header\s*\.\s*Get|GetHeader)\s*\(\s*"([^"]*)"\s*\)/gi;
 const goReadsCredentialHeader = (body) =>
   [...body.matchAll(GO_HEADER_GET)].some((m) => namesACredential(m[1], `${JS_CREDENTIAL_HEADER_WORDS}|signature`));
 const GO_AUTH_REJECTION =
-  /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)/;
+  /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)|\bAbortWith(?:Status|StatusJSON|Error)\s*\(\s*(?:401|403)\b|\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b(?:[^{}]|\{[^{}]*\})*?\.\s*Abort\s*\(\s*\)|\.\s*Abort\s*\(\s*\)(?:[^{}]|\{[^{}]*\})*?\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b/;
 // `.Verify(` included because the HMAC itself is usually a call or two deeper -- the deliverable
 // that exposed this wrote `s.signer.Verify(body, signature, signingTime, s.sharedKey)` in the
 // handler and did the hmac work in another file. In Go a `.Verify(` call is signature or
 // certificate verification nearly without exception.
 const GO_SIGNATURE_VERIFY =
   /\bhmac\.(?:New|Equal)\s*\(|\bsubtle\.ConstantTimeCompare\s*\(|\b[Vv]erify(?:Signature)?\s*\(|\.\s*[Vv]erify\w*\s*\(/;
+
+/**
+ * A Go file read once for structure: `masked` has comments and string, raw string and rune contents
+ * blanked, positions and newlines kept; `uncommented` has only the comments blanked, for reading a
+ * `func` literal's body, where a string such as "Authorization" matters; `closeAt` maps
+ * each bracket that opens to the one that closes it. One pass, so a file with many routes, or an
+ * unclosed call, is read in linear time.
+ */
+const GO_PAIRS = { "(": ")", "[": "]", "{": "}" };
+
+function goCode(text) {
+  const masked = text.split("");
+  const uncommented = text.split("");
+  const blank = (a, b, comment = false) => {
+    for (let k = a; k < b; k++) {
+      if (masked[k] === "\n") continue;
+      masked[k] = " ";
+      if (comment) uncommented[k] = " ";
+    }
+  };
+  const closeAt = new Map();
+  const stack = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end === -1 ? text.length : end;
+      blank(i, stop, true);
+      i = stop;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      blank(i, stop, true);
+      i = stop;
+    } else if (c === "`") {
+      const end = text.indexOf("`", i + 1);
+      const stop = end === -1 ? text.length : end;
+      blank(i + 1, stop);
+      i = stop + 1;
+    } else if (c === '"' || c === "'") {
+      let k = i + 1;
+      while (k < text.length && text[k] !== c && text[k] !== "\n") k += text[k] === "\\" ? 2 : 1;
+      blank(i + 1, Math.min(k, text.length));
+      i = k + 1;
+    } else {
+      if (c === "(" || c === "[" || c === "{") stack.push(i);
+      else if (c === ")" || c === "]" || c === "}") {
+        // A bracket closed by one of another kind is left unclosed, so a call missing its `)` does
+        // not run on to the `}` of the function it is in.
+        const at = stack.pop();
+        if (at !== undefined && GO_PAIRS[text[at]] === c) closeAt.set(at, i);
+      }
+      i++;
+    }
+  }
+  return { masked: masked.join(""), uncommented: uncommented.join(""), closeAt };
+}
+
+// `func(w http.ResponseWriter, r *http.Request) {`, with an optional result: `error`, `(int, error)`.
+const GO_FUNC_LITERAL = /\bfunc\s*\(/g;
+const GO_RESULT = /^\s*(?:\([^(){}]{0,200}\)|[\w.*\[\] ]{0,200})\s*$/;
+
+/**
+ * The arguments between `from` and `to`, with comments, string, raw string and rune contents blanked
+ * and `func` literal bodies left out; the bodies apart. A string argument is data, so an auth word in
+ * one (`withLog("requireAuth", h)`) names no middleware.
+ */
+function goCallContext(text, code, from, to) {
+  const inlineBodies = [];
+  const keep = [];
+  const region = code.masked.slice(from, to);
+  let at = from;
+  GO_FUNC_LITERAL.lastIndex = 0;
+  let f;
+  while ((f = GO_FUNC_LITERAL.exec(region))) {
+    const paramsClose = code.closeAt.get(from + f.index + f[0].length - 1);
+    // Unclosed parameters are malformed, not the end of the call: a later literal is still one.
+    if (paramsClose === undefined || paramsClose >= to) continue;
+    const brace = region.indexOf("{", paramsClose + 1 - from);
+    const bodyClose = brace === -1 ? undefined : code.closeAt.get(from + brace);
+    if (bodyClose === undefined || bodyClose >= to || !GO_RESULT.test(region.slice(paramsClose + 1 - from, brace))) {
+      GO_FUNC_LITERAL.lastIndex = paramsClose + 1 - from;
+      continue;
+    }
+    keep.push(code.masked.slice(at, from + brace + 1), "}");
+    inlineBodies.push(code.uncommented.slice(from + brace, bodyClose + 1));
+    at = bodyClose + 1;
+    GO_FUNC_LITERAL.lastIndex = at - from;
+  }
+  keep.push(code.masked.slice(at, to));
+  return { context: keep.join(""), inlineBodies };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Java -- Spring MVC / Spring Security
