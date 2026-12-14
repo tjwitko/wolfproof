@@ -244,7 +244,7 @@ const nameWords = (name) =>
     .map((w) => w.toLowerCase());
 // Run together in front of a credential word: `apikey`, `accesstoken`, `clientsecret`.
 const CREDENTIAL_WORD_PREFIX =
-  "(?:access|admin|api|app|auth|bearer|client|id|internal|jwt|master|oauth|private|refresh|secret|service|session|shared|signing|user|webhook)?";
+  "(?:access|admin|api|app|auth|bearer|client|id|internal|jwt|master|oauth|private|refresh|secret|service|session|shared|signing|sso|user|webhook)?";
 
 /**
  * Whether a header's name names a credential: one of its words is one of `words`, alone, plural,

@@ -380,11 +380,14 @@ only logs or counts the word (`log.warn('unauthorized')`).
 A header is a credential header by the words of its name, split at `-`, `_`, `.` and capitals,
 an acronym ending before the next word's capital (`X-CSRFToken` reads `x`, `csrf`, `token`): one
 of them is `authorization`, `auth`, `key`, `token` or `secret`, alone, plural, numbered or run
-together after a word such as `api`, `access` or `oauth` (`x-api-key`, `XApiKey`, `x-apikey`,
-`x-auth-token`, `x-access-token`, `x-oauthtoken`). A credential word inside a longer word does not
-count: `x-author`, `x-tokenizer` and `x-monkey` name no credential. Nor does one run together after
-a word that is not such a prefix, or a name in capitals with nothing to split it at, which is one
-word: `x-licensekey` and `XAPIKEY` name no credential in JavaScript or in Go (`X-API-KEY` does). The same holds for a header named in
+together after a word such as `api`, `access`, `oauth` or `sso` (`x-api-key`, `XApiKey`,
+`x-apikey`, `x-auth-token`, `x-access-token`, `x-oauthtoken`). A credential word inside a longer
+word does not count: `x-author`, `x-tokenizer` and `x-monkey` name no credential. Nor does one run
+together after a word that is not such a prefix, or a name in capitals with nothing to split it at,
+which is one word: `x-licensekey` and `XAPIKEY` name no credential in JavaScript or in Go
+(`X-API-KEY` does). Node gives header names in lower case, so this is the form a JavaScript handler
+usually reads: `req.headers['x-ssotoken']` counts, and `req.headers['x-csrftoken']` does not, since
+a CSRF token proves no caller's identity and `csrf` is not a prefix. The same holds for a header named in
 place and one named by a constant, and a header read as a property counts when the property is
 the whole name (`req.headers.authorization`, `req.headers.apiKey`, not
 `req.headers.authorizationHint`). A Go handler's `r.Header.Get(...)` is read by the same rule, with

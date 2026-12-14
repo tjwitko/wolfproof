@@ -2006,7 +2006,8 @@ words of its name is a credential word, alone or run together after a word such 
 by such a name is now reported open. A name whose credential word is run into a word that is not
 such a prefix no longer counts, nor does a name in capitals with nothing to split it at: in
 JavaScript `req.get('x-licensekey')` and in Go `r.Header.Get("XAPIKEY")` name no credential, where
-`x-api-key` and `X-API-KEY` do; and a FastAPI parameter such as `xapikey` no longer counts, where
+`x-api-key` and `X-API-KEY` do; `x-csrftoken` and `x-xsrftoken`, in the lower case Node gives
+header names, no longer count, where `x-ssotoken` does; and a FastAPI parameter such as `xapikey` no longer counts, where
 `x_api_key` and `api_key` do. Measured on the
 calibration projects and this project's controls: no route is read differently, and no finding or
 verdict moves.

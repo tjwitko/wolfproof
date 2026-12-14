@@ -47,6 +47,8 @@ const py = (p) =>
 const CREDENTIALS = ["authorization", "Authorization", "proxy-authorization", "x-api-key", "X-API-KEY", "X-Api-Key", "api-key",
   "x-apikey", "XApiKey", "x-auth", "x-auth-token", "x-auth-user", "x-access-token", "x-accesstoken", "x-user-token",
   "x-client-secret", "x-csrf-token", "x-api-keys", "x-oauthtoken", "x-oauth-token",
+  // Node gives header names in lower case: an SSO token run into its word still counts.
+  "x-ssotoken",
   // An acronym run into the next word ends before that word's capital.
   "X-CSRFToken", "X-SSOToken"];
 const NOT_CREDENTIALS = ["x-author", "x-author-name", "x-authority", "x-monkey", "x-keyboard-layout", "x-keycloak-realm",
@@ -54,6 +56,9 @@ const NOT_CREDENTIALS = ["x-author", "x-author-name", "x-authority", "x-monkey",
   // A credential word run into a word that is not one of the prefixes, or a name in capitals with
   // nothing to split it at, is one word that is not a credential word.
   "x-licensekey", "x-devkey", "XAPIKEY",
+  // A CSRF token proves no caller's identity, so csrf and xsrf are not prefixes: run together in
+  // lower case, as Node gives the name, the header is one word that is not a credential word.
+  "x-csrftoken", "x-xsrftoken",
   // A capital run into a longer word is not split off as a credential word.
   "XTokenizer", "XAuthor", "X-TOKENizer"];
 
@@ -108,8 +113,8 @@ test("a FastAPI header parameter counts when a word of its name is a credential"
 
 test("a name is split into its words at separators and at capitals", () => {
   const words = "key|token|secret|auth|authn|authz|authorization|authentication";
-  for (const n of ["X-API-Key", "x_api_key", "XApiKey", "apiKey", "x.api.key", "x api key", "sessionToken", "Token2", "v2Token", "oauthtoken", "X-CSRFToken", "SSOToken"]) {
+  for (const n of ["X-API-Key", "x_api_key", "XApiKey", "apiKey", "x.api.key", "x api key", "sessionToken", "Token2", "v2Token", "oauthtoken", "X-CSRFToken", "SSOToken", "ssotoken"]) {
     assert.ok(namesACredential(n, words), n);
   }
-  for (const n of ["Tokenizer", "keyboard", "authorName", "x-hockey", "secretary", "licensekey", "XAPIKEY"]) assert.ok(!namesACredential(n, words), n);
+  for (const n of ["Tokenizer", "keyboard", "authorName", "x-hockey", "secretary", "licensekey", "XAPIKEY", "csrftoken", "xsrftoken"]) assert.ok(!namesACredential(n, words), n);
 });
