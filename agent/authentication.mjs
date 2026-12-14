@@ -233,17 +233,18 @@ const PY_AUTH_DEPENDENCY =
 const PY_HEADER_PARAM = /\b(\w+)\s*:[^,)=]*=\s*Header\s*\(/gi;
 const PY_CREDENTIAL_HEADER_WORDS = "api-?key|token|secret|credential|authorization";
 
-// A header's or parameter's name, in its words: split at `-`, `_`, `.` and space, and before a capital
-// that follows a lower-case letter or a digit, then lower-cased. `X-API-Key`, `x_api_key` and `XApiKey`
-// each read x, api, key.
+// A header's or parameter's name, in its words: split at `-`, `_`, `.` and space, before a capital
+// that follows a lower-case letter or a digit, and before the last capital of a run of capitals
+// that a lower-case letter follows, then lower-cased. `X-API-Key`, `x_api_key` and `XApiKey` each
+// read x, api, key, and `X-CSRFToken` reads x, csrf, token.
 const nameWords = (name) =>
   name
-    .split(/[-_.\s]+|(?<=[a-z0-9])(?=[A-Z])/)
+    .split(/[-_.\s]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/)
     .filter(Boolean)
     .map((w) => w.toLowerCase());
 // Run together in front of a credential word: `apikey`, `accesstoken`, `clientsecret`.
 const CREDENTIAL_WORD_PREFIX =
-  "(?:access|admin|api|app|auth|bearer|client|id|internal|jwt|master|private|refresh|secret|service|session|shared|signing|user|webhook)?";
+  "(?:access|admin|api|app|auth|bearer|client|id|internal|jwt|master|oauth|private|refresh|secret|service|session|shared|signing|user|webhook)?";
 
 /**
  * Whether a header's name names a credential: one of its words is one of `words`, alone, plural,
