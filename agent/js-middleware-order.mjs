@@ -197,7 +197,7 @@ export function callArgs(text, open) {
 // checked.
 const JS_KEYWORD_BEFORE_EXPRESSION = /^(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/;
 
-export function jsStringSpans(text, comments = null) {
+export function jsStringSpans(text, comments = null, regexes = null) {
   const spans = [];
   const n = text.length;
   const interpolations = []; // the brace depth outside each open `${`
@@ -244,6 +244,7 @@ export function jsStringSpans(text, comments = null) {
         else if (text[j] === "/" && !inClass) break;
       }
       if (j < n && text[j] === "/") {
+        if (regexes) regexes.push([i + 1, j]);
         i = j + 1;
         while (i < n && /[a-z]/i.test(text[i])) i++;
         valueBefore = true;

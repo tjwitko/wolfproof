@@ -1980,6 +1980,21 @@ moves. None of the task files in this repository is read differently.
 
 ### After v1.23.2
 
+**After v1.23.2: a JavaScript route's middleware is read in the order its arguments run, and not
+from strings or regular expressions.** A name that reads as authentication counted wherever it stood among a route's
+arguments. Two places it counted are ones where it protects nothing. After an inline handler that
+cannot pass the request on, `app.delete('/users/:id', async (req, res) => {...}, requireAuth)`, the
+middleware never runs; the same held for a check written in a function after the handler, and for a
+handler passed through a wrapper such as `asyncHandler(...)`, and for an Express handler that
+hands the request to a controller, `(req, res) => controller.remove(req, res)`. And in a string or a regular
+expression, such as another middleware's option (`cors({ origin: 'requireAuth' })`), a header a
+validator names (`header('authorization')`) or the path of a Fastify
+`route({ url: '/auth/reset', ... })`, the word names no middleware. Such a route was reported protected and is now reported open. A middleware
+written before the handler, or after a function that calls `next`, counts as before, as does one
+whose own arguments are strings (`passport.authenticate('jwt')`, `auth('admin')`). Measured on the
+calibration projects and this project's controls: no route is read differently, and no finding or
+verdict moves.
+
 **After v1.23.2: every method of an Express chained route is read.** In
 `router.route(path).get(...).post(...)`, the chain was read to its first `;` before a `)`, so a
 handler written `req => { ...; }`, or a `;` in a string among the arguments, ended it: the route was
