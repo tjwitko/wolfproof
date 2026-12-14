@@ -3044,6 +3044,10 @@ const GO_CONTEXT_CASES = [
   ["a string holding a parenthesis", GO_NET('func main() { http.Handle("/x", wrap(")", h)) }\nfunc g() { requireAuth() }\n'), { "ANY /x": null }],
   ["a raw string holding a parenthesis", GO_NET('func main() { http.Handle("/x", wrap(`)`, h)) }\nfunc g() { requireAuth() }\n'), { "ANY /x": null }],
   ["a rune holding a parenthesis", GO_NET("func main() { http.Handle(\"/x\", wrap(')', h)) }\nfunc g() { requireAuth() }\n"), { "ANY /x": null }],
+  // A string argument is data: an auth word in it names no middleware.
+  ["an auth word in a string argument", GO_NET('func main() { http.Handle("/x", withLog("requireAuth", h)) }\n'), { "ANY /x": null }],
+  ["an auth word in a raw string argument", GO_NET('func main() { http.Handle("/x", withLog(`requireAuth`, h)) }\n'), { "ANY /x": null }],
+  ["an auth word in a rune and a string, before the handler", GO_GIN('\tr.GET("/x", tag(\'a\', "AuthRequired()"), list)'), { "GET /x": null }],
   ["a string holding an escaped quote, then the call's end", GO_NET('func main() { http.Handle("/x", wrap("\\"", h)); requireAuth() }\n'), { "ANY /x": null }],
   // A function type with no body is not a handler: the braces after it are a struct literal's.
   ["a function type, then middleware in a struct literal", GO_NET('func main() { http.Handle("/x", adapt(func(http.Handler) http.Handler(nil), Config{Wrap: requireAuth}, h)) }\n'), { "ANY /x": "middleware in the route\'s chain" }],

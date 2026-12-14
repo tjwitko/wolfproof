@@ -177,7 +177,8 @@ In Go, a route's own middleware is read from its registration call: the argument
 far as the call's closing parenthesis, over as many lines as the call takes
 (`http.Handle("/x", requireAuth(h))`, gin's `r.GET("/x", AuthRequired(), h)`, echo's
 `e.GET("/x", h, requireAuth)`). Nothing after the call is the route's: not the next route's
-middleware, not a handler declared below it. Comments are not read, and the body of a `func` literal
+middleware, not a handler declared below it. Comments and the contents of strings are not read, so
+`withLog("requireAuth", h)` names no middleware, and the body of a `func` literal
 passed as the handler is judged by the [rule for checks inside the handler](#authentication-checked-inside-the-handler),
 not read for a name. A router-wide `Use(...)` that names authentication counts for every route. A
 group's middleware written after the group's routes (`m.Group("/x", func() {...}, reqToken())`) is not

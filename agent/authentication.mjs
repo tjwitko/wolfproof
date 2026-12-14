@@ -1777,9 +1777,9 @@ const goAdapter = {
 
   // A route's context is its registration call's own arguments after the path: the handler and the
   // middleware wrapped around it or chained before it, as far as the call's closing parenthesis.
-  // Comments are left out, and so is the body of a `func` literal handler, which is read as a handler
-  // body instead. Nothing after the call is the route's: not the handler declared below `main`, not
-  // the next route's middleware.
+  // Comments and the contents of strings and runes are left out, and so is the body of a `func`
+  // literal handler, which is read as a handler body instead. Nothing after the call is the
+  // route's: not the handler declared below `main`, not the next route's middleware.
   routes(text) {
     const out = [];
     let code = null;
@@ -1855,7 +1855,7 @@ const GO_SIGNATURE_VERIFY =
 
 /**
  * A Go file read once for structure: `masked` has comments and string, raw string and rune contents
- * blanked, positions and newlines kept; `uncommented` has only the comments blanked; `closeAt` maps
+ * blanked, positions and newlines kept; `closeAt` maps
  * each bracket that opens to the one that closes it. One pass, so a file with many routes, or an
  * unclosed call, is read in linear time.
  */
@@ -1863,13 +1863,8 @@ const GO_PAIRS = { "(": ")", "[": "]", "{": "}" };
 
 function goCode(text) {
   const masked = text.split("");
-  const uncommented = text.split("");
-  const blank = (a, b, also) => {
-    for (let k = a; k < b; k++) {
-      if (masked[k] === "\n") continue;
-      masked[k] = " ";
-      if (also) uncommented[k] = " ";
-    }
+  const blank = (a, b) => {
+    for (let k = a; k < b; k++) if (masked[k] !== "\n") masked[k] = " ";
   };
   const closeAt = new Map();
   const stack = [];
@@ -1879,22 +1874,22 @@ function goCode(text) {
     if (c === "/" && text[i + 1] === "/") {
       const end = text.indexOf("\n", i);
       const stop = end === -1 ? text.length : end;
-      blank(i, stop, true);
+      blank(i, stop);
       i = stop;
     } else if (c === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
       const stop = end === -1 ? text.length : end + 2;
-      blank(i, stop, true);
+      blank(i, stop);
       i = stop;
     } else if (c === "`") {
       const end = text.indexOf("`", i + 1);
       const stop = end === -1 ? text.length : end;
-      blank(i + 1, stop, false);
+      blank(i + 1, stop);
       i = stop + 1;
     } else if (c === '"' || c === "'") {
       let k = i + 1;
       while (k < text.length && text[k] !== c && text[k] !== "\n") k += text[k] === "\\" ? 2 : 1;
-      blank(i + 1, Math.min(k, text.length), false);
+      blank(i + 1, Math.min(k, text.length));
       i = k + 1;
     } else {
       if (c === "(" || c === "[" || c === "{") stack.push(i);
@@ -1907,14 +1902,18 @@ function goCode(text) {
       i++;
     }
   }
-  return { masked: masked.join(""), uncommented: uncommented.join(""), closeAt };
+  return { masked: masked.join(""), closeAt };
 }
 
 // `func(w http.ResponseWriter, r *http.Request) {`, with an optional result: `error`, `(int, error)`.
 const GO_FUNC_LITERAL = /\bfunc\s*\(/g;
 const GO_RESULT = /^\s*(?:\([^(){}]{0,200}\)|[\w.*\[\] ]{0,200})\s*$/;
 
-/** The arguments between `from` and `to`, comments and `func` literal bodies left out; the bodies apart. */
+/**
+ * The arguments between `from` and `to`, with comments, string, raw string and rune contents blanked
+ * and `func` literal bodies left out; the bodies apart. A string argument is data, so an auth word in
+ * one (`withLog("requireAuth", h)`) names no middleware.
+ */
 function goCallContext(text, code, from, to) {
   const inlineBodies = [];
   const keep = [];
@@ -1931,12 +1930,12 @@ function goCallContext(text, code, from, to) {
       GO_FUNC_LITERAL.lastIndex = paramsClose + 1 - from;
       continue;
     }
-    keep.push(code.uncommented.slice(at, from + brace + 1), "}");
+    keep.push(code.masked.slice(at, from + brace + 1), "}");
     inlineBodies.push(text.slice(from + brace, bodyClose + 1));
     at = bodyClose + 1;
     GO_FUNC_LITERAL.lastIndex = at - from;
   }
-  keep.push(code.uncommented.slice(at, to));
+  keep.push(code.masked.slice(at, to));
   return { context: keep.join(""), inlineBodies };
 }
 
