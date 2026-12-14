@@ -144,7 +144,11 @@ instance, before it: in the route's own file, or in the file that creates the in
 are not followed, so a `.use` on the instance a plugin is registered on does not count for the
 plugin's routes. A `.use` on any other app, object or instance counts for none of these routes. A
 route's own middleware is read between its path
-and the end of its call, never from the line after it. A comment or a regular expression in a
+and the end of its call, never from the line after it. In Express's chained form,
+`router.route(path).get(...).post(...)`, each method's call is read to its own closing parenthesis,
+whatever its arguments hold, and each method is judged by what its own call names; `.head` and
+`.options` are methods there as `.get` is. A call that never closes is judged from its first lines
+and ends the chain. A comment or a regular expression in a
 route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing. In JavaScript and
 TypeScript a comment is not code wherever it starts on its line: `setupRoutes(); // app.use(requireAuth)`
 registers nothing, and nor does a `.use` in a block comment opened after code, while a `//` in a
