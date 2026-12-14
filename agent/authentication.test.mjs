@@ -364,6 +364,58 @@ test("express: every method of a chained route is read, whatever its call holds"
   }
 });
 
+// A chained method's arguments run in order, as app.delete's do. In Express a handler that takes
+// (req, res) cannot pass the request on, so middleware written after it never runs. In Koa the
+// second parameter is next, so the middleware after it does.
+test("a chained method's middleware after an inline handler counts only where the handler can pass it on", () => {
+  const EXPRESS = "const express = require('express');\nconst router = express.Router();\n";
+  const KOA = "const Router = require('@koa/router');\nconst router = new Router();\n";
+  const KEYED_HANDLER =
+    "async (req, res) => {\n  const given = Buffer.from(req.get('x-api-key') || '');\n" +
+    "  if (given.length !== KEY.length || !crypto.timingSafeEqual(given, KEY)) return res.status(401).end();\n" +
+    "  res.json(await db.users.delete(req.params.id));\n}";
+  const shapes = {
+    "Express, the handler first": [
+      EXPRESS + "router.route('/users/:id').delete(async (req, res) => { await db.users.delete(req.params.id); res.sendStatus(204); }, requireAuth);\n",
+      { "DELETE /users/:id": null },
+    ],
+    "Express, a second method with the handler first": [
+      EXPRESS + "router.route('/users/:id').get(requireAuth, show).delete((req, res) => { res.end(); }, requireAuth);\n",
+      { "GET /users/:id": "route middleware", "DELETE /users/:id": null },
+    ],
+    "Express, the middleware first": [
+      EXPRESS + "router.route('/users/:id').delete(requireAuth, async (req, res) => { res.end(); });\n",
+      { "DELETE /users/:id": "route middleware" },
+    ],
+    "Koa, a function that calls next first": [
+      KOA + "router.route('/users/:id').delete(async (ctx, next) => { await next(); }, requireAuth);\n",
+      { "DELETE /users/:id": "route middleware" },
+    ],
+    "Koa, a function that hands next on first": [
+      KOA + "router.route('/users/:id').delete((ctx, next) => audit(ctx, next), requireAuth);\n",
+      { "DELETE /users/:id": "route middleware" },
+    ],
+    "Express, a function that hands the response on first": [
+      EXPRESS + "router.route('/users/:id').delete((req, res) => ctrl.remove(req, res), requireAuth);\n",
+      { "DELETE /users/:id": null },
+    ],
+    // The check in the second function is read only where the first can pass the request to it.
+    // It is written with Express's response helpers because those are what the handler rule reads.
+    "Koa, a check in a function after one that hands next on": [
+      KOA + "router.route('/users/:id').delete((ctx, next) => audit(ctx, next), " + KEYED_HANDLER + ");\n",
+      { "DELETE /users/:id": "a credential checked in the handler" },
+    ],
+    "Express, a check in a function after one that hands the response on": [
+      EXPRESS + "router.route('/users/:id').delete((req, res) => ctrl.remove(req, res), " + KEYED_HANDLER + ");\n",
+      { "DELETE /users/:id": null },
+    ],
+  };
+  for (const [name, [src, expected]] of Object.entries(shapes)) {
+    const got = routesOf(run({ "src/routes.js": src }, checkAuthentication));
+    assert.deepEqual(got, expected, name);
+  }
+});
+
 test("express: a chained method's call is read within the bounds app.post's is", () => {
   // Middleware five lines into a call is past what either form reads; both say the same.
   const args = "\n  a,\n  b,\n  c,\n  d,\n  requireAuth,\n  create)";
