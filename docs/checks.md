@@ -184,9 +184,8 @@ far as the call's closing parenthesis, over as many lines as the call takes
 middleware, not a handler declared below it. Comments and the contents of strings are not read, so
 `withLog("requireAuth", h)` names no middleware, and the body of a `func` literal
 passed as the handler is judged by the [rule for checks inside the handler](#authentication-checked-inside-the-handler),
-not read for a name. A router-wide `Use(...)` that names authentication counts for every route. A
-group's middleware written after the group's routes (`m.Group("/x", func() {...}, reqToken())`) is not
-read.
+not read for a name. A group's middleware written after the group's routes
+(`m.Group("/x", func() {...}, reqToken())`) is not read.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its
