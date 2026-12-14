@@ -156,6 +156,16 @@ Fastify `preHandler`, `onRequest` or `preValidation` option is the route's hook,
 A middleware written in place as a conditional expression (`(req, res, next) => req.isAuthenticated()
 ? next() : res.sendStatus(401)`) is not read as a check, and its route is reported open.
 
+In Go, a route's own middleware is read from its registration call: the arguments after its path, as
+far as the call's closing parenthesis, over as many lines as the call takes
+(`http.Handle("/x", requireAuth(h))`, gin's `r.GET("/x", AuthRequired(), h)`, echo's
+`e.GET("/x", h, requireAuth)`). Nothing after the call is the route's: not the next route's
+middleware, not a handler declared below it. Comments are not read, and the body of a `func` literal
+passed as the handler is judged by the [rule for checks inside the handler](#authentication-checked-inside-the-handler),
+not read for a name. A router-wide `Use(...)` that names authentication counts for every route. A
+group's middleware written after the group's routes (`m.Group("/x", func() {...}, reqToken())`) is not
+read.
+
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its
 directory, and of the directories above it when `cascadeHooks: true`, as autoload applies them;

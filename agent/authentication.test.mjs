@@ -3025,6 +3025,50 @@ test("a Go handler that reads a credential and never refuses is not protected", 
   assert.match(failures.join(" "), /\/lookup/);
 });
 
+// A Go route's middleware is what its registration call names after the path, up to the call's
+// closing parenthesis: not the handler declared below `main`, not the next route's middleware, not
+// a comment. A `func` literal's body is read as the handler, not as middleware.
+const GO_NET = (body) => `package main\n\nimport "net/http"\n\n${body}`;
+const GO_GIN = (body) => `package main\n\nimport "github.com/gin-gonic/gin"\n\nfunc main() {\n\tr := gin.Default()\n${body}\n}\n`;
+const GO_ECHO = (body) => `package main\n\nimport "github.com/labstack/echo/v4"\n\nfunc main() {\n\te := echo.New()\n${body}\n}\n`;
+const GO_CONTEXT_CASES = [
+  ["the handler declared below main, refusing in its first lines", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\thttp.Error(w, "no", http.StatusUnauthorized)\n}\n'), { "ANY /x": null }],
+  ["the next route's middleware", GO_NET('func main() {\n\thttp.HandleFunc("/open", open)\n\thttp.Handle("/admin", requireAuth(admin))\n}\n'), { "ANY /open": null, "ANY /admin": "middleware in the route's chain" }],
+  ["a comment after the call", GO_NET('func main() {\n\thttp.HandleFunc("/x", h) // requireAuth comes later\n}\n'), { "ANY /x": null }],
+  ["a line comment inside the call", GO_NET('func main() {\n\thttp.HandleFunc("/x", // requireAuth\n\t\th)\n}\n'), { "ANY /x": null }],
+  ["a comment inside the call", GO_NET('func main() {\n\thttp.HandleFunc("/x", /* requireAuth */ h)\n}\n'), { "ANY /x": null }],
+  ["a route's path naming a credential, on the next line", GO_NET('func main() {\n\thttp.HandleFunc("/x", h)\n\thttp.HandleFunc("/access_tokens", tokens)\n}\n'), { "ANY /x": null, "ANY /access_tokens": null }],
+  ["a call missing its parenthesis, inside a function", GO_NET('func main() {\n\thttp.HandleFunc("/x", h\n\trequireAuth()\n}\n'), { "ANY /x": null }],
+  ["a func literal that answers 401 without reading a credential", GO_NET('func main() {\n\thttp.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {\n\t\tw.WriteHeader(http.StatusUnauthorized)\n\t})\n}\n'), { "ANY /x": null }],
+  ["an Echo func literal with a result, answering 401", GO_ECHO('\te.GET("/x", func(c echo.Context) error {\n\t\treturn c.NoContent(http.StatusUnauthorized)\n\t})'), { "GET /x": null }],
+  ["a string holding a parenthesis", GO_NET('func main() { http.Handle("/x", wrap(")", h)) }\nfunc g() { requireAuth() }\n'), { "ANY /x": null }],
+  ["a raw string holding a parenthesis", GO_NET('func main() { http.Handle("/x", wrap(`)`, h)) }\nfunc g() { requireAuth() }\n'), { "ANY /x": null }],
+  ["a rune holding a parenthesis", GO_NET("func main() { http.Handle(\"/x\", wrap(')', h)) }\nfunc g() { requireAuth() }\n"), { "ANY /x": null }],
+  ["a string holding an escaped quote, then the call's end", GO_NET('func main() { http.Handle("/x", wrap("\\"", h)); requireAuth() }\n'), { "ANY /x": null }],
+  // A function type with no body is not a handler: the braces after it are a struct literal's.
+  ["a function type, then middleware in a struct literal", GO_NET('func main() { http.Handle("/x", adapt(func(http.Handler) http.Handler(nil), Config{Wrap: requireAuth}, h)) }\n'), { "ANY /x": "middleware in the route\'s chain" }],
+  ["the handler wrapped in middleware", GO_NET('func main() { http.Handle("/x", requireAuth(h)) }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a string holding a parenthesis, before the middleware", GO_NET('func main() { http.Handle("/x", chain(")"), requireAuth(h)) }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a raw string holding a parenthesis, before the middleware", GO_NET('func main() { http.Handle("/x", chain(`)`), requireAuth(h)) }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a rune holding a parenthesis, before the middleware", GO_NET("func main() { http.Handle(\"/x\", chain(')'), requireAuth(h)) }\n"), { "ANY /x": "middleware in the route's chain" }],
+  ["a line comment holding a parenthesis, before the middleware", GO_NET('func main() {\n\thttp.Handle("/x", chain(), // see (b)\n\t\trequireAuth(h))\n}\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["Gin middleware in the chain", GO_GIN('\tr.GET("/x", AuthRequired(), list)'), { "GET /x": "middleware in the route's chain" }],
+  ["Gin middleware in a chain over three lines", GO_GIN('\tr.GET("/x",\n\t\tlogger(),\n\t\tcors(),\n\t\tAuthRequired(),\n\t\tlist)'), { "GET /x": "middleware in the route's chain" }],
+  ["Echo middleware after the handler", GO_ECHO('\te.GET("/x", list, middleware.JWT([]byte(k)))'), { "GET /x": "middleware in the route's chain" }],
+  ["Echo middleware after a func literal handler", GO_ECHO('\te.GET("/x", func(c echo.Context) error {\n\t\treturn nil\n\t}, requireAuth)'), { "GET /x": "middleware in the route's chain" }],
+  ["a func literal that looks up the Authorization header and refuses", GO_NET('func main() {\n\thttp.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {\n\t\tif _, ok := tokens.Lookup(r.Header.Get("Authorization")); !ok {\n\t\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\t\treturn\n\t\t}\n\t})\n}\n'), { "ANY /x": "a credential checked in the handler" }],
+];
+
+test("a Go route's middleware is read from its own registration call", () => {
+  const wrong = [];
+  for (const [name, src, want] of GO_CONTEXT_CASES) {
+    const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));
+    const got = Object.fromEntries(routes.map((r) => [`${r.method} ${r.route}`, r.protectedBy]));
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${name}: ${JSON.stringify(got)}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test("a Go health endpoint stays exempt", () => {
   const { failures } = run(GO_SERVER(GUARDED_WEBHOOK, GUARDED_LOOKUP), (d) => authenticationFailures(d));
   assert.doesNotMatch(failures.join(" "), /health/);

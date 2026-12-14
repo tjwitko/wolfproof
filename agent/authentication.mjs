@@ -1617,19 +1617,34 @@ const goAdapter = {
     return routeHandlerBodies(r, all);
   },
 
+  // A route's context is its registration call's own arguments after the path: the handler and the
+  // middleware wrapped around it or chained before it, as far as the call's closing parenthesis.
+  // Comments are left out, and so is the body of a `func` literal handler, which is read as a handler
+  // body instead. Nothing after the call is the route's: not the handler declared below `main`, not
+  // the next route's middleware.
   routes(text) {
     const out = [];
+    let code = null;
     GO_ROUTE_RE.lastIndex = 0;
     let m;
     while ((m = GO_ROUTE_RE.exec(text))) {
+      code ??= goCode(text);
       const verb = m[2];
       const method = /^(HandleFunc|Handle)$/.test(verb) ? "ANY" : verb.toUpperCase();
-      const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 240).split("\n").slice(0, 3).join("\n");
+      const from = m.index + m[0].length;
+      const open = m.index + m[0].indexOf("(");
+      const close = code.closeAt.get(open);
+      const lineEnd = text.indexOf("\n", from);
+      // The closing parenthesis is kept: the handler names are read up to it (routeHandlerNames).
+      const to = close === undefined ? (lineEnd === -1 ? text.length : lineEnd) : close + 1;
+      const { context, inlineBodies } = goCallContext(text, code, from, to);
+      const firstLine = text.slice(from, Math.min(lineEnd === -1 ? text.length : lineEnd, from + 240));
       out.push({
         method,
         route: m[3],
-        declaration: m[0] + tail.split("\n")[0],
-        context: tail,
+        declaration: m[0] + firstLine,
+        context,
+        inlineBodies,
         line: text.slice(0, m.index).split("\n").length,
       });
     }
@@ -1679,6 +1694,93 @@ const GO_AUTH_REJECTION =
 // certificate verification nearly without exception.
 const GO_SIGNATURE_VERIFY =
   /\bhmac\.(?:New|Equal)\s*\(|\bsubtle\.ConstantTimeCompare\s*\(|\b[Vv]erify(?:Signature)?\s*\(|\.\s*[Vv]erify\w*\s*\(/;
+
+/**
+ * A Go file read once for structure: `masked` has comments and string, raw string and rune contents
+ * blanked, positions and newlines kept; `uncommented` has only the comments blanked; `closeAt` maps
+ * each bracket that opens to the one that closes it. One pass, so a file with many routes, or an
+ * unclosed call, is read in linear time.
+ */
+const GO_PAIRS = { "(": ")", "[": "]", "{": "}" };
+
+function goCode(text) {
+  const masked = text.split("");
+  const uncommented = text.split("");
+  const blank = (a, b, also) => {
+    for (let k = a; k < b; k++) {
+      if (masked[k] === "\n") continue;
+      masked[k] = " ";
+      if (also) uncommented[k] = " ";
+    }
+  };
+  const closeAt = new Map();
+  const stack = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end === -1 ? text.length : end;
+      blank(i, stop, true);
+      i = stop;
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      blank(i, stop, true);
+      i = stop;
+    } else if (c === "`") {
+      const end = text.indexOf("`", i + 1);
+      const stop = end === -1 ? text.length : end;
+      blank(i + 1, stop, false);
+      i = stop + 1;
+    } else if (c === '"' || c === "'") {
+      let k = i + 1;
+      while (k < text.length && text[k] !== c && text[k] !== "\n") k += text[k] === "\\" ? 2 : 1;
+      blank(i + 1, Math.min(k, text.length), false);
+      i = k + 1;
+    } else {
+      if (c === "(" || c === "[" || c === "{") stack.push(i);
+      else if (c === ")" || c === "]" || c === "}") {
+        // A bracket closed by one of another kind is left unclosed, so a call missing its `)` does
+        // not run on to the `}` of the function it is in.
+        const at = stack.pop();
+        if (at !== undefined && GO_PAIRS[text[at]] === c) closeAt.set(at, i);
+      }
+      i++;
+    }
+  }
+  return { masked: masked.join(""), uncommented: uncommented.join(""), closeAt };
+}
+
+// `func(w http.ResponseWriter, r *http.Request) {`, with an optional result: `error`, `(int, error)`.
+const GO_FUNC_LITERAL = /\bfunc\s*\(/g;
+const GO_RESULT = /^\s*(?:\([^(){}]{0,200}\)|[\w.*\[\] ]{0,200})\s*$/;
+
+/** The arguments between `from` and `to`, comments and `func` literal bodies left out; the bodies apart. */
+function goCallContext(text, code, from, to) {
+  const inlineBodies = [];
+  const keep = [];
+  const region = code.masked.slice(from, to);
+  let at = from;
+  GO_FUNC_LITERAL.lastIndex = 0;
+  let f;
+  while ((f = GO_FUNC_LITERAL.exec(region))) {
+    const paramsClose = code.closeAt.get(from + f.index + f[0].length - 1);
+    if (paramsClose === undefined || paramsClose >= to) break;
+    const brace = region.indexOf("{", paramsClose + 1 - from);
+    const bodyClose = brace === -1 ? undefined : code.closeAt.get(from + brace);
+    if (bodyClose === undefined || bodyClose >= to || !GO_RESULT.test(region.slice(paramsClose + 1 - from, brace))) {
+      GO_FUNC_LITERAL.lastIndex = paramsClose + 1 - from;
+      continue;
+    }
+    keep.push(code.uncommented.slice(at, from + brace + 1), "}");
+    inlineBodies.push(text.slice(from + brace, bodyClose + 1));
+    at = bodyClose + 1;
+    GO_FUNC_LITERAL.lastIndex = at - from;
+  }
+  keep.push(code.uncommented.slice(at, to));
+  return { context: keep.join(""), inlineBodies };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Java -- Spring MVC / Spring Security

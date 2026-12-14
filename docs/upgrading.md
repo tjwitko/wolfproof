@@ -1978,6 +1978,17 @@ about them. A sentence about XML external entities is noted as getting an adviso
 changes only what the run says about the task text: no check switches on or off, and no verdict
 moves. None of the task files in this repository is read differently.
 
+### After v1.23.2
+
+**After v1.23.2: a Go route's middleware is read from its own registration call.** It was read
+from the three lines or 240 characters after the call, so a route took middleware from whatever
+followed: a handler declared on the next line that answered 401, the next route's middleware, or a
+comment. A route is now read as far as its call's closing parenthesis, over as many lines as the
+call takes, with comments, strings and the body of a `func` literal handler left out. On the
+calibration projects only gitea moves: 706 to 741 of 823 routes open, still blocked as before. Of
+the 35, 18 were credited by a neighbouring route's middleware, and 17 by the middleware written
+after the end of the group they close, which this check does not read as theirs.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
