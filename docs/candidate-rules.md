@@ -3274,6 +3274,82 @@ hedges them or leaves them open is not covered either. All five reproductions ar
 a note naming what `sast` does not check for. "Prevent SQL injection." is still covered. No verdict
 moves: this changes only what the run says about the task text.
 
+### 54. Middleware after a JavaScript route's handler, or named in a string, credited the route — fixed after v1.23.2
+
+A JavaScript route's middleware was any argument whose name read as authentication, wherever it
+stood. Two places protect nothing. A middleware written after an inline handler that ends the
+response never runs: `app.delete('/u/:id', async (req, res) => { ...; res.end(); }, requireAuth)`.
+And a word in a string is data, not middleware: `app.delete('/u/:id', cors({ origin: 'requireAuth' }), handler)`.
+
+**Measured** on v1.23.2, with the authentication check: `DELETE /u/:id` read as protected by route
+middleware with `requireAuth` after an arrow or `function` handler, after a handler that declares
+`next` and never calls it, after an expression-bodied handler, inside an array, and after a
+wrapped handler that ends the response; with an inline guard after the handler it read as "the
+caller checked in the handler". It read the same with the word only in a string: a `cors` origin,
+a header validator's name, a template string or a double-quoted string.
+
+**Fixed:** a route's arguments are read in the order they run. A middleware after a handler that
+cannot pass the request on does not count, and nothing inside a string or a regular expression
+names a middleware. All eleven reproductions read `DELETE /u/:id` as open. `requireAuth` written
+first, after an inline function that calls `next`, after a validator or configuration callback,
+inside a wrapper, or as `passport.authenticate('jwt')` or `auth('admin')`, still protects it, and
+so does an inline guard before the handler.
+
+### 55. A chained JavaScript route was dropped at its handler's first `;` — fixed after v1.23.2
+
+In `router.route(path).get(...).delete(...)`, each method's arguments were read only as far as the
+first `;` before a `)`. A handler written `req => { const id = req.params.id; return db.users.delete(id); }`
+ended the match, so the route was neither checked nor listed as unread, and a project whose other
+routes were protected passed with that route never mentioned.
+
+**Measured** on v1.23.2, with the authentication check: beside `app.get('/me', requireAuth, ...)`,
+`router.route('/users/:id').delete(req => { const id = req.params.id; return db.users.delete(id); })`
+gave the routes `GET /me` (protected) and nothing else, with nothing unread. Written `(req) =>`, or
+with no `;`, the same route was listed and read as open.
+
+**Fixed:** each method of a chain is read to its own closing parenthesis. The reproduction lists
+`DELETE /users/:id` as open in all three spellings. On the calibration projects, express reads 255
+routes, not 251, and juice-shop 265, not 250; the upgrade notes list them.
+
+### 56. A header counted as a credential when a credential word appeared anywhere in its name — fixed after v1.23.2
+
+A handler that read a header and refused a request without it counted as checking a credential
+when the header's name held `key`, `token`, `secret` or `auth` anywhere. So a check on a header
+that is no credential at all protected the route. This held for a JavaScript header named in place
+or by a constant, Go's `r.Header.Get(...)` and a FastAPI `Header()` parameter.
+
+**Measured** on v1.23.2, with the authentication check: `app.delete('/users/:id', async (req, res) => { if (!req.get('<h>')) return res.status(401).end(); ... })`
+read as "a credential checked in the handler" for `x-author`, `x-author-name`, `x-keyboard-layout`,
+`x-monkey`, `x-tokenizer` and `x-secretary`, as it does for `authorization`; `x-request-id` read as
+open. Go credited `x-author`, `x-monkey` and `x-tokenizer` the same way, and FastAPI `x_tokenizer`
+and `x_secretary`.
+
+**Fixed:** a header counts when one of the words of its name, split at `-`, `_`, `.` and capitals,
+is a credential word, alone or run together after a prefix such as `api`, `access`, `oauth` or
+`sso`. All six names read as open, and so do the Go and FastAPI ones; `authorization`, `x-api-key`, `XApiKey`, `x-access-token` and
+`x-oauthtoken` still count. A CSRF or XSRF token's header no longer counts in any spelling, since
+it shows the request came from the site's own page, not who sent it. No calibration route is read
+differently.
+
+### 57. A Go route took its middleware from the lines after its registration — fixed after v1.23.2
+
+A Go route's middleware was read from the three lines or 240 characters after its registration,
+not from the call itself. So a route took middleware from whatever followed: a handler declared on
+the next line that answered 401, the next route's middleware, or a comment.
+
+**Measured** on v1.23.2, with the authentication check: `func main() { http.HandleFunc("/x", h) }`
+followed on the next line by `h`, whose second line is
+`if r.Header.Get("X-Request-Id") == "" { w.WriteHeader(http.StatusUnauthorized); return }`, read
+`/x` as protected by "middleware in the route's chain", and so did the same `h` with an
+unconditional `w.WriteHeader(http.StatusUnauthorized)` followed by the delete. With `h` above
+`main`, or four lines down, it read as open.
+
+**Fixed:** a route is read as far as its call's closing parenthesis, with comments, the contents of
+strings and the bodies of `func` literals left out; a `func` literal handler or middleware is
+judged by what its body does, by the rule for checks inside a handler, in gin's forms as in
+net/http's. Both reproductions read `/x` as open. On the calibration projects only gitea moves,
+706 to 741 of 823 routes open, blocked before and after; the upgrade note says why.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
