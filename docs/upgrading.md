@@ -2037,9 +2037,11 @@ after the end of the group they close, which this check does not read as theirs.
 handler or middleware is judged by what its body does, and the Go check now reads gin's forms there
 as it reads net/http's: a credential header read with `c.GetHeader(...)`, refused with
 `c.AbortWithStatus(401)`, `AbortWithStatusJSON`, `AbortWithError`, or a 401 or 403 written with
-`c.JSON`, `c.String` or `c.Status` and then `c.Abort()`. A literal with such a check counts as a
-credential checked in the handler; one without stays open. No calibration route reads differently
-for it.
+`c.JSON`, `c.String` or `c.Status` and `c.Abort()` in the same body. A literal with such a check
+counts as a credential checked in the handler; one without stays open. A Go handler's refusal is
+now read as code, so a status named only in a string or a comment, such as
+`log.Print(r.Header.Get("Authorization"), "http.StatusUnauthorized")`, no longer counts as a
+check. No calibration route reads differently for either.
 
 ## Keeping current
 

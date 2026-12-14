@@ -410,8 +410,9 @@ the whole name (`req.headers.authorization`, `req.headers.apiKey`, not
 is read by the same rule, with `signature` as a credential word too, and the handler must refuse:
 `http.StatusUnauthorized` or `http.StatusForbidden`, `WriteHeader(401)`, gin's
 `c.AbortWithStatus(401)`, `AbortWithStatusJSON` or `AbortWithError`, or a 401 or 403 written with
-`c.JSON`, `c.String` or `c.Status` and then `c.Abort()`. A `func` literal passed as a gin handler or
-middleware is read this way too. A FastAPI `Header()` parameter is read by the same rule, and its
+`c.JSON`, `c.String` or `c.Status` and `c.Abort()` in the same body. A refusal is read as code: one
+named only in a string or a comment (`log.Print("http.StatusUnauthorized")`) refuses nothing. A
+`func` literal passed as a gin handler or middleware is read this way too. A FastAPI `Header()` parameter is read by the same rule, and its
 words are `authorization`, `api_key`, `token`, `secret` and `credential`.
 
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a

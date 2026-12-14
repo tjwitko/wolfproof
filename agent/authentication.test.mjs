@@ -3208,6 +3208,7 @@ const GIN_IN_BODY_CASES = [
   ["c.Request.Header.Get and AbortWithError(403)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.Request.Header.Get("Authorization") == "" {\n\t\t\tc.AbortWithError(403, errNo)\n\t\t\treturn\n\t\t}\n\t})'), "a credential checked in the handler"],
   ["c.String(403) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("X-Auth-Token") == "" {\n\t\t\tc.String(403, "no")\n\t\t\tc.Abort()\n\t\t}\n\t})'), "a credential checked in the handler"],
   ["c.Status(401) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.Status(401)\n\t\t\tc.Abort()\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.Abort() and then c.JSON(401)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.Abort()\n\t\t\tc.JSON(401, gin.H{})\n\t\t\treturn\n\t\t}\n\t})'), "a credential checked in the handler"],
   ["a named Gin handler checking inside itself", GO_GIN('\tr.DELETE("/x", deleteX)') + 'func deleteX(c *gin.Context) {\n\tif c.GetHeader("Authorization") == "" {\n\t\tc.AbortWithStatus(http.StatusUnauthorized)\n\t\treturn\n\t}\n}\n', "a credential checked in the handler"],
   // Each half alone, and the forms that do not end the request.
   ["a literal middleware with no check at all", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { c.Next() }, list)'), null],
@@ -3215,11 +3216,17 @@ const GIN_IN_BODY_CASES = [
   ["GetHeader of a header that names no credential", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { if c.GetHeader("X-Request-Id") == "" { c.AbortWithStatus(401) } })'), null],
   ["a credential read, refused with AbortWithStatus(400)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) { if c.GetHeader("Authorization") == "" { c.AbortWithStatus(400) } })'), null],
   ["c.JSON(401) with no c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{})\n\t\t}\n\t\tdeleteAll()\n\t})'), null],
+  // A refusal named in a string or a comment refuses nothing, in a literal, a named handler, and
+  // net/http alike; the header's name, a string, is still read.
+  ["a literal whose refusal is only in a string", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tlog.Print(c.GetHeader("Authorization"), "c.AbortWithStatus(401)")\n\t\tdeleteAll()\n\t})'), null],
+  ["a named Gin handler whose refusal is only in a string", GO_GIN('\tr.DELETE("/x", deleteX)') + 'func deleteX(c *gin.Context) {\n\tlog.Print(c.GetHeader("Authorization"), "c.AbortWithStatus(401)")\n\tdeleteAll()\n}\n', null],
+  ["a named Gin handler whose refusal is only in a comment", GO_GIN('\tr.DELETE("/x", deleteX)') + 'func deleteX(c *gin.Context) {\n\t_ = c.GetHeader("Authorization") // c.AbortWithStatus(401)\n\tdeleteAll()\n}\n', null],
+  ["a net/http handler whose refusal is only in a string", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tlog.Print(r.Header.Get("Authorization"), "http.StatusUnauthorized")\n\tdeleteAll()\n}\n'), null],
+  ["a net/http handler whose refusal is only in a raw string", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tlog.Print(r.Header.Get("Authorization"), `w.WriteHeader(401)`)\n\tdeleteAll()\n}\n'), null],
   ["c.JSON(200) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(200, gin.H{})\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
-  ["c.Abort() written before c.JSON(401)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tc.Abort()\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{})\n\t\t}\n\t})'), null],
 ];
 
-test("a Gin handler or middleware literal is judged by the same in-body rule as net/http's", () => {
+test("a Go handler or middleware is judged by the same in-body rule in gin as in net/http", () => {
   const wrong = [];
   for (const [name, src, want] of GIN_IN_BODY_CASES) {
     const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));
