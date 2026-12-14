@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.23.2
+wolfproof 1.23.3
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.2
-- uses: tjwitko/wolfproof@v1.23.2
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.3
+- uses: tjwitko/wolfproof@v1.23.3
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.23.2
+npm install --save-dev github:tjwitko/wolfproof#v1.23.3
 ```
 
 ## 3. Refresh what setup wrote
@@ -1978,9 +1978,9 @@ about them. A sentence about XML external entities is noted as getting an adviso
 changes only what the run says about the task text: no check switches on or off, and no verdict
 moves. None of the task files in this repository is read differently.
 
-### After v1.23.2
+### In v1.23.3
 
-**After v1.23.2: a JavaScript route's middleware is read in the order its arguments run, and not
+**In v1.23.3: a JavaScript route's middleware is read in the order its arguments run, and not
 from strings or regular expressions.** A name that reads as authentication counted wherever it stood among a route's
 arguments. Two places it counted are ones where it protects nothing. After an inline handler that
 cannot pass the request on, `app.delete('/users/:id', async (req, res) => {...}, requireAuth)`, the
@@ -1995,7 +1995,7 @@ whose own arguments are strings (`passport.authenticate('jwt')`, `auth('admin')`
 calibration projects and this project's controls: no route is read differently, and no finding or
 verdict moves.
 
-**After v1.23.2: every method of an Express chained route is read.** In
+**In v1.23.3: every method of an Express chained route is read.** In
 `router.route(path).get(...).post(...)`, the chain was read to its first `;` before a `)`, so a
 handler written `req => { ...; }`, or a `;` in a string among the arguments, ended it: the route was
 neither checked nor listed as unread, and any method after it was dropped. A chain with `.head` or
@@ -2007,7 +2007,7 @@ twelve are in its `codefixes` snippets, and three in `server.ts` are the `put` a
 calls written `app.delete(path, security.denyAll())` already are. A project with such a route can
 see one more endpoint, open or protected as its call says.
 
-**After v1.23.2: a header is a credential header by the words of its name.** A handler that read a
+**In v1.23.3: a header is a credential header by the words of its name.** A handler that read a
 header and refused without it counted as checking a credential when the header's name held `key`,
 `token`, `secret` or `auth` anywhere, so `x-author`, `x-monkey`, `x-keyboard-layout`, `x-tokenizer`
 and `x-secretary` each counted. That held for a JavaScript header named in place or by a constant,
@@ -2025,7 +2025,7 @@ from the site's own page, not who sent it, so a route whose only check was one i
 Measured on the calibration projects and this project's controls: no route is read differently, and
 no finding or verdict moves.
 
-**After v1.23.2: a Go route's middleware is read from its own registration call.** It was read
+**In v1.23.3: a Go route's middleware is read from its own registration call.** It was read
 from the three lines or 240 characters after the call, so a route took middleware from whatever
 followed: a handler declared on the next line that answered 401, the next route's middleware, or a
 comment. A route is now read as far as its call's closing parenthesis, over as many lines as the

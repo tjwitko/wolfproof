@@ -3274,7 +3274,7 @@ hedges them or leaves them open is not covered either. All five reproductions ar
 a note naming what `sast` does not check for. "Prevent SQL injection." is still covered. No verdict
 moves: this changes only what the run says about the task text.
 
-### 54. Middleware after a JavaScript route's handler, or named in a string, credited the route — fixed after v1.23.2
+### 54. Middleware after a JavaScript route's handler, or named in a string, credited the route — fixed in v1.23.3
 
 A JavaScript route's middleware was any argument whose name read as authentication, wherever it
 stood. Two places protect nothing. A middleware written after an inline handler that ends the
@@ -3295,7 +3295,7 @@ first, after an inline function that calls `next`, after a validator or configur
 inside a wrapper, or as `passport.authenticate('jwt')` or `auth('admin')`, still protects it, and
 so does an inline guard before the handler.
 
-### 55. A chained JavaScript route was dropped at its handler's first `;` — fixed after v1.23.2
+### 55. A chained JavaScript route was dropped at its handler's first `;` — fixed in v1.23.3
 
 In `router.route(path).get(...).delete(...)`, each method's arguments were read only as far as the
 first `;` before a `)`. A handler written `req => { const id = req.params.id; return db.users.delete(id); }`
@@ -3311,7 +3311,7 @@ with no `;`, the same route was listed and read as open.
 `DELETE /users/:id` as open in all three spellings. On the calibration projects, express reads 255
 routes, not 251, and juice-shop 265, not 250; the upgrade notes list them.
 
-### 56. A header counted as a credential when a credential word appeared anywhere in its name — fixed after v1.23.2
+### 56. A header counted as a credential when a credential word appeared anywhere in its name — fixed in v1.23.3
 
 A handler that read a header and refused a request without it counted as checking a credential
 when the header's name held `key`, `token`, `secret` or `auth` anywhere. So a check on a header
@@ -3331,7 +3331,7 @@ is a credential word, alone or run together after a prefix such as `api`, `acces
 it shows the request came from the site's own page, not who sent it. No calibration route is read
 differently.
 
-### 57. A Go route took its middleware from the lines after its registration — fixed after v1.23.2
+### 57. A Go route took its middleware from the lines after its registration — fixed in v1.23.3
 
 A Go route's middleware was read from the three lines or 240 characters after its registration,
 not from the call itself. So a route took middleware from whatever followed: a handler declared on
