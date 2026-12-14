@@ -3871,6 +3871,261 @@ test("a word in an inline handler's body is not route middleware", () => {
   }
 });
 
+// A route's arguments run in the order written. An inline function that cannot pass the request on
+// is where it stops: a name after it, or a check in a function after it, never runs for the route.
+const ORDER_GUARD = "(req, res, next) => { if (!req.user) return res.sendStatus(401); next(); }";
+const ORDER_HANDLER = `async (req, res) => { ${INLINE_DELETE} }`;
+const oneRoute = (file, src, name) => {
+  const { routes } = run({ [file]: src }, checkAuthentication);
+  assert.equal(routes.length, 1, name);
+  return routes[0].protectedBy;
+};
+
+test("what a route names after a function that cannot pass the request on is not its middleware", () => {
+  const open = {
+    "an arrow of two parameters": `app.delete('/users/:id', ${ORDER_HANDLER}, requireAuth);\n`,
+    "a function expression": `app.delete('/users/:id', async function (req, res) { ${INLINE_DELETE} }, requireAuth);\n`,
+    "a third parameter it never uses": `app.delete('/users/:id', async (req, res, next) => { ${INLINE_DELETE} }, requireAuth);\n`,
+    "a third parameter it never uses, the second handed on": `app.delete('/users/:id', (req, res, next) => { finish(req, res); }, requireAuth);\n`,
+    "a third parameter whose name starts another's": `app.delete('/users/:id', (req, res, next) => { res.json(nextPage); }, requireAuth);\n`,
+    "a first parameter that is a pattern": `app.delete('/users/:id', ({ params, query }, res) => { res.json(lookup(params, query)); }, requireAuth);\n`,
+    "a third parameter named only in a string": `app.delete('/users/:id', (req, res, next) => { res.send('next'); }, requireAuth);\n`,
+    "a property with the third parameter's name": `app.delete('/users/:id', (req, res, next) => { res.json(page.next); }, requireAuth);\n`,
+    "an expression body": `app.delete('/users/:id', (req, res) => res.json(db.users.delete(req.params.id)), requireAuth);\n`,
+    "one parameter": `app.delete('/users/:id', async (ctx) => { ctx.body = await db.users.delete(ctx.params.id); }, requireAuth);\n`,
+    "a bare parameter": `app.delete('/users/:id', async ctx => { ctx.body = await db.users.delete(ctx.params.id); }, requireAuth);\n`,
+    "a rest parameter it never uses": `app.delete('/users/:id', (req, ...rest) => { done(req); }, requireAuth);\n`,
+    "a long parameter list, the third never used": `app.delete('/users/:id', (req, res, ${"n".repeat(320)}) => { res.end(); }, requireAuth);\n`,
+    "in an array": `app.delete('/users/:id', [${ORDER_HANDLER}, requireAuth]);\n`,
+    "in an array, one parameter": `app.delete('/users/:id', [async (ctx) => { ctx.body = await db.users.delete(ctx.params.id); }, requireAuth]);\n`,
+    "handed to a wrapper, and ending the response": `app.delete('/users/:id', asyncHandler(${ORDER_HANDLER}), requireAuth);\n`,
+    "a check written in a function after it": `app.delete('/users/:id', ${ORDER_HANDLER}, ${ORDER_GUARD});\n`,
+    "a check written after a wrapped one": `app.delete('/users/:id', asyncHandler(${ORDER_HANDLER}), ${ORDER_GUARD});\n`,
+  };
+  for (const [name, src] of Object.entries(open)) assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, name), null, name);
+  // Each way a wrapped handler ends the response.
+  for (const ends of ["send", "json", "jsonp", "end", "render", "redirect", "sendStatus", "sendFile", "download", "status"]) {
+    const src = `app.delete('/users/:id', asyncHandler(async (req, res) => { res.${ends}(gone); }), requireAuth);\n`;
+    assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, ends), null, ends);
+  }
+});
+
+test("what a route names after a function that can pass the request on is still its middleware", () => {
+  const REST = `requireAuth, ${ORDER_HANDLER});\n`;
+  const longName = "n".repeat(320);
+  const named = {
+    "written first": `app.delete('/users/:id', ${REST}`,
+    "after one that calls its third parameter": `app.delete('/users/:id', (req, res, next) => { req.started = Date.now(); next(); }, ${REST}`,
+    "after a function expression that calls its third parameter": `app.delete('/users/:id', function (req, res, next) { next(); }, ${REST}`,
+    "after one whose second parameter's default compares": `app.delete('/users/:id', (req, res = limit < 5 ? a : b, next) => { next(); }, ${REST}`,
+    "after one that hands its third parameter on": `app.delete('/users/:id', (req, res, next) => { load(req).then(() => res.locals.ok = true).catch(next); }, ${REST}`,
+    "after two parameters, the second called": `app.delete('/users/:id', async (ctx, next) => { await next(); }, ${REST}`,
+    "after a rest parameter that is used": `app.delete('/users/:id', (req, ...rest) => rest[1](), ${REST}`,
+    "after a rest parameter that is spread": `app.delete('/users/:id', (...args) => trace(...args), ${REST}`,
+    "after an error handler, which a request that has not failed skips": `app.delete('/users/:id', (err, req, res, next) => { log(err); }, ${REST}`,
+    "after a middleware's own options": `app.delete('/users/:id', rateLimit({ keyGenerator: (req) => req.ip, handler: (req, res) => res.status(429).end() }), ${REST}`,
+    "after a callback handed to another middleware": `app.delete('/users/:id', param('id').custom((value) => isId(value)), ${REST}`,
+    "after a callback of two parameters that sends nothing": `app.delete('/users/:id', param('id').custom((value, meta) => isId(value, meta.path)), ${REST}`,
+    "after a wrapped function that calls its third parameter": `app.delete('/users/:id', wrap(async (req, res, next) => { res.set('x', '1'); next(); }), ${REST}`,
+    "after a long parameter list": `app.delete('/users/:id', (req, res, ${longName}) => { ${longName}(); }, ${REST}`,
+  };
+  for (const [name, src] of Object.entries(named)) {
+    assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, name), "route middleware", name);
+  }
+  assert.equal(
+    oneRoute("server.ts", INLINE_EXPRESS + `app.delete('/users/:id', (req: Request<{ id: string }, unknown>, res: Response, next: NextFunction) => { next(); }, ${REST}`, "typed"),
+    "route middleware"
+  );
+  // A check in a function before the handler, or in the handler itself, is the route's. So is one
+  // after an arrow whose parameters run past where they are looked for: nothing is known of them.
+  for (const src of [
+    `app.delete('/users/:id', ${ORDER_GUARD}, ${ORDER_HANDLER});\n`,
+    `app.delete('/users/:id', (req, res, ${longName.repeat(4)}) => { res.end(); }, ${ORDER_GUARD}, ${ORDER_HANDLER});\n`,
+    `app.delete('/users/:id', async (req, res) => { if (!req.user) return res.sendStatus(401); ${INLINE_DELETE} });\n`,
+  ]) {
+    assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, src), "the caller checked in the handler", src.slice(0, 80));
+  }
+  // The keys of Fastify's options object are in no order: a hook written after the handler runs before it.
+  assert.equal(
+    oneRoute("server.js", INLINE_FASTIFY + "fastify.route({ method: 'DELETE', url: '/users/:id', handler: (req, reply) => reply.send(gone), preHandler: fastify.authenticate });\n", "fastify"),
+    "a Fastify hook"
+  );
+});
+
+// A comma in a TypeScript type's arguments does not end a parameter: `Request<Params, Body>` is one
+// type, and the handler still has two parameters.
+test("a parameter's type arguments are read as part of that parameter", () => {
+  const open = {
+    "two type arguments": "(req: Request<Params, Body>, res: Response) => { res.json(remove(req.params.id)); }",
+    "three": "async (req: Request<P, ResBody, ReqBody>, res: Response) => { res.json(await remove(req.params.id)); }",
+    "nested": "(req: Request<Map<string, Array<number>>, Body>, res: Response) => { res.end(); }",
+    "an object type among them": "async function (req: Request<{ id: string }, unknown>, res: Response) { res.end(); }",
+    "a function type among them": "async (req: Request<P, (x: A, y: B) => C>, res: Response) => { res.end(); }",
+    "a function type among them, last": "(req: Request<P, () => C>, res: Response) => { res.end(); }",
+    "on the response": "(req: Request, res: Response<Body, Locals>) => { res.end(); }",
+    "an optional parameter": "(req?: Request<P, B>, res?: Response) => { res.end(); }",
+    "a pattern's type": "({ params }: Request<P, B>, res: Response) => { res.json(remove(params.id)); }",
+    "a third parameter it never uses": "(req: Request<P, B>, res: Response<B, L>, next: NextFunction) => { res.end(); }",
+    "a third parameter whose type is a function's, returning a generic": "(req: Request, res: Response, cb: () => Map<K, V>) => { res.end(); }",
+    "a third parameter typed after a default": "(req: Request, res = fallback, next: Next<A, B>) => { res.end(); }",
+  };
+  for (const [name, handler] of Object.entries(open)) {
+    assert.equal(oneRoute("server.ts", INLINE_EXPRESS + `app.delete('/users/:id', ${handler}, requireAuth);\n`, name), null, name);
+  }
+  const REST = `requireAuth, ${ORDER_HANDLER});\n`;
+  const passesOn = {
+    "a third parameter called": "(req: Request<P, B>, res: Response, next: NextFunction) => { next(); }",
+    "a third parameter after a function type": "(req: Request<P, (x: A) => C>, res: Response, next: NextFunction) => { next(); }",
+    "a default with a comparison": "(req: Request, res: Response, next = (a < b ? f : g)) => { next(); }",
+    "a typed default with a comparison": "(req: Request, n: number = a < b ? 1 : 2, next: NextFunction) => { next(); }",
+    "a function type with a default": "(req: Request, cb: (a: X, b: Y) => void = noop, next: NextFunction) => { next(); }",
+    "a comparison in a default, untyped": "(req, res = a < b, next) => { next(); }",
+    "a choice and a comparison in a default, untyped": "(req, res = ok ? a : b < c, next) => { next(); }",
+    "a type argument within an object type": "(req: Request<{ tags: Array<string> }>, res: Response, next: NextFunction) => { next(); }",
+  };
+  for (const [name, handler] of Object.entries(passesOn)) {
+    assert.equal(oneRoute("server.ts", INLINE_EXPRESS + `app.delete('/users/:id', ${handler}, ${REST}`, name), "route middleware", name);
+  }
+});
+
+// A function of two parameters that hands its second to something. In Express that parameter is the
+// response, so the function is a handler that ends the request somewhere else, and what is written
+// after it never runs. In Koa and Hono it is the next step.
+test("a function that hands its second parameter on passes the request on only where that is the next step", () => {
+  const KOA = "const Koa = require('koa');\nconst Router = require('@koa/router');\nconst app = new Router();\n";
+  const HONO = "import { Hono } from 'hono';\nconst app = new Hono();\n";
+  const BARE = (line) => `module.exports = (app) => {\n  ${line}};\n`;
+  const users = (files, name) => {
+    const found = run(files, checkAuthentication).routes.filter((r) => r.route === "/users/:id");
+    assert.equal(found.length, 1, name);
+    return found[0].protectedBy;
+  };
+  const DELEGATE = "app.delete('/users/:id', (req, res) => ctrl.remove(req, res), requireAuth);\n";
+  const OTHER_NAMES = "app.delete('/users/:id', (q, s) => ctrl.remove(q, s), requireAuth);\n";
+  const NEXT = "app.delete('/users/:id', (ctx, next) => check(ctx, next), requireAuth, async (ctx) => { ctx.body = 1; });\n";
+  const open = {
+    "a call": { "server.js": INLINE_EXPRESS + "app.delete('/users/:id', (req, res) => remove(req, res), requireAuth);\n" },
+    "a method": { "server.js": INLINE_EXPRESS + DELEGATE },
+    "awaited in a block": { "server.js": INLINE_EXPRESS + "app.delete('/users/:id', async (req, res) => { await ctrl.remove(req, res); }, requireAuth);\n" },
+    "the second parameter alone": { "server.js": INLINE_EXPRESS + "app.delete('/users/:id', (req, res) => finish(res), requireAuth);\n" },
+    "the second parameter first": { "server.js": INLINE_EXPRESS + "app.delete('/users/:id', (req, res) => render(res, req.params.id), requireAuth);\n" },
+    "handed to a wrapper": { "server.js": INLINE_EXPRESS + "app.delete('/users/:id', wrap((req, res) => ctrl.remove(req, res)), requireAuth);\n" },
+    "other names for the two": { "server.js": INLINE_EXPRESS + OTHER_NAMES },
+    "handed to a wrapper, the second parameter alone": { "server.js": INLINE_EXPRESS + "app.delete('/users/:id', wrap((req, res) => finish(res)), requireAuth);\n" },
+    "in a file that names Express and Fastify": { "server.js": INLINE_EXPRESS + INLINE_FASTIFY + OTHER_NAMES },
+    "in a file that names no framework, in an Express project": {
+      "server.js": INLINE_EXPRESS + "require('./routes')(app);\n",
+      "routes.js": BARE(OTHER_NAMES),
+    },
+    "where no framework is named, by the parameter's name": { "routes.js": BARE(DELEGATE) },
+    "where no framework is named, handed to a wrapper": { "routes.js": BARE("app.delete('/users/:id', wrap((req, res) => ctrl.remove(req, res)), requireAuth);\n") },
+    // Three parameters are Express's, and the third is never used.
+    "where no framework is named, the second of three": { "routes.js": BARE("app.delete('/users/:id', (request, result, next) => { finish(request, result); }, requireAuth);\n") },
+    "in a Koa file, by the parameter's name": { "server.js": KOA + DELEGATE },
+    "in a Koa file, a property with the second parameter's name": { "server.js": KOA + "app.delete('/users/:id', async (ctx, next) => { ctx.body = page.next(); }, requireAuth);\n" },
+    "in a Koa file, a second parameter it only tests": { "server.js": KOA + "app.delete('/users/:id', async (ctx, next) => { ctx.body = next ? 1 : 2; }, requireAuth);\n" },
+  };
+  for (const [name, files] of Object.entries(open)) assert.equal(users(files, name), null, name);
+  for (const res of ["res", "resp", "response", "reply"]) {
+    const src = `app.delete('/users/:id', wrap((req, ${res}) => ctrl.remove(req, ${res})), requireAuth);\n`;
+    assert.equal(users({ "server.js": INLINE_EXPRESS + src }, res), null, res);
+  }
+
+  const REST = `requireAuth, ${ORDER_HANDLER});\n`;
+  const protectedBy = {
+    "Koa": { "server.js": KOA + NEXT },
+    "Koa, required as koa-router": { "server.js": "const Router = require('koa-router');\nconst app = new Router();\n" + NEXT },
+    "Koa, required as koa alone": { "server.js": "const Koa = require('koa');\nconst app = route(new Koa());\n" + NEXT },
+    "Hono": { "server.js": HONO + "app.delete('/users/:id', (c, next) => mw(c, next), requireAuth, async (c) => c.json({}));\n" },
+    "Hono, imported from a path under it": {
+      "server.js": "import { createFactory } from 'hono/factory';\nconst app = createFactory().createApp();\n" + NEXT,
+    },
+    "Koa, the next step handed on alone": { "server.js": KOA + "app.delete('/users/:id', (ctx, next) => run(next), requireAuth, async (ctx) => { ctx.body = 1; });\n" },
+    "a Koa file in a project that also has Express": {
+      "server.js": INLINE_EXPRESS + "app.get('/health', (req, res) => res.end());\n",
+      "koa.js": KOA + NEXT,
+    },
+    "a file that names no framework, in a project with Express and Koa": {
+      "app.js": INLINE_EXPRESS + "app.get('/health', (req, res) => res.end());\n",
+      "koa.js": KOA,
+      "routes.js": BARE(NEXT),
+    },
+    // Outside Express the parameter's name is what there is to go by.
+    "a file that names Fastify alone": { "server.js": INLINE_FASTIFY + NEXT.replace("app.", "fastify.") },
+    "three parameters, the second called": { "server.js": KOA + `app.delete('/users/:id', (ctx, next, unused) => next(), ${REST}` },
+    "where no framework is named": { "routes.js": BARE(NEXT) },
+    // In Express too, the next step is the third parameter, and calling the second is taken as given.
+    "Express, the third parameter handed on": { "server.js": INLINE_EXPRESS + `app.delete('/users/:id', (req, res, next) => audit(req, next), ${REST}` },
+    "Express, the second parameter called": { "server.js": INLINE_EXPRESS + `app.delete('/users/:id', (req, next) => next(), ${REST}` },
+    // A callback handed to another middleware is not the route's handler, whatever it hands on.
+    "Express, a validator's callback": { "server.js": INLINE_EXPRESS + `app.delete('/users/:id', param('id').custom((value, meta) => check(value, meta)), ${REST}` },
+    "Express, a callback whose second parameter has another name": { "server.js": INLINE_EXPRESS + `app.delete('/users/:id', check((q, s) => rule(q, s)), ${REST}` },
+    "Express, a callback that names a response and hands nothing on": { "server.js": INLINE_EXPRESS + `app.delete('/users/:id', check((req, res) => rule(req)), ${REST}` },
+    "Express, a callback whose second parameter's name holds a response's": { "server.js": INLINE_EXPRESS + `app.delete('/users/:id', check((value, result) => rule(value, result)), ${REST}` },
+  };
+  for (const [name, files] of Object.entries(protectedBy)) assert.equal(users(files, name), "route middleware", name);
+  // Each way Koa or Hono is named, in a file that names Express too.
+  for (const spec of ["koa", "@koa/router", "koa-router", "hono", "hono/factory"]) {
+    for (const naming of [`const other = require('${spec}');\n`, `import other from "${spec}";\n`]) {
+      assert.equal(users({ "server.js": INLINE_EXPRESS + naming + NEXT }, naming), "route middleware", naming);
+    }
+  }
+  // A check in a function after one that hands the next step on is still the route's.
+  for (const route of ["app.delete('/users/:id', ", "app.route('/users/:id').delete("]) {
+    const src = `${route}(ctx, next) => check(ctx, next), ${ORDER_GUARD}, ${ORDER_HANDLER});\n`;
+    assert.equal(users({ "server.js": KOA + src }, route), "the caller checked in the handler", route);
+  }
+});
+
+test("a word in a string or a regular expression among a route's arguments names no middleware", () => {
+  const open = {
+    "another middleware's option": `app.delete('/users/:id', cors({ origin: 'requireAuth' }), ${ORDER_HANDLER});\n`,
+    "a header a validator names": `app.delete('/users/:id', header('authorization').exists(), ${ORDER_HANDLER});\n`,
+    "double quotes": `app.delete('/users/:id', tag("jwt"), ${ORDER_HANDLER});\n`,
+    "a template string": "app.delete('/users/:id', label(`bearer ${kind}`), " + ORDER_HANDLER + ");\n",
+  };
+  // A quote in a regular expression opens no string, so what follows it is read as written.
+  const STRING = `cors({ origin: 'requireAuth' }), ${ORDER_HANDLER});\n`;
+  const afterRegex = {
+    "a word in a regular expression": `app.delete('/users/:id', check(/^bearer /), ${ORDER_HANDLER});\n`,
+    "a string after a regular expression holding a quote": `app.delete('/users/:id', check(/'/), ${STRING}`,
+    "after one holding a double quote": `app.delete('/users/:id', check(/"/), cors({ origin: "requireAuth" }), ${ORDER_HANDLER});\n`,
+    "after one holding a backtick": "app.delete('/users/:id', check(/`/), cors({ origin: `requireAuth` }), " + ORDER_HANDLER + ");\n",
+    "after one with a slash and a quote in a class": `app.delete('/users/:id', check(/[/']/), ${STRING}`,
+    "after one with an escaped slash and a quote": `app.delete('/users/:id', check(/\\/'/), ${STRING}`,
+    "a name after a handler that follows one": `app.delete('/users/:id', check(/'/), ${ORDER_HANDLER}, requireAuth);\n`,
+    "a word in the body of a handler that follows one": `app.delete('/users/:id', check(/'/), async (req, res) => { const bearer = null; ${INLINE_DELETE} });\n`,
+  };
+  for (const [name, src] of Object.entries({ ...open, ...afterRegex })) {
+    assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, name), null, name);
+  }
+  const fastify = {
+    "a path": "fastify.route({ method: 'POST', url: '/auth/reset', handler: reset });\n",
+    "a path, beside a hook that is not authentication": "fastify.route({ method: 'POST', url: '/auth/reset', preHandler: rateLimit, handler: reset });\n",
+  };
+  for (const [name, src] of Object.entries(fastify)) assert.equal(oneRoute("server.js", INLINE_FASTIFY + src, name), null, name);
+
+  const named = {
+    "a call that takes a string": `app.delete('/users/:id', passport.authenticate('jwt', { session: false }), ${ORDER_HANDLER});\n`,
+    "a call that takes a role": `app.delete('/users/:id', auth('admin'), ${ORDER_HANDLER});\n`,
+    "a name handed to a wrapper": `app.delete('/users/:id', wrap(requireAuth), ${ORDER_HANDLER});\n`,
+    "a name after a string": `app.delete('/users/:id', cors({ origin: 'https://a.example' }), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after a regular expression holding a quote": `app.delete('/users/:id', body('name').matches(/^[a-z' -]+$/i), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after one holding a double quote": `app.delete('/users/:id', check(/"/), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after one and a function that calls next": `app.delete('/users/:id', check(/'/), (req, res, next) => { next(); }, requireAuth, ${ORDER_HANDLER});\n`,
+    // A division is not a regular expression: the quotes between two are strings.
+    "a name after divisions": `app.delete('/users/:id', limit(a / 2, b / 3), requireAuth, ${ORDER_HANDLER});\n`,
+    "a name after divisions with a string between": `app.delete('/users/:id', limit(size(a) / 2, 'x', xs[0] / 3), requireAuth, ${ORDER_HANDLER});\n`,
+  };
+  for (const [name, src] of Object.entries(named)) {
+    assert.equal(oneRoute("server.js", INLINE_EXPRESS + src, name), "route middleware", name);
+  }
+  assert.equal(
+    oneRoute("server.js", INLINE_FASTIFY + "fastify.route({ method: 'POST', url: '/auth/reset', preHandler: fastify.authenticate, handler: reset });\n", "fastify hook"),
+    "a Fastify hook"
+  );
+});
+
 test("middleware named before or around an inline handler, and a Fastify hook written inline, still count", () => {
   const cases = {
     "named middleware": [INLINE_EXPRESS, `app.delete('/users/:id', requireAuth, async (req, res) => {\n  ${INLINE_DELETE}\n});\n`],
