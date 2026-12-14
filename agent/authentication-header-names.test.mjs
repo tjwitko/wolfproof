@@ -46,19 +46,19 @@ const py = (p) =>
 
 const CREDENTIALS = ["authorization", "Authorization", "proxy-authorization", "x-api-key", "X-API-KEY", "X-Api-Key", "api-key",
   "x-apikey", "XApiKey", "x-auth", "x-auth-token", "x-auth-user", "x-access-token", "x-accesstoken", "x-user-token",
-  "x-client-secret", "x-csrf-token", "x-api-keys", "x-oauthtoken", "x-oauth-token",
+  "x-client-secret", "x-api-keys", "x-oauthtoken", "x-oauth-token",
   // Node gives header names in lower case: an SSO token run into its word still counts.
   "x-ssotoken",
   // An acronym run into the next word ends before that word's capital.
-  "X-CSRFToken", "X-SSOToken"];
+  "X-SSOToken"];
 const NOT_CREDENTIALS = ["x-author", "x-author-name", "x-authority", "x-monkey", "x-keyboard-layout", "x-keycloak-realm",
   "x-tokenizer", "x-secretary", "x-request-id", "origin", "referer", "sec-fetch-site", "x-turkey",
   // A credential word run into a word that is not one of the prefixes, or a name in capitals with
   // nothing to split it at, is one word that is not a credential word.
   "x-licensekey", "x-devkey", "XAPIKEY",
-  // A CSRF token proves no caller's identity, so csrf and xsrf are not prefixes: run together in
-  // lower case, as Node gives the name, the header is one word that is not a credential word.
-  "x-csrftoken", "x-xsrftoken",
+  // A CSRF token proves the request came from the site's own page, not who sent it: no spelling of
+  // its name is a credential's, hyphenated, in capitals or run together as Node gives it.
+  "x-csrf-token", "X-CSRFToken", "X-CSRF-Token", "x-csrftoken", "x-xsrf-token", "X-XSRF-TOKEN", "x-xsrftoken", "csrf_token",
   // A capital run into a longer word is not split off as a credential word.
   "XTokenizer", "XAuthor", "X-TOKENizer"];
 
@@ -98,7 +98,7 @@ test("a FastAPI header parameter counts when a word of its name is a credential"
   for (const p of ["authorization", "x_api_key", "x_apikey", "api_key", "x_internal_token", "x_access_token", "client_secret", "x_credential"]) {
     assert.equal(py(p), "a credential header", p);
   }
-  for (const p of ["x_tokenizer", "x_secretary", "x_request_id", "x_author", "x_authority", "x_auth"]) assert.notEqual(py(p), "a credential header", p);
+  for (const p of ["x_tokenizer", "x_secretary", "x_request_id", "x_author", "x_authority", "x_auth", "x_csrf_token", "x_xsrf_token"]) assert.notEqual(py(p), "a credential header", p);
   // The first parameter that names a credential is the one read, wherever it is in the list.
   assert.equal(
     credit(
@@ -113,8 +113,8 @@ test("a FastAPI header parameter counts when a word of its name is a credential"
 
 test("a name is split into its words at separators and at capitals", () => {
   const words = "key|token|secret|auth|authn|authz|authorization|authentication";
-  for (const n of ["X-API-Key", "x_api_key", "XApiKey", "apiKey", "x.api.key", "x api key", "sessionToken", "Token2", "v2Token", "oauthtoken", "X-CSRFToken", "SSOToken", "ssotoken"]) {
+  for (const n of ["X-API-Key", "x_api_key", "XApiKey", "apiKey", "x.api.key", "x api key", "sessionToken", "Token2", "v2Token", "oauthtoken", "SSOToken", "ssotoken"]) {
     assert.ok(namesACredential(n, words), n);
   }
-  for (const n of ["Tokenizer", "keyboard", "authorName", "x-hockey", "secretary", "licensekey", "XAPIKEY", "csrftoken", "xsrftoken"]) assert.ok(!namesACredential(n, words), n);
+  for (const n of ["Tokenizer", "keyboard", "authorName", "x-hockey", "secretary", "licensekey", "XAPIKEY", "csrftoken", "xsrftoken", "X-CSRFToken", "x-csrf-token", "X-XSRF-TOKEN", "csrf_token"]) assert.ok(!namesACredential(n, words), n);
 });

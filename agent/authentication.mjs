@@ -249,10 +249,15 @@ const CREDENTIAL_WORD_PREFIX =
 /**
  * Whether a header's name names a credential: one of its words is one of `words`, alone, plural,
  * numbered, or after one of the prefixes above. A word inside a longer one does not count:
- * `x-author`, `x-tokenizer`, `x-monkey` and `x-secretary` name no credential.
+ * `x-author`, `x-tokenizer`, `x-monkey` and `x-secretary` name no credential. Nor does a CSRF
+ * token's name, in any spelling (`x-csrf-token`, `X-CSRFToken`, `x-xsrftoken`, `csrf_token`): it
+ * proves the request came from the site's own page, not who sent it.
  */
 export function namesACredential(name, words) {
-  return new RegExp(`(?:^|-)${CREDENTIAL_WORD_PREFIX}(?:${words})s?\\d*(?:-|$)`).test(nameWords(name).join("-"));
+  const parts = nameWords(name);
+  // Run together (`x-csrftoken`), it is already one word that is not a credential word.
+  if (parts.some((w) => w === "csrf" || w === "xsrf")) return false;
+  return new RegExp(`(?:^|-)${CREDENTIAL_WORD_PREFIX}(?:${words})s?\\d*(?:-|$)`).test(parts.join("-"));
 }
 
 // Declaring the parameter is not checking it. Widening the names above without this would widen
