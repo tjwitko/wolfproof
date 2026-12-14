@@ -1855,7 +1855,8 @@ const GO_SIGNATURE_VERIFY =
 
 /**
  * A Go file read once for structure: `masked` has comments and string, raw string and rune contents
- * blanked, positions and newlines kept; `closeAt` maps
+ * blanked, positions and newlines kept; `uncommented` has only the comments blanked, for reading a
+ * `func` literal's body, where a string such as "Authorization" matters; `closeAt` maps
  * each bracket that opens to the one that closes it. One pass, so a file with many routes, or an
  * unclosed call, is read in linear time.
  */
@@ -1863,8 +1864,13 @@ const GO_PAIRS = { "(": ")", "[": "]", "{": "}" };
 
 function goCode(text) {
   const masked = text.split("");
-  const blank = (a, b) => {
-    for (let k = a; k < b; k++) if (masked[k] !== "\n") masked[k] = " ";
+  const uncommented = text.split("");
+  const blank = (a, b, comment = false) => {
+    for (let k = a; k < b; k++) {
+      if (masked[k] === "\n") continue;
+      masked[k] = " ";
+      if (comment) uncommented[k] = " ";
+    }
   };
   const closeAt = new Map();
   const stack = [];
@@ -1874,12 +1880,12 @@ function goCode(text) {
     if (c === "/" && text[i + 1] === "/") {
       const end = text.indexOf("\n", i);
       const stop = end === -1 ? text.length : end;
-      blank(i, stop);
+      blank(i, stop, true);
       i = stop;
     } else if (c === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
       const stop = end === -1 ? text.length : end + 2;
-      blank(i, stop);
+      blank(i, stop, true);
       i = stop;
     } else if (c === "`") {
       const end = text.indexOf("`", i + 1);
@@ -1902,7 +1908,7 @@ function goCode(text) {
       i++;
     }
   }
-  return { masked: masked.join(""), closeAt };
+  return { masked: masked.join(""), uncommented: uncommented.join(""), closeAt };
 }
 
 // `func(w http.ResponseWriter, r *http.Request) {`, with an optional result: `error`, `(int, error)`.
@@ -1923,7 +1929,8 @@ function goCallContext(text, code, from, to) {
   let f;
   while ((f = GO_FUNC_LITERAL.exec(region))) {
     const paramsClose = code.closeAt.get(from + f.index + f[0].length - 1);
-    if (paramsClose === undefined || paramsClose >= to) break;
+    // Unclosed parameters are malformed, not the end of the call: a later literal is still one.
+    if (paramsClose === undefined || paramsClose >= to) continue;
     const brace = region.indexOf("{", paramsClose + 1 - from);
     const bodyClose = brace === -1 ? undefined : code.closeAt.get(from + brace);
     if (bodyClose === undefined || bodyClose >= to || !GO_RESULT.test(region.slice(paramsClose + 1 - from, brace))) {
@@ -1931,7 +1938,7 @@ function goCallContext(text, code, from, to) {
       continue;
     }
     keep.push(code.masked.slice(at, from + brace + 1), "}");
-    inlineBodies.push(text.slice(from + brace, bodyClose + 1));
+    inlineBodies.push(code.uncommented.slice(from + brace, bodyClose + 1));
     at = bodyClose + 1;
     GO_FUNC_LITERAL.lastIndex = at - from;
   }

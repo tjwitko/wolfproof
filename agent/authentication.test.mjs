@@ -3060,6 +3060,10 @@ const GO_CONTEXT_CASES = [
   ["Gin middleware in a chain over three lines", GO_GIN('\tr.GET("/x",\n\t\tlogger(),\n\t\tcors(),\n\t\tAuthRequired(),\n\t\tlist)'), { "GET /x": "middleware in the route's chain" }],
   ["Echo middleware after the handler", GO_ECHO('\te.GET("/x", list, middleware.JWT([]byte(k)))'), { "GET /x": "middleware in the route's chain" }],
   ["Echo middleware after a func literal handler", GO_ECHO('\te.GET("/x", func(c echo.Context) error {\n\t\treturn nil\n\t}, requireAuth)'), { "GET /x": "middleware in the route's chain" }],
+  // A comment in a func literal's body is not code: a refusal only in a trailing comment is none.
+  ["a func literal whose only refusal is in a trailing comment", GO_NET('func main() {\n\thttp.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {\n\t\ttok := r.Header.Get("X-Api-Key"); _ = tok // http.StatusUnauthorized\n\t})\n}\n'), { "ANY /x": null }],
+  // A func with unclosed parameters does not end the reading: a later literal's body is still left out.
+  ["unclosed func parameters, then a literal whose body names requireAuth", GO_NET('func main() {\n\thttp.Handle("/x", adapt(func(a int], func(w http.ResponseWriter, r *http.Request) { requireAuth := 1; _ = requireAuth }))\n}\n'), { "ANY /x": null }],
   ["a func literal that looks up the Authorization header and refuses", GO_NET('func main() {\n\thttp.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {\n\t\tif _, ok := tokens.Lookup(r.Header.Get("Authorization")); !ok {\n\t\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\t\treturn\n\t\t}\n\t})\n}\n'), { "ANY /x": "a credential checked in the handler" }],
 ];
 
