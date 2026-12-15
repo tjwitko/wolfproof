@@ -6,7 +6,8 @@
 //
 // What is read, per function:
 // - `X.Use(mw...)` and `X := Y.Group(path, mw...)`, where X and Y are a name or a field (`api`,
-//   `s.router`). An argument counts when it names authentication; a `func` literal's body is not read.
+//   `s.router`), and `X := Y.Group(path).Use(mw...)`, which is a group made with mw. An argument
+//   counts when it names authentication; a `func` literal's body is not read.
 // - A route on X is reached by an authentication `Use` on X after X was last assigned in the same
 //   function and before the route, or by what X was made from: the group it was made from, as that
 //   group was when X was made, and the group's own arguments; or the router a function returned
@@ -672,8 +673,10 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const open = p.masked[end - 1] === ")" ? p.openAt.get(end - 1) : undefined;
       const call = open === undefined ? undefined : p.callAt.get(open);
       if (!call) return null;
-      if (call.name !== "Group" || call.q === null) return creditReturned(call, depth + 1, index);
-      if (authIn(p, open, end - 1, 1)) return where(p, call.at);
+      // `Y.Use(mw...)` returns Y with mw added, as a group made with it: `r.Group("/api").Use(auth)`.
+      const use = call.name === "Use";
+      if ((call.name !== "Group" && !use) || call.q === null) return creditReturned(call, depth + 1, index);
+      if (authIn(p, open, end - 1, use ? 0 : 1)) return where(p, call.at);
       let k = call.at;
       while (k > 0 && isSpace(p.masked[k - 1])) k--;
       const recv = expressionBefore(p.masked, k - 1, p.openAt);

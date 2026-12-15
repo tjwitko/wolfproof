@@ -339,17 +339,72 @@ function goPackageDir(importPath, project) {
 }
 const goPackage = (dir, project) => cached(project, "gopkg", dir, () => project.filter((f) => posix.dirname(f.rel) === dir));
 
-function goAll(re, files) {
+// Each match in the files' text, or in what `view` gives for each file. `end` is where it ends.
+function goAll(re, files, view = (f) => f.text) {
   const g = new RegExp(re.source, "g");
-  return files.flatMap((f) => [...f.text.matchAll(g)].map((m) => ({ file: f, at: m.index })));
+  return files.flatMap((f) => [...view(f).matchAll(g)].map((m) => ({ file: f, at: m.index, end: m.index + m[0].length })));
 }
 // A function name is unique in a package; a method name may be on several types, and then which one
 // a method value means is not read.
-const goFind = (re, files) => goAll(re, files)[0] || null;
-const goOne = (re, files) => {
-  const all = goAll(re, files);
+const goFind = (re, files, view) => goAll(re, files, view)[0] || null;
+const goOne = (re, files, view) => {
+  const all = goAll(re, files, view);
   return all.length === 1 ? all[0] : null;
 };
+
+// Each name's first `func name(` or `func name[` in the files, in order, as goFind(\bfunc\s+name\s*[[(])
+// finds it, found in one pass a package and view rather than once a name.
+const GO_FUNC_NAMED = /\bfunc\s+([\p{L}\p{N}_]+)\s*[[(]/gu;
+const goIndexes = new WeakMap();
+const goIndex = (files, view, kind, make) => {
+  if (!goIndexes.has(files)) goIndexes.set(files, new Map());
+  const byView = goIndexes.get(files);
+  const key = view ?? goIndex;
+  if (!byView.has(key)) byView.set(key, {});
+  return (byView.get(key)[kind] ??= make());
+};
+const goFuncs = (files, view) =>
+  goIndex(files, view, "funcs", () => {
+    const out = new Map();
+    for (const f of files) {
+      for (const m of (view ? view(f) : f.text).matchAll(GO_FUNC_NAMED)) {
+        if (!out.has(m[1])) out.set(m[1], { file: f, at: m.index, end: m.index + m[0].length });
+      }
+    }
+    return out;
+  });
+// Each name's first variable given a `func` literal in the files, in order: `name = func(`,
+// `name := func(`, or `var name = func(` with anything but an `=` between the name and the `=`
+// (`var name func(Config) http.Handler = func(`). One pass a package and view: each `= func(`, and
+// the text back to the `=` or line before it, is read once.
+const GO_ASSIGNS_FUNC = /=\s*func\s*\(/g;
+const GO_VAR_NAMED = /\bvar\s+([A-Za-z_]\w*)\b/g;
+const goLiterals = (files, view) =>
+  goIndex(files, view, "literals", () => {
+    const out = new Map();
+    const add = (name, file, at, end) => {
+      const had = out.get(name);
+      if (!had || (had.file === file && at < had.at)) out.set(name, { file, at, end });
+    };
+    for (const f of files) {
+      const text = view ? view(f) : f.text;
+      for (const m of text.matchAll(GO_ASSIGNS_FUNC)) {
+        const end = m.index + m[0].length;
+        // `name =` or `name :=`, on the line: a name that is not a field (`s.name = func(`).
+        let k = m.index;
+        if (text[k - 1] === ":") k--;
+        while (k > 0 && (text[k - 1] === " " || text[k - 1] === "\t")) k--;
+        let start = k;
+        while (start > 0 && /\w/.test(text[start - 1])) start--;
+        if (start < k && !/\d/.test(text[start]) && text[start - 1] !== ".") add(text.slice(start, k), f, start, end);
+        // `var name ... =`, back to the line's start or an `=` before it.
+        let from = m.index;
+        while (from > 0 && text[from - 1] !== "\n" && text[from - 1] !== "=") from--;
+        for (const v of text.slice(from, m.index).matchAll(GO_VAR_NAMED)) add(v[1], f, from + v.index, end);
+      }
+    }
+    return out;
+  });
 
 /** The package directory a Go type or function name `T` / `pkg.T`, read in `file`, is in. */
 function goNamed(ref, file, project) {
@@ -376,26 +431,31 @@ function goTypeOf(receiver, file, project) {
   return goNamed(ret, def.file, project);
 }
 
-/** The definition a Go handler `receiver.name` (receiver may be null) refers to from `file`. */
-export function goResolve(name, receiver, file, project) {
+/**
+ * The definition a Go handler `receiver.name` (receiver may be null) refers to from `file`. With
+ * `view`, each file is read as that gives it (its comments blanked, say), and with `literals`, a
+ * variable given a `func` literal (`var name = func(`, `name := func(`) is a function's definition
+ * too, where no `func name(` is found. `end` is just past the `(` or `[` the parameters open with.
+ */
+export function goResolve(name, receiver, file, project, { view, literals = false } = {}) {
   const n = escapeRe(name);
-  const func = new RegExp(`\\bfunc\\s+${n}\\s*[[(]`);
   const method = new RegExp(`\\bfunc\\s*\\([^)]*\\)\\s*${n}\\s*\\(`);
+  const declared = (files) => goFuncs(files, view).get(name) || (literals ? goLiterals(files, view).get(name) : null) || null;
   const own = goPackage(posix.dirname(file.rel), project);
   const imports = goImportsOf(file);
-  if (!receiver) return goFind(func, own);
+  if (!receiver) return declared(own);
   if (imports.has(receiver)) {
     const dir = goPackageDir(imports.get(receiver), project);
-    return dir ? goFind(func, goPackage(dir, project)) : null;
+    return dir ? declared(goPackage(dir, project)) : null;
   }
   // A method of the receiver's own type, where its type is read; else the one method of that name.
   const type = goTypeOf(receiver, file, project);
   if (type) {
     const own = new RegExp(`\\bfunc\\s*\\(\\s*\\w*\\s*\\*?\\s*${escapeRe(type.name)}\\s*(?:\\[[^\\]]*\\])?\\s*\\)\\s*${n}\\s*\\(`);
-    return goOne(own, goPackage(type.dir, project));
+    return goOne(own, goPackage(type.dir, project), view);
   }
-  const here = goAll(method, own);
+  const here = goAll(method, own, view);
   if (here.length) return here.length === 1 ? here[0] : null;
   const dirs = [...new Set([...imports.values()].map((p) => goPackageDir(p, project)).filter(Boolean))];
-  return goOne(method, dirs.flatMap((d) => goPackage(d, project)));
+  return goOne(method, dirs.flatMap((d) => goPackage(d, project)), view);
 }

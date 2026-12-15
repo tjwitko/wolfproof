@@ -1822,6 +1822,13 @@ const goAdapter = {
     const out = [];
     let code = null;
     let framework;
+    // Each route's line, counted on from the last route's: they are found in order.
+    let counted = 0;
+    let lines = 1;
+    const lineAt = (at) => {
+      for (; counted < at; counted++) if (text[counted] === "\n") lines++;
+      return lines;
+    };
     GO_ROUTE_RE.lastIndex = 0;
     let m;
     while ((m = GO_ROUTE_RE.exec(text))) {
@@ -1836,7 +1843,8 @@ const goAdapter = {
       const to = close === undefined ? (lineEnd === -1 ? text.length : lineEnd) : close + 1;
       const { context, inlineBodies } = goCallContext(text, code, from, to);
       const firstLine = text.slice(from, Math.min(lineEnd === -1 ? text.length : lineEnd, from + 240));
-      framework ??= frameworkIn(text, texts, GO_FRAMEWORKS);
+      // Once a file: null, no framework or more than one, is an answer too.
+      if (framework === undefined) framework = frameworkIn(text, texts, GO_FRAMEWORKS);
       // `Handle` and `HandleFunc` with a path first are net/http's (or chi's or gorilla/mux's, which
       // follow it), in a Gin or Echo file too: Gin's `Handle` takes the method first.
       const own = /^Handle/.test(verb) ? null : framework;
@@ -1848,7 +1856,7 @@ const goAdapter = {
         context,
         ...goMiddleware(context, own),
         inlineBodies,
-        line: text.slice(0, m.index).split("\n").length,
+        line: lineAt(m.index),
         // Where it is registered, for Gin's middleware registered before it (gin-middleware-order.mjs).
         ...(own === "Gin" && ctx.rel !== undefined ? { gin: { rel: ctx.rel, receiverEnd, at: m.index } } : {}),
       });
@@ -1952,34 +1960,41 @@ function goMiddleware(context, framework) {
 }
 
 // A call with arguments that is not called again (`requireAuth(h)`, `authCallback(cfg)`) wraps the
-// handler when it is handed one. Where the function is declared in the project its parameters say
-// so: it is a wrapper when one of them is an `http.Handler`, an `http.HandlerFunc` or a
-// `func(http.ResponseWriter, *http.Request)`, and otherwise it makes the handler from what it is
-// given. A function imported from outside the project, or not found, is taken as a wrapper.
+// handler when it is handed one. Where the function is declared in the project, with `func` or as a
+// variable given a `func` literal, its parameters say so: it is a wrapper when one of them is an
+// `http.Handler`, an `http.HandlerFunc` or a `func(http.ResponseWriter, *http.Request)`, and
+// otherwise it makes the handler from what it is given. Comments are not read, in the parameters or
+// as a declaration. A function imported from outside the project, or not found, is taken as a
+// wrapper.
 const GO_HANDLER_PARAM =
   /\bhttp\s*\.\s*Handler(?:Func)?\b|\bfunc\s*\(\s*(?:\w+\s+)?http\s*\.\s*ResponseWriter\s*,\s*(?:\w+\s+)?\*\s*http\s*\.\s*Request\s*\)/;
+const goCodes = new WeakMap();
+const goCodeOf = (f) => {
+  if (!goCodes.has(f)) goCodes.set(f, goCode(f.text));
+  return goCodes.get(f);
+};
+const goMaskedView = (f) => goCodeOf(f).masked;
 function goWrapsHandler(chain, home) {
   if (!home?.go) return true;
   const parts = chain.split(".").map((p) => p.trim());
   const name = parts.at(-1);
   const receiver = parts.length > 1 ? parts.at(-2) : null;
-  const found = goResolve(name, receiver, home.file, home.project);
+  const found = goResolve(name, receiver, home.file, home.project, { view: goMaskedView, literals: true });
   if (!found) return true;
-  const params = goParamsAt(found.file.text, found.at, name);
+  const params = goParamsAt(goCodeOf(found.file), found.end - 1);
   return params === null || GO_HANDLER_PARAM.test(params);
 }
-// The parameter list of the function `name` declared at `at` (`func name(...)`, `func (r T) name(...)`,
-// `func name[T any](...)`), or null when it is not read.
-function goParamsAt(text, at, name) {
-  const m = new RegExp(`\\b${name}\\s*(?:\\[[^\\]]*\\]\\s*)?\\(`, "g");
-  m.lastIndex = at;
-  if (!m.exec(text)) return null;
-  let depth = 1;
-  for (let i = m.lastIndex; i < text.length; i++) {
-    if (text[i] === "(") depth++;
-    else if (text[i] === ")" && !--depth) return text.slice(m.lastIndex, i);
+// The parameter list whose `(`, or type parameters' `[`, is at `at`, comments blanked; or null when
+// it is not closed.
+function goParamsAt({ masked, closeAt }, at) {
+  if (masked[at] === "[") {
+    const close = closeAt.get(at);
+    if (close === undefined) return null;
+    at = close + 1;
+    while (at < masked.length && /\s/.test(masked[at])) at++;
   }
-  return null;
+  const close = masked[at] === "(" ? closeAt.get(at) : undefined;
+  return close === undefined ? null : masked.slice(at + 1, close);
 }
 const GO_AFTER_CALL = /\s*(\S)/y;
 const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;

@@ -200,10 +200,12 @@ handed on (`withLog(newAuthCallback())`, `chain(requireAuth(), h)`): none of the
 whose name begins `new` or `make` makes the handler (`newAuthHandler(db)`,
 `handlers.NewAuthHandler(db)`), and a call whose result a method is taken from is that method's
 receiver (`authAPI(db).Delete`): neither is read, unless what the call returns is called on the
-handler (`newAuthMiddleware(cfg)(h)`). Where a called function is declared in the project, it counts
+handler (`newAuthMiddleware(cfg)(h)`). Where a called function is declared in the project, with
+`func` or as a variable given a `func` literal (`var authCallback = func(cfg Config) ...`), it counts
 only when one of its parameters is an `http.Handler`, an `http.HandlerFunc` or a
 `func(http.ResponseWriter, *http.Request)`: `authCallback(cfg)`, declared
-`func authCallback(cfg Config) http.HandlerFunc`, makes the handler and is not read.
+`func authCallback(cfg Config) http.HandlerFunc`, makes the handler and is not read. A comment in the
+parameters, or a declaration in a comment, is not read.
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
 
 A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,
@@ -222,8 +224,9 @@ Gin copies a router's middleware into a route when the route is registered, and 
 the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
 and for the routes of a group made from `r` after it (`api := r.Group("/api")`), and not for a route
 registered before it, a group made before it, or another router. A group made with authentication
-(`r.Group("/api", AuthRequired())`) covers its routes, and each argument of a `Use` is read, so
-`r.Use(gin.Logger(), AuthRequired())` counts. Where the routes are registered in a function
+(`r.Group("/api", AuthRequired())`) covers its routes, and so does one given authentication by a
+`Use` as it is made (`api := r.Group("/api").Use(AuthRequired())`), which does not cover the routes on
+`r`. Each argument of a `Use` is read, so `r.Use(gin.Logger(), AuthRequired())` counts. Where the routes are registered in a function
 the router is passed to (`func Register(g *gin.RouterGroup)`, or a method of a server struct whose
 field holds the router), they count as covered when every call of that function that is found is
 made after the router's authentication; where the router is one a function returns

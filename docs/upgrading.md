@@ -2074,19 +2074,23 @@ that checks it (`VerifyToken()`, `TokenRequired()`) and is not a CSRF or rate-li
 arguments, so `r.Use(Logger(authLogger))` and `r.Use(Wrap(authMiddleware))` do not count. A route's
 own middleware is read by the same words, so gin's `r.GET("/x", AuthorHeaders(), h)`,
 `r.GET("/x", rateLimitGuard, h)` and `r.GET("/x", protectFromCSRF(), h)` are now reported open. A
-call with arguments to a function declared in the project, `http.HandleFunc("/x", authCallback(cfg))`,
-is read as making the handler, not as middleware, unless one of that function's parameters is a
-handler. In Echo, chi and gorilla/mux, a `Use` that appears only in a
+call with arguments to a function declared in the project, with `func` or as a variable given a
+`func` literal, `http.HandleFunc("/x", authCallback(cfg))`, is read as making the handler, not as
+middleware, unless one of that function's parameters is a handler. In Echo, chi and gorilla/mux, a `Use` that appears only in a
 string, `log.Print("r.Use(AuthMiddleware)")`, no longer counts either. Names in lower case now count:
 `r.Use(jwtMiddleware.MiddlewareFunc())`, `r.Use(jwtauth.Verifier(ta))`, `r.Use(authMiddleware)`.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
-`r.Use(gin.Logger(), AuthRequired())`; both were reported open. A gin route covered this way names the
+`r.Use(gin.Logger(), AuthRequired())`; both were reported open. A group given authentication by a
+`Use` as it is made, `api := r.Group("/api").Use(AuthRequired())`, still counts for the routes on
+`api`, and no longer for those on `r`. A gin route covered this way names the
 file and line of that middleware. Echo, chi and gorilla/mux apply
 a router's `Use` to every route whenever it is called, and are read as before. On the calibration
-projects only gitea moves: 741 to 781 of 823 routes open, still blocked as before. The 40 were
+projects only gitea moves: 741 to 795 of 823 routes open, still blocked as before. Of the 54, 40 were
 credited only by the name of their handler, such as `auth.SignIn`, `admin.DeleteAuthSource` and
-`repo.ActivityAuthors`. No calibration project uses gin.
+`repo.ActivityAuthors`, and 14 by a word in what the route was handed that is not authentication,
+such as `crossOriginProtect`, scope constants from `auth_model` and form types such as
+`forms.TwoFactorScratchAuthForm`. No calibration project uses gin.
 
 ## Keeping current
 

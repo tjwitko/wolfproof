@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { jsImportFrom, jsMethods, jsOwnDefinitionPattern } from "./handler-names.mjs";
+import { goResolve, jsImportFrom, jsMethods, jsOwnDefinitionPattern } from "./handler-names.mjs";
 
 // How the import statements were read before, as it was written.
 function oldImportFrom(text) {
@@ -178,4 +178,25 @@ test("a handler's name is resolved in time that grows with the length of the tex
       rmSync(dir, { recursive: true });
     }
   }
+});
+
+// A Go function is found where a search of its package, file by file, first finds it, from one
+// index of the package's declarations a view of its files; and so is a variable given a func literal.
+test("a Go name resolves to its first declaration in the package, in the view asked for", () => {
+  const go = (rel, text) => ({ rel, text: `package main\n\nimport "net/http"\n\n${text}` });
+  const blank = (f) => f.text.replace(/\/\/[^\n]*/g, (c) => " ".repeat(c.length));
+  const at = (found) => found && `${found.file.rel}:${found.file.text.slice(found.at, found.end)}`;
+  // Two files of one package, for two build tags.
+  const tagged = [go("auth_linux.go", "func requireAuth(next http.Handler) http.Handler { return next }\n"), go("auth_other.go", "func requireAuth(cfg Config) http.Handler { return nil }\n")];
+  assert.equal(at(goResolve("requireAuth", null, tagged[1], tagged)), "auth_linux.go:func requireAuth(");
+  // A variable given a func literal, then given another.
+  const literals = [go("cb.go", "var authCallback = func(cfg Config) http.HandlerFunc { return nil }\n\nfunc init() {\n\tauthCallback = func(next http.Handler) http.HandlerFunc { return nil }\n}\n")];
+  assert.equal(at(goResolve("authCallback", null, literals[0], literals, { literals: true })), "cb.go:var authCallback = func(");
+  assert.equal(goResolve("authCallback", null, literals[0], literals), null);
+  // The same files read with their comments and without: each view has its own index.
+  const commented = [go("mw.go", "// func requireAuth(cfg Config) http.Handler\nfunc requireAuth(next http.Handler) http.Handler { return next }\n")];
+  const raw = goResolve("requireAuth", null, commented[0], commented);
+  const masked = goResolve("requireAuth", null, commented[0], commented, { view: blank });
+  assert.ok(masked.at > raw.at, `${raw.at} ${masked.at}`);
+  assert.equal(goResolve("requireAuth", null, commented[0], commented).at, raw.at);
 });
