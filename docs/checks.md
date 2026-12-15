@@ -187,6 +187,27 @@ passed as the handler is judged by the [rule for checks inside the handler](#aut
 not read for a name. A group's middleware written after the group's routes
 (`m.Group("/x", func() {...}, reqToken())`) is not read.
 
+The handler is not middleware, whatever its name: `http.HandleFunc("/x", deleteAuthTokens)` and
+gin's `r.GET("/x", authCallback)` name none. Gin runs a route's arguments in the order they are
+written, and the last is the handler, so only what is written before it counts: in
+`r.DELETE("/x", remove, AuthRequired())` the check runs after the work. Echo's handler is the first
+argument after the path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one
+handler, which may be wrapped: in `requireAuth(h)` the wrapper counts and `h` does not, and a call
+with no arguments in the handler's place (`newAuthHandler()`) makes the handler and is not read.
+
+Gin copies a router's middleware into a route when the route is registered, and into a group when
+the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
+and for the routes of a group made from `r` after it (`api := r.Group("/api")`), and not for a route
+registered before it, a group made before it, or another router. A group made with authentication
+(`r.Group("/api", AuthRequired())`) covers its routes, and each argument of a `Use` is read, so
+`r.Use(gin.Logger(), AuthRequired())` counts. Where the routes are registered in a function
+the router is passed to (`func Register(g *gin.RouterGroup)`, or a method of a server struct whose
+field holds the router), they count as covered when every call of that function that is found is
+made after the router's authentication; where the router is one a function returns
+(`r := setupRouter()`), when it is covered at each of that function's returns. A route with no such
+call found is not covered. The finding names the file and line of the middleware that covers each
+route.
+
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its
 directory, and of the directories above it when `cascadeHooks: true`, as autoload applies them;

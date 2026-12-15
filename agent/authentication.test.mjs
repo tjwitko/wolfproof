@@ -3187,6 +3187,35 @@ const GO_CONTEXT_CASES = [
   ["a func literal that looks up the Authorization header and refuses", GO_NET('func main() {\n\thttp.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {\n\t\tif _, ok := tokens.Lookup(r.Header.Get("Authorization")); !ok {\n\t\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\t\treturn\n\t\t}\n\t})\n}\n'), { "ANY /x": "a credential checked in the handler" }],
 ];
 
+// The handler is not middleware, whatever its name. Gin's is the last argument, and Gin runs the
+// arguments in order, so what follows the handler runs after it; Echo's is the first after the
+// path. net/http, chi and gorilla/mux take one handler, which may be wrapped: the wrapper counts.
+const GO_CHI = (body) => `package main\n\nimport "github.com/go-chi/chi/v5"\n\nfunc main() {\n\tr := chi.NewRouter()\n${body}\n}\n`;
+const GO_MUX = (body) => `package main\n\nimport "github.com/gorilla/mux"\n\nfunc main() {\n\tr := mux.NewRouter()\n${body}\n}\n`;
+GO_CONTEXT_CASES.push(
+  ["a net/http handler whose name holds an auth word", GO_NET('func main() { http.HandleFunc("/x", deleteAuthTokens) }\n'), { "ANY /x": null }],
+  ["a net/http handler converted with http.HandlerFunc", GO_NET('func main() { http.Handle("/x", http.HandlerFunc(authCallback)) }\n'), { "ANY /x": null }],
+  ["a net/http handler wrapped in middleware, the handler named for auth", GO_NET('func main() { http.Handle("/x", requireAuth(authCallback)) }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a net/http handler wrapped by middleware a call returns", GO_NET('func main() { http.Handle("/x", jwtauth.Verifier(t)(h)) }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a net/http handler passed to a wrapper with other values", GO_NET('func main() { http.Handle("/x", withLogger(log, authCallback)) }\n'), { "ANY /x": null }],
+  ["a net/http handler passed to a wrapper before middleware a call makes", GO_NET('func main() { http.Handle("/x", adapt(h, requireAuth())) }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a net/http handler a call with no arguments makes", GO_NET('func main() { http.Handle("/x", newAuthHandler()) }\n'), { "ANY /x": null }],
+  ["a chi handler that is a method value named for auth", GO_CHI('\tr.Delete("/x", s.handleAuthTokens)'), { "DELETE /x": null }],
+  ["a gorilla/mux handler named for auth, with Methods after", GO_MUX('\tr.HandleFunc("/x", authHandler).Methods("DELETE")'), { "ANY /x": null }],
+  ["a Gin handler named for auth", GO_GIN('\tr.GET("/x", authCallback)'), { "GET /x": null }],
+  ["a Gin handler a call makes, named for auth", GO_GIN('\tr.GET("/x", handlers.AuthCallback())'), { "GET /x": null }],
+  ["a Gin handler that is a method value named for auth", GO_GIN('\tr.DELETE("/x", authCtl.Delete)'), { "DELETE /x": null }],
+  ["Gin middleware after the handler", GO_GIN('\tr.DELETE("/x", remove, AuthRequired())'), { "DELETE /x": null }],
+  ["Gin middleware with arguments after the handler", GO_GIN('\tr.DELETE("/x", remove, AuthRequired(cfg))'), { "DELETE /x": null }],
+  ["Gin middleware named after the handler", GO_GIN('\tr.DELETE("/x", remove, authMiddleware)'), { "DELETE /x": null }],
+  ["Gin middleware between others and the handler", GO_GIN('\tr.DELETE("/x", logger(), AuthRequired(), remove)'), { "DELETE /x": "middleware in the route's chain" }],
+  ["Gin middleware before a func literal handler", GO_GIN('\tr.GET("/x", AuthRequired(), func(c *gin.Context) {\n\t\tc.JSON(200, nil)\n\t})'), { "GET /x": "middleware in the route's chain" }],
+  ["an Echo handler named for auth", GO_ECHO('\te.DELETE("/x", deleteAuthTokens)'), { "DELETE /x": null }],
+  ["an Echo handler named for auth, then other middleware", GO_ECHO('\te.DELETE("/x", deleteAuthTokens, logger)'), { "DELETE /x": null }],
+  ["an Echo handler named for auth, then auth middleware", GO_ECHO('\te.GET("/x", authCallback, requireAuth)'), { "GET /x": "middleware in the route's chain" }],
+  ["Echo middleware after the handler, written as a call", GO_ECHO('\te.DELETE("/x", remove, AuthRequired())'), { "DELETE /x": "middleware in the route's chain" }],
+);
+
 test("a Go route's middleware is read from its own registration call", () => {
   const wrong = [];
   for (const [name, src, want] of GO_CONTEXT_CASES) {
@@ -3246,6 +3275,115 @@ test("a Go handler or middleware is judged by the same in-body rule in gin as in
     if (got !== want) wrong.push(`${name}: ${JSON.stringify(got)}`);
   }
   assert.deepEqual(wrong, []);
+});
+
+// Gin copies a router's middleware into a route when the route is registered, and into a group when
+// the group is made, so `Use` reaches only what is registered after it on its own router. A route in a
+// function the router is passed to, or one a function returns, is read as the router is at the call.
+const GIN_MAIN = (body, after = "") => GO_GIN(body) + after;
+const GIN_FILE = (pkg, body) => `package ${pkg}\n\nimport "github.com/gin-gonic/gin"\n\n${body}`;
+const REGISTER = (pkg, param, path) => GIN_FILE(pkg, `func Register(g *gin.${param}) {\n\tg.DELETE("${path}", remove)\n}\n`);
+const SERVER = (order) =>
+  GIN_FILE("main", `type Server struct{ router *gin.Engine }\n\nfunc New() *Server {\n\ts := &Server{router: gin.Default()}\n${order}\treturn s\n}\n\nfunc (s *Server) routes() {\n\ts.router.GET("/x", list)\n}\n`);
+const SETUP = (body) => GIN_FILE("main", `func setupRouter(dev bool) *gin.Engine {\n\tr := gin.Default()\n${body}}\n\nfunc main() {\n\tr := setupRouter(false)\n\tr.GET("/x", list)\n}\n`);
+const before = (at) => `authentication middleware registered before it (${at})`;
+const GIN_ORDER_CASES = [
+  ["r.Use before the route", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tr.GET("/x", list)') }, { "GET /x": before("main.go:7") }],
+  ["r.Use after the route", { "main.go": GIN_MAIN('\tr.GET("/x", list)\n\tr.Use(AuthRequired())') }, { "GET /x": null }],
+  ["r.Use of middleware that is not authentication", { "main.go": GIN_MAIN('\tr.Use(gin.Logger())\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  ["r.Use of logging and then authentication, in one call", { "main.go": GIN_MAIN('\tr.Use(gin.Logger(), AuthRequired())\n\tr.GET("/x", list)') }, { "GET /x": before("main.go:7") }],
+  ["r.Use only in a comment", { "main.go": GIN_MAIN('\t// r.Use(AuthRequired())\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  ["r.Use only in a string", { "main.go": GIN_MAIN('\tlog.Print("r.Use(AuthRequired())")\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  ["r.Use of a func literal, whose body is not read", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) { checkAuth(c) })\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  ["r.Use, then the router made again", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tr = gin.New()\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  ["a group made before r.Use", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tr.Use(AuthRequired())\n\tapi.GET("/x", list)') }, { "GET /x": null }],
+  ["a group made after r.Use", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tapi := r.Group("/api")\n\tapi.GET("/x", list)') }, { "GET /x": before("main.go:7") }],
+  ["a group's own Use before its route", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tapi.Use(AuthRequired())\n\tapi.GET("/x", list)') }, { "GET /x": before("main.go:8") }],
+  ["a group's own Use after its route", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tapi.GET("/x", list)\n\tapi.Use(AuthRequired())') }, { "GET /x": null }],
+  ["a group's Use, and a route on the router it came from", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tapi.Use(AuthRequired())\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  ["a group made with authentication", { "main.go": GIN_MAIN('\tapi := r.Group("/api", AuthRequired())\n\tapi.GET("/x", list)') }, { "GET /x": before("main.go:7") }],
+  ["a group made with other middleware", { "main.go": GIN_MAIN('\tapi := r.Group("/api", gin.Logger())\n\tapi.GET("/x", list)') }, { "GET /x": null }],
+  ["routes in braces after a group's Use", { "main.go": GIN_MAIN('\tv1 := r.Group("/v1")\n\tv1.Use(JWT())\n\t{\n\t\tv1.GET("/x", list)\n\t}') }, { "GET /x": before("main.go:8") }],
+  ["two routers, Use on one", { "main.go": GIN_MAIN('\tr.GET("/x", list)\n\tadmin := gin.New()\n\tadmin.Use(AuthRequired())\n\tadmin.GET("/y", list)') }, { "GET /x": null, "GET /y": before("main.go:9") }],
+  ["routes in another package, registered after r.Use", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\troutes.Register(r)'), "routes/routes.go": REGISTER("routes", "Engine", "/x") }, { "DELETE /x": before("main.go:7") }],
+  ["routes in another package, registered before r.Use", { "main.go": GIN_MAIN('\troutes.Register(r)\n\tr.Use(AuthRequired())'), "routes/routes.go": REGISTER("routes", "Engine", "/x") }, { "DELETE /x": null }],
+  ["routes in a group passed on, the group's Use before", { "main.go": GIN_MAIN('\tv1 := r.Group("/api")\n\tv1.Use(AuthRequired())\n\tarticles.Register(v1.Group("/articles"))'), "articles/r.go": REGISTER("articles", "RouterGroup", "/a") }, { "DELETE /a": before("main.go:8") }],
+  ["two packages' Register, one before the group's Use and one after", { "main.go": GIN_MAIN('\tv1 := r.Group("/api")\n\tusers.Register(v1)\n\tv1.Use(AuthRequired())\n\tarticles.Register(v1)'), "users/r.go": REGISTER("users", "RouterGroup", "/u"), "articles/r.go": REGISTER("articles", "RouterGroup", "/a") }, { "DELETE /a": before("main.go:9"), "DELETE /u": null }],
+  ["a group made with authentication, passed on as a group of it", { "main.go": GIN_MAIN('\tadmin := r.Group("/admin", AuthRequired())\n\tusers.Register(admin.Group("/users"))'), "users/r.go": REGISTER("users", "RouterGroup", "/u") }, { "DELETE /u": before("main.go:7") }],
+  ["one call after r.Use and one before", { "main.go": GIN_MAIN('\tRegister(r.Group("/a"))\n\tr.Use(AuthRequired())\n\tRegister(r.Group("/b"))', 'func Register(g *gin.RouterGroup) {\n\tg.DELETE("/x", remove)\n}\n') }, { "DELETE /x": null }],
+  ["an unqualified call from another package's directory", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tRegister(r)'), "routes/routes.go": REGISTER("routes", "Engine", "/x") }, { "DELETE /x": null }],
+  ["a function nobody calls", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())'), "routes.go": REGISTER("main", "Engine", "/x") }, { "DELETE /x": null }],
+  ["the Use inside the function the router is passed to", { "main.go": GIN_MAIN('\troutes.Register(r)'), "routes/routes.go": GIN_FILE("routes", 'func Register(r *gin.Engine) {\n\tr.Use(AuthRequired())\n\tr.GET("/x", list)\n}\n') }, { "GET /x": before("routes/routes.go:6") }],
+  ["two parameters of one type, the second passed after r.Use", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tmount(r.Group("/a"), r.Group("/b"))'), "m.go": GIN_FILE("main", 'func mount(a, b *gin.RouterGroup) interface{} {\n\tb.GET("/x", list)\n\treturn nil\n}\n') }, { "GET /x": before("main.go:7") }],
+  ["a parameter passed something that is not a router", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tmount(r, 1)', 'func mount(r *gin.Engine, n int) {\n\tn.GET("/x", list)\n}\n') }, { "GET /x": null }],
+  ["a parameter named as a router assigned in the caller", { "main.go": GIN_MAIN('\tRegister(r.Group("/a", AuthRequired()))', 'func Register(r *gin.RouterGroup) {\n\tr.GET("/x", list)\n}\n') }, { "GET /x": before("main.go:7") }],
+  ["a server struct's router, its Use before the method that registers", { "main.go": SERVER("\ts.router.Use(AuthRequired())\n\ts.routes()\n") }, { "GET /x": before("main.go:9") }],
+  ["a server struct's router, its Use after the method that registers", { "main.go": SERVER("\ts.routes()\n\ts.router.Use(AuthRequired())\n") }, { "GET /x": null }],
+  ["a router a function returns after its Use", { "main.go": SETUP("\tr.Use(AuthRequired())\n\treturn r\n") }, { "GET /x": before("main.go:7") }],
+  ["a router a function returns with no authentication", { "main.go": SETUP("\tr.Use(gin.Logger())\n\treturn r\n") }, { "GET /x": null }],
+  ["a router a function returns once before its Use", { "main.go": SETUP("\tif dev {\n\t\treturn r\n\t}\n\tr.Use(AuthRequired())\n\treturn r\n") }, { "GET /x": null }],
+  ["r.Use, then the router made again by gin, with a project method of the same name", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tr = gin.New()\n\tr.GET("/x", list)', 'type Server struct{ router *gin.Engine }\n\nfunc (s *Server) New() *gin.Engine {\n\ts.router.Use(AuthRequired())\n\treturn s.router\n}\n') }, { "GET /x": null }],
+  ["a function that registers on itself", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tloop(r)', 'func loop(r *gin.Engine) {\n\tloop(r)\n\tr.GET("/x", list)\n}\n') }, { "GET /x": null }],
+];
+
+test("a Gin route is reached by authentication middleware registered before it, on its own router", () => {
+  const wrong = [];
+  for (const [name, files, want] of GIN_ORDER_CASES) {
+    const { routes } = run(files, (d) => checkAuthentication(d));
+    const got = Object.fromEntries(routes.map((r) => [`${r.method} ${r.route}`, r.protectedBy]));
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(`${name}: ${JSON.stringify(got)}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// A function that passes its router to itself is read once per call, not once per path through it.
+test("a Gin function that calls itself many times is read in bounded time", () => {
+  const calls = "\tloop(r)\n".repeat(12);
+  const started = Date.now();
+  const { routes } = run({ "main.go": GIN_MAIN("\tloop(r)", `func loop(r *gin.Engine) {\n${calls}\tr.GET("/x", list)\n}\n`) }, (d) => checkAuthentication(d));
+  assert.deepEqual(routes.map((r) => r.protectedBy), [null]);
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+});
+
+// Routes registered seven calls below the Use, each function called twelve times by the one above.
+test("a Gin router passed down through many calls is read once per call", () => {
+  const levels = 7;
+  const fns = Array.from({ length: levels }, (_, i) =>
+    i === levels - 1
+      ? `func L${i}(r *gin.RouterGroup) {\n\tr.GET("/x", list)\n}\n`
+      : `func L${i}(r *gin.RouterGroup) {\n${`\tL${i + 1}(r)\n`.repeat(12)}}\n`
+  ).join("");
+  const started = Date.now();
+  const { routes } = run({ "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tL0(r.Group("/a"))', fns) }, (d) => checkAuthentication(d));
+  assert.deepEqual(routes.map((r) => r.protectedBy), [before("main.go:7")]);
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+});
+
+// Echo, chi and gorilla/mux apply a router's Use to every route, whenever it was called.
+test("outside Gin, a router's Use counts for a route registered before it", () => {
+  const wrong = [];
+  for (const [name, src] of [
+    ["chi", GO_CHI('\tr.Get("/x", list)\n\tr.Use(RequireAuth)')],
+    ["Echo", GO_ECHO('\te.GET("/x", list)\n\te.Use(requireAuth)')],
+    ["gorilla/mux", GO_MUX('\tr.HandleFunc("/x", list)\n\tr.Use(AuthMiddleware)')],
+  ]) {
+    const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));
+    if (routes.length !== 1 || routes[0].protectedBy !== "router-wide middleware") wrong.push(`${name}: ${JSON.stringify(routes.map((r) => r.protectedBy))}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// A Gin router's Use does not count for a chi route, though the two share a project.
+test("a Gin router's Use is not read as a chi router's", () => {
+  const { routes } = run(
+    {
+      "web/main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tr.GET("/g", list)'),
+      "api/main.go": 'package api\n\nimport "github.com/go-chi/chi/v5"\n\nfunc Routes() {\n\tr := chi.NewRouter()\n\tr.Get("/c", list)\n}\n',
+    },
+    (d) => checkAuthentication(d)
+  );
+  const got = Object.fromEntries(routes.map((r) => [r.route, r.protectedBy]));
+  assert.deepEqual(got, { "/c": null, "/g": before("web/main.go:7") });
 });
 
 test("a Go health endpoint stays exempt", () => {

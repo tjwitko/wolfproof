@@ -46,6 +46,7 @@ import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { handlerGuard, maskStrings, methodBlock } from "./auth-handler.mjs";
 import { argsAt, flaskRouteAuth, viewDecorators } from "./authentication-flask.mjs";
 import { goResolve, jsResolve } from "./handler-names.mjs";
+import { ginMiddlewareIndex } from "./gin-middleware-order.mjs";
 import { AUTOHOOKS_FILE, autohookCredit } from "./authentication-fastify.mjs";
 import { csharpAdapter } from "./authentication-csharp.mjs";
 import { phpAdapter } from "./authentication-php.mjs";
@@ -1817,9 +1818,10 @@ const goAdapter = {
   // Comments and the contents of strings and runes are left out, and so is the body of a `func`
   // literal handler, which is read as a handler body instead. Nothing after the call is the
   // route's: not the handler declared below `main`, not the next route's middleware.
-  routes(text) {
+  routes(text, texts = [text], ctx = {}) {
     const out = [];
     let code = null;
+    let framework;
     GO_ROUTE_RE.lastIndex = 0;
     let m;
     while ((m = GO_ROUTE_RE.exec(text))) {
@@ -1834,26 +1836,30 @@ const goAdapter = {
       const to = close === undefined ? (lineEnd === -1 ? text.length : lineEnd) : close + 1;
       const { context, inlineBodies } = goCallContext(text, code, from, to);
       const firstLine = text.slice(from, Math.min(lineEnd === -1 ? text.length : lineEnd, from + 240));
+      framework ??= frameworkIn(text, texts, GO_FRAMEWORKS);
+      const receiverEnd = m.index + m[1].length;
       out.push({
         method,
         route: m[3],
         declaration: m[0] + firstLine,
         context,
+        middleware: goMiddleware(context, framework),
         inlineBodies,
         line: text.slice(0, m.index).split("\n").length,
+        // Where it is registered, for Gin's middleware registered before it (gin-middleware-order.mjs).
+        ...(framework === "Gin" && ctx.rel !== undefined ? { gin: { rel: ctx.rel, receiverEnd, at: m.index } } : {}),
       });
     }
     return out;
   },
 
-  globalAuth(all) {
-    if (/\.\s*Use\s*\(\s*[^)]{0,160}?(Auth|JWT|Token|Verify|RequireAuth|Identity)/.test(all)) {
-      return "router-wide middleware";
-    }
+  // A router-wide `Use` is judged route by route (routeAuth below): Gin's reaches only what is
+  // registered after it.
+  globalAuth() {
     return null;
   },
 
-  routeAuth(r, all) {
+  routeAuth(r, all, texts = [all], ctx = {}) {
     // Read the handler, not only the route line. Go's standard library has no middleware chain, so
     // the guard lives INSIDE the handler -- and this adapter used to look only for an auth-ish word
     // beside the route. Both endpoints of the first Go deliverable were reported as accepting
@@ -1877,9 +1883,82 @@ const goAdapter = {
         return "a credential checked in the handler";
       }
     }
-    return AUTH_WORD.test(r.context) ? "middleware in the route's chain" : null;
+    if (AUTH_WORD.test(r.middleware ?? r.context)) return "middleware in the route's chain";
+    return goUseCredit(r, texts, ctx);
   },
 };
+
+// The middleware a Go route's registration call names: its arguments after the path, without the
+// handler. Gin's handler is the last argument and runs after everything before it, so what follows
+// the handler in the chain is never middleware that runs before it; Echo's is the first after the
+// path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one handler, which
+// may be wrapped (`requireAuth(h)`), so of the last argument only the handler it wraps is left out:
+// the last name in it that is not called. A call with no arguments there makes the handler and is
+// left out whole. A handler named `deleteAuthTokens` or `authCallback` is not authentication.
+function goMiddleware(context, framework) {
+  const args = [];
+  let depth = 0;
+  let start = 0;
+  let k = 0;
+  for (; k < context.length; k++) {
+    const c = context[k];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (c === "," && depth === 0) {
+      args.push(context.slice(start, k));
+      start = k + 1;
+    }
+  }
+  args.push(context.slice(start, k));
+  const given = args.filter((a) => a.trim());
+  if (!given.length) return "";
+  if (framework === "Gin") return given.slice(0, -1).join(",");
+  if (framework === "Echo") return given.slice(1).join(",");
+  const handler = given.at(-1).trim();
+  let rest = "";
+  if (!/^[A-Za-z_][\w.\s]*\(\s*\)$/.test(handler)) {
+    const values = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)].filter(
+      (v) => !/^\s*\(/.test(handler.slice(v.index + v[0].length))
+    );
+    const last = values.at(-1);
+    rest = last ? handler.slice(0, last.index) + handler.slice(last.index + last[0].length) : handler;
+  }
+  return [...given.slice(0, -1), rest].join(",");
+}
+
+// An argument of `Use` or `Group` that names authentication.
+const GO_USE_AUTH = /(Auth|JWT|Token|Verify|RequireAuth|Identity)/;
+
+// `Use` with authentication. Echo, chi and gorilla/mux run a router's `Use` for every route on it,
+// whenever it was called, so one anywhere outside a Gin file credits their routes. Gin copies a
+// router's middleware into a route when the route is registered, so only a `Use` before it on its
+// own router, or on the group it was made from, reaches it (agent/gin-middleware-order.mjs).
+const goUseIndexes = new WeakMap();
+function goUseCredit(r, texts, ctx) {
+  if (!goUseIndexes.has(texts)) goUseIndexes.set(texts, {});
+  const cached = goUseIndexes.get(texts);
+  if (r.gin) {
+    cached.gin ??= ginMiddlewareIndex(
+      texts.map((text, i) => ({ rel: ctx.rels?.[i] ?? String(i), text })),
+      {
+        code: goCode,
+        middlewareText: (text, code, from, to) => goCallContext(text, code, from, to).context,
+        namesAuth: (arg) => GO_USE_AUTH.test(arg),
+      }
+    );
+    const { rel, receiverEnd, at } = r.gin;
+    const p = cached.gin;
+    const where = p.creditFor(rel, receiverEnd, at);
+    return where ? `authentication middleware registered before it (${where})` : null;
+  }
+  cached.other ??= texts.some(
+    (t) => !GIN_IMPORT.test(t) && /\.\s*Use\s*\(\s*[^)]{0,160}?(Auth|JWT|Token|Verify|RequireAuth|Identity)/.test(t)
+  );
+  return cached.other ? "router-wide middleware" : null;
+}
+const GIN_IMPORT = GO_FRAMEWORKS[0][1];
 
 // `r.Header.Get("Authorization")`, or Gin's `c.GetHeader("Authorization")`, and the ways a Go
 // handler refuses: the http.Status* constants, `WriteHeader(401)`, Gin's `c.AbortWithStatus(401)`

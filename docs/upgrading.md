@@ -2045,6 +2045,27 @@ check, and a header read or a signature check only in a trailing comment
 (`if !isAdmin(r) { // was: r.Header.Get("Authorization")`) no longer counts either. No calibration
 route reads differently for any of these.
 
+### After v1.23.3
+
+**After v1.23.3: a Go route's handler is not read as its middleware, and gin's middleware counts only
+where gin runs it before the handler.** A handler whose name held an authentication word protected
+its own route: `http.HandleFunc("/x", deleteAuthTokens)`, gin's `r.GET("/x", authCallback)`. The
+handler argument is now left out of the route's middleware: gin's last argument, Echo's first after
+the path, and for net/http, chi and gorilla/mux the handler a call wraps, so `requireAuth(h)` still
+counts. Gin runs a route's arguments in order, so middleware written after its handler,
+`r.DELETE("/x", remove, AuthRequired())`, no longer counts. And gin's `r.Use(...)` counts only for the
+routes registered on that router after it, and the groups made from it after it, as gin applies it;
+a route registered before it, or on another router or group, is now reported open. A route in a
+function the router is passed to counts when every call of it found is made after the authentication.
+A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
+and so does a gin `Use` that names authentication after other middleware in the same call,
+`r.Use(gin.Logger(), AuthRequired())`; both were reported open. A gin route covered this way names the
+file and line of that middleware. Echo, chi and gorilla/mux apply
+a router's `Use` to every route whenever it is called, and are read as before. On the calibration
+projects only gitea moves: 741 to 781 of 823 routes open, still blocked as before. The 40 were
+credited only by the name of their handler, such as `auth.SignIn`, `admin.DeleteAuthSource` and
+`repo.ActivityAuthors`. No calibration project uses gin.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
