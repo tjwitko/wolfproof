@@ -1893,8 +1893,9 @@ const goAdapter = {
 // the handler in the chain is never middleware that runs before it; Echo's is the first after the
 // path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one handler, which
 // may be wrapped (`requireAuth(h)`), so of the last argument only the handler it wraps is left out:
-// the last name in it that is not called. A call with no arguments there makes the handler and is
-// left out whole. A handler named `deleteAuthTokens` or `authCallback` is not authentication.
+// the last name in it that is not called, or the last call with no arguments, which makes the handler
+// (`newAuthHandler()`, `withLog(newAuthCallback())`). A handler named `deleteAuthTokens` or
+// `authCallback` is not authentication.
 function goMiddleware(context, framework) {
   const args = [];
   let depth = 0;
@@ -1916,15 +1917,12 @@ function goMiddleware(context, framework) {
   if (!given.length) return "";
   if (framework === "Gin") return given.slice(0, -1).join(",");
   if (framework === "Echo") return given.slice(1).join(",");
-  const handler = given.at(-1).trim();
-  let rest = "";
-  if (!/^[A-Za-z_][\w.\s]*\(\s*\)$/.test(handler)) {
-    const values = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)].filter(
-      (v) => !/^\s*\(/.test(handler.slice(v.index + v[0].length))
-    );
-    const last = values.at(-1);
-    rest = last ? handler.slice(0, last.index) + handler.slice(last.index + last[0].length) : handler;
-  }
+  const handler = given.at(-1);
+  const values = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*(?:\s*\(\s*\))?/g)].filter(
+    (v) => !/^\s*\(/.test(handler.slice(v.index + v[0].length))
+  );
+  const last = values.at(-1);
+  const rest = last ? handler.slice(0, last.index) + handler.slice(last.index + last[0].length) : handler;
   return [...given.slice(0, -1), rest].join(",");
 }
 

@@ -193,7 +193,8 @@ written, and the last is the handler, so only what is written before it counts: 
 `r.DELETE("/x", remove, AuthRequired())` the check runs after the work. Echo's handler is the first
 argument after the path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one
 handler, which may be wrapped: in `requireAuth(h)` the wrapper counts and `h` does not, and a call
-with no arguments in the handler's place (`newAuthHandler()`) makes the handler and is not read.
+with no arguments in the handler's place makes the handler and is not read, alone
+(`newAuthHandler()`) or wrapped (`withLog(newAuthCallback())`).
 
 Gin copies a router's middleware into a route when the route is registered, and into a group when
 the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
@@ -204,8 +205,12 @@ registered before it, a group made before it, or another router. A group made wi
 the router is passed to (`func Register(g *gin.RouterGroup)`, or a method of a server struct whose
 field holds the router), they count as covered when every call of that function that is found is
 made after the router's authentication; where the router is one a function returns
-(`r := setupRouter()`), when it is covered at each of that function's returns. A route with no such
-call found is not covered. The finding names the file and line of the middleware that covers each
+(`r := setupRouter()`), when it is covered at each of that function's returns. A function the router
+is handed to before the route (`addAuth(r)`) covers it when it calls `Use` with authentication on
+that router, itself or through a function it hands the router on to, and a `func` literal given a
+name (`setup := func(e *gin.Engine) {...}`) is read as a function. A deferred call runs after the
+routes, so `defer r.Use(AuthRequired())` covers nothing. A route with no such call found is not
+covered, and nor is a route on a package-level router whose `Use` is in `init()`. The finding names the file and line of the middleware that covers each
 route.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an

@@ -16,15 +16,24 @@
 //   it is at the call: `Register(v1)`, `articles.Register(v1.Group("/articles"))`, `s.routes()`. A
 //   call is the function's when it is unqualified in the function's own package, qualified by that
 //   package's name, or, for a method, qualified by a value rather than a package the caller imports.
+// - A function the router is handed to before the route (`addAuth(r)`) covers it when it applies an
+//   authentication `Use` to that parameter, itself or through a function it hands the router on to.
+// - A `func` literal given a name (`setup := func(e *gin.Engine) {...}`) is a function that the calls
+//   after it in the same function reach, and it sees the names around it as they are at each call.
+// - A deferred call runs when its function returns, after its routes: a `defer r.Use(...)`, a `Use`
+//   in a deferred literal, and a deferred `addAuth(r)` cover nothing.
 // Every return, and every call found, must be covered; with none found the route is not. A name
 // assigned anywhere else (a package variable, a struct literal's field) has only the `Use` calls in
-// the route's own function, before the route.
+// the route's own function, before the route: a package router whose `Use` is in `init()` is not
+// covered.
 
 // A Go identifier, or a field reached through one or more dots: `api`, `s.router`.
 const CHAIN = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 const FUNC_DECL = /^func\s*(?:\(\s*([A-Za-z_]\w*)?[^()]*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?\(/gm;
 const MORE = /\s*\.\s*\w+/y;
 const RETURN = /\breturn\s+([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(?=[\n;}])/g;
+const LITERAL = /\b([A-Za-z_]\w*)\s*:?=\s*func\s*\(/g;
+const FUNC_AFTER = /\s*func\s*\(/y;
 const MAX_DEPTH = 24;
 
 const strip = (s) => s.replace(/\s+/g, "");
@@ -93,6 +102,20 @@ function lastBefore(list, at) {
   return lo - 1;
 }
 
+// The declared function whose body holds `at`, by binary search; or null.
+function topAt(p, at) {
+  let lo = 0;
+  let hi = p.fns.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const f = p.fns[mid];
+    if (at <= f.open) hi = mid - 1;
+    else if (at >= f.end) lo = mid + 1;
+    else return f;
+  }
+  return null;
+}
+
 const push = (map, key, value) => {
   const list = map.get(key);
   if (list) list.push(value);
@@ -121,7 +144,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     }
     return {
       rel: f.rel, text: f.text, code: c, masked: c.masked, closeAt: c.closeAt, openAt, pkg, dir, imports,
-      fns: [], assigns: new Map(), uses: new Map(), callAt: new Map(),
+      fns: [], lits: [], litsByName: new Map(), assigns: new Map(), uses: new Map(), passes: new Map(), callAt: new Map(),
     };
   });
   // `file:line`, from the file's line starts, found once.
@@ -136,6 +159,19 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
   const callsByName = new Map();
   const fnsByName = new Map();
 
+  // The body's brace after a parameter list closing at `close`, past the results (an `interface{}`
+  // or `struct{...}` result is skipped), and the brace that ends it; or null.
+  const bodyAfter = (masked, closeAt, close) => {
+    for (let i = close + 1; i < masked.length && masked[i] !== "\n"; i++) {
+      if (masked[i] === "(") i = closeAt.get(i) ?? i;
+      else if (masked[i] === "{") {
+        if (/\b(?:interface|struct)\s*$/.test(masked.slice(close + 1, i))) i = closeAt.get(i) ?? i;
+        else return closeAt.has(i) ? [i, closeAt.get(i)] : null;
+      }
+    }
+    return null;
+  };
+
   for (const p of parsed) {
     const { masked, closeAt, openAt } = p;
     FUNC_DECL.lastIndex = 0;
@@ -144,20 +180,9 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const paren = m.index + m[0].length - 1;
       const close = closeAt.get(paren);
       if (close === undefined) continue;
-      // The body's brace, past the results: an `interface{}` or `struct{...}` result is skipped.
-      let open;
-      for (let i = close + 1; i < masked.length && masked[i] !== "\n"; i++) {
-        if (masked[i] === "(") i = closeAt.get(i) ?? i;
-        else if (masked[i] === "{") {
-          if (/\b(?:interface|struct)\s*$/.test(masked.slice(close + 1, i))) i = closeAt.get(i) ?? i;
-          else {
-            open = i;
-            break;
-          }
-        }
-      }
-      const end = open === undefined ? undefined : closeAt.get(open);
-      if (end === undefined) continue;
+      const body = bodyAfter(masked, closeAt, close);
+      if (!body) continue;
+      const [open, end] = body;
       const method = masked[m.index + 4] === "(" || /^func\s+\(/.test(m[0]);
       const recv = method ? m[1] ?? null : null;
       const f = { p, name: m[2], method, recv, params: params(masked.slice(paren + 1, close)), paren, open, end };
@@ -165,6 +190,42 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       push(fnsByName, f.name, f);
       FUNC_DECL.lastIndex = end;
     }
+    // A `func` literal given a name, `setup := func(e *gin.Engine) {...}`, is read as a function
+    // that only the calls after it in the same function reach.
+    LITERAL.lastIndex = 0;
+    while ((m = LITERAL.exec(masked))) {
+      const paren = m.index + m[0].length - 1;
+      const close = closeAt.get(paren);
+      const body = close === undefined ? null : bodyAfter(masked, closeAt, close);
+      const scope = body ? topAt(p, m.index) : null;
+      if (!scope) continue;
+      p.lits.push({ p, name: m[1], literal: true, method: false, recv: null, params: params(masked.slice(paren + 1, close)), open: body[0], end: body[1], scope });
+    }
+    // Each literal's nearest literal around it, for finding the innermost one by position.
+    const around = [];
+    for (const lit of p.lits) {
+      while (around.length && around.at(-1).end < lit.open) around.pop();
+      lit.parent = around.at(-1) ?? null;
+      around.push(lit);
+      push(p.litsByName, lit.name, lit);
+    }
+    // What a `defer` puts off until its function returns: the rest of its line, or the whole of a
+    // `func` literal it calls.
+    const deferred = new Int32Array(masked.length + 1);
+    for (const d of masked.matchAll(/\bdefer\b/g)) {
+      let to = masked.indexOf("\n", d.index);
+      FUNC_AFTER.lastIndex = d.index + 5;
+      const lit = FUNC_AFTER.exec(masked);
+      if (lit) {
+        const close = closeAt.get(lit.index + lit[0].length - 1);
+        const body = close === undefined ? null : bodyAfter(masked, closeAt, close);
+        if (body) to = body[1];
+      }
+      if (to === -1) to = masked.length;
+      deferred[d.index]++;
+      deferred[to + 1]--;
+    }
+    for (let i = 1; i < deferred.length; i++) deferred[i] += deferred[i - 1];
     const declared = new Set(p.fns.map((f) => f.paren));
     for (let i = 0; i < masked.length; i++) {
       const c = masked[i];
@@ -200,36 +261,54 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
         while (j > 0 && isSpace(masked[j - 1])) j--;
         const recv = masked[j - 1] === "." ? expressionBefore(masked, j - 1, openAt) : null;
         if (masked[j - 1] === "." && !recv) continue;
-        if (name === "Use" && recv) {
-          const chain = strip(masked.slice(recv[0], recv[1]));
-          if (CHAIN.test(chain) && authIn(p, i, close, 0)) push(p.uses, chain, { at: k });
-        }
         const call = { p, name, at: k, open: i, close, q: recv ? strip(masked.slice(recv[0], recv[1])) : null };
         p.callAt.set(i, call);
         push(callsByName, name, call);
+        // A deferred call runs after every route its function registers.
+        if (deferred[k] > 0) continue;
+        if (name === "Use" && recv) {
+          if (CHAIN.test(call.q) && authIn(p, i, close, 0)) push(p.uses, call.q, { at: k });
+          continue;
+        }
+        // A router handed to a function: `addAuth(r)`.
+        for (const [index, [a, b]] of argRanges(masked, i + 1, close).entries()) {
+          const arg = strip(masked.slice(a, b));
+          if (CHAIN.test(arg)) push(p.passes, arg, { at: k, call, index });
+        }
       }
     }
   }
 
-  // The function whose body holds `at`, by binary search over the file's functions.
+  // The innermost function whose body holds `at`: a named literal, or the declared function.
   const fnAt = (p, at) => {
+    const top = topAt(p, at);
+    if (!top) return null;
     let lo = 0;
-    let hi = p.fns.length - 1;
-    while (lo <= hi) {
+    let hi = p.lits.length;
+    while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      const f = p.fns[mid];
-      if (at <= f.open) hi = mid - 1;
-      else if (at >= f.end) lo = mid + 1;
-      else return f;
+      if (p.lits[mid].open < at) lo = mid + 1;
+      else hi = mid;
     }
-    return null;
+    let lit = p.lits[lo - 1];
+    while (lit && !(at < lit.end)) lit = lit.parent;
+    return lit ?? top;
   };
 
-  const reaches = (f, call) => {
-    if (f.method) return call.q !== null && !call.p.imports.has(call.q);
-    if (call.q === null) return call.p.dir === f.p.dir && call.p.pkg === f.p.pkg;
-    return call.q === f.p.pkg;
+  // The functions a call reaches: the named literal before it in the same function, or else a
+  // declared function, unqualified in its own package's directory, qualified by its package's name,
+  // or, for a method, qualified by a value rather than a package the caller imports.
+  const targets = (call) => {
+    const scope = call.q === null ? topAt(call.p, call.at) : null;
+    const lit = scope ? (call.p.litsByName.get(call.name) || []).filter((l) => l.end < call.at && l.scope === scope).pop() : null;
+    if (lit) return [lit];
+    return (fnsByName.get(call.name) || []).filter((f) => {
+      if (f.method) return call.q !== null && !call.p.imports.has(call.q);
+      if (call.q === null) return call.p.dir === f.p.dir && call.p.pkg === f.p.pkg;
+      return call.q === f.p.pkg;
+    });
   };
+  const callersOf = (f) => (callsByName.get(f.name) || []).filter((call) => targets(call).includes(f));
 
   // Each result is kept: a function called from many places that are themselves called from many
   // places is worked out once per call, not once per path to it. A call that leads back to itself
@@ -254,7 +333,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
   // A router a function returns: every `return X` in the one function the call can reach must be
   // covered, as X is at that return.
   function creditReturned(call, depth) {
-    const found = (fnsByName.get(call.name) || []).filter((f) => reaches(f, call));
+    const found = targets(call);
     if (found.length !== 1) return null;
     const [f] = found;
     const body = f.p.masked.slice(f.open, f.end);
@@ -262,6 +341,33 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     if (!returns.length) return null;
     return all(returns, (m) => creditChain(f.p, strip(m[1]), f.open + m.index, depth + 1));
   }
+
+  // Where a function applies authentication to the router `chain` before it returns: a `Use` on it
+  // anywhere in the function, or in a function it hands the router to. Or null.
+  function applies(f, chain, depth) {
+    if (depth > MAX_DEPTH || !chain) return null;
+    return remembered(`a\0${f.p.rel}\0${f.open}\0${chain}`, () => {
+      const use = (f.p.uses.get(chain) || []).find((u) => u.at > f.open && u.at < f.end);
+      if (use) return where(f.p, use.at);
+      for (const pass of f.p.passes.get(chain) || []) {
+        if (pass.at > f.open && pass.at < f.end) {
+          const got = handedOn(pass, depth + 1);
+          if (got) return got;
+        }
+      }
+      return null;
+    });
+  }
+  const handedOn = (pass, depth) => {
+    const found = targets(pass.call);
+    return found.length === 1 ? applies(found[0], found[0].params[pass.index], depth) : null;
+  };
+  // The calls in file p that hand the router `chain` to a function that applies authentication, in
+  // order, worked out once.
+  const coveringPasses = (p, chain, depth) =>
+    remembered(`h\0${p.rel}\0${chain}`, () =>
+      (p.passes.get(chain) || []).map((pass) => ({ at: pass.at, where: handedOn(pass, depth + 1) })).filter((x) => x.where)
+    );
 
   // Where authentication reaches the router `chain` in file p at offset `at`, or null.
   function creditChain(p, chain, at, depth) {
@@ -276,17 +382,23 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const uses = p.uses.get(chain) || [];
       const u = lastBefore(uses, at);
       if (u >= 0 && uses[u].at > since) return where(p, uses[u].at);
+      const passes = coveringPasses(p, chain, depth);
+      const h = lastBefore(passes, at);
+      if (h >= 0 && passes[h].at > since) return passes[h].where;
       // What it was made from: `gin.New()` is a call into no project function, so it covers nothing.
       if (assigned) return creditExpr(p, assigned.from, assigned.to, assigned.at, depth + 1);
       // Not assigned in this function: one of its parameters, or a field of its receiver, as its
       // callers pass it.
       const [head, ...rest] = chain.split(".");
       const suffix = rest.length ? `.${rest.join(".")}` : "";
-      const index = f.method && head === f.recv ? "recv" : f.params.indexOf(head);
+      let index = f.method && head === f.recv ? "recv" : f.params.indexOf(head);
+      // A named literal sees the names of the function around it, as they are where it is called.
+      if (index === -1 && f.literal) index = "closure";
       if (index === -1) return null;
-      const callers = (callsByName.get(f.name) || []).filter((call) => reaches(f, call));
+      const callers = callersOf(f);
       if (!callers.length) return null;
       return all(callers, (call) => {
+        if (index === "closure") return creditChain(call.p, chain, call.at, depth + 1);
         if (index === "recv") return CHAIN.test(call.q) ? creditChain(call.p, `${call.q}${suffix}`, call.at, depth + 1) : null;
         const arg = argRanges(call.p.masked, call.open + 1, call.close)[index];
         if (!arg) return null;
