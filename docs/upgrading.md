@@ -2052,15 +2052,17 @@ where gin runs it before the handler.** A handler whose name held an authenticat
 its own route: `http.HandleFunc("/x", deleteAuthTokens)`, gin's `r.GET("/x", authCallback)`. The
 handler argument is now left out of the route's middleware: gin's last argument, Echo's first after
 the path, and for net/http, chi and gorilla/mux the handler a call wraps, a name or a call with no
-arguments, so `requireAuth(h)` still counts and `withLog(newAuthCallback())` does not. Gin runs a route's arguments in order, so middleware written after its handler,
+arguments, so `requireAuth(h)` still counts and `withLog(newAuthCallback())` does not, in a gin or
+Echo file too. Gin runs a route's arguments in order, so middleware written after its handler,
 `r.DELETE("/x", remove, AuthRequired())`, no longer counts. And gin's `r.Use(...)` counts only for the
 routes registered on that router after it, and the groups made from it after it, as gin applies it;
 a route registered before it, or on another router or group, is now reported open. A route in a
 function the router is passed to counts when every call of it found is made after the authentication,
 and a helper the router is handed to before the route counts when it applies authentication to it.
 A deferred `Use` covers nothing, since it runs after the routes are registered, and nor does a `Use`
-inside an `if`, a loop, a `switch` case or a goroutine that the route is outside: such routes are now
-reported open.
+inside an `if`, a loop, a `switch` or `select` case, or a goroutine that the route is outside: such
+routes are now reported open. So is a route on a router a function returns when one of its returns
+gives a router without authentication.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
 `r.Use(gin.Logger(), AuthRequired())`; both were reported open. A gin route covered this way names the

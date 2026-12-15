@@ -194,7 +194,8 @@ written, and the last is the handler, so only what is written before it counts: 
 argument after the path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one
 handler, which may be wrapped: in `requireAuth(h)` the wrapper counts and `h` does not, and a call
 with no arguments in the handler's place makes the handler and is not read, alone
-(`newAuthHandler()`) or wrapped (`withLog(newAuthCallback())`).
+(`newAuthHandler()`) or wrapped (`withLog(newAuthCallback())`). `http.Handle` and `http.HandleFunc`
+are read this way in a Gin or Echo file too.
 
 Gin copies a router's middleware into a route when the route is registered, and into a group when
 the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
@@ -210,10 +211,14 @@ is handed to before the route (`addAuth(r)`) covers it when it calls `Use` with 
 that router, itself or through a function it hands the router on to, and a `func` literal given a
 name (`setup := func(e *gin.Engine) {...}`) is read as a function. A deferred call runs after the
 routes, so `defer r.Use(AuthRequired())` covers nothing. A `Use` counts only where it runs whenever
-the route is registered: one inside an `if`, a loop, a `switch` case or a goroutine that the route is
-outside covers nothing after that block, and nor does a helper that may return before its `Use`. A
-group made again inside such a block (`api = r.Group("/api", AuthRequired())`) may or may not have
-been, so only a `Use` after it counts. A route with no such call found is not
+the route is registered: one inside an `if`, a loop, a `case` of a `switch` or `select`, or a
+goroutine (`go r.Use(...)` too) that the route is outside covers nothing after that block, and nor
+does a helper that may return before its `Use`. A bare `{ }` block, or a `func` literal called where
+it is written, runs in line. A group made again inside such a block
+(`api = r.Group("/api", AuthRequired())`) may or may not have been, so only a `Use` after it counts.
+Names assigned together (`admin, api := r.Group(...), r.Group(...)`, `r, err := setupRouter()`) are
+each read with their own value or result, and a function that returns a router counts only when
+every `return` in it returns one that is covered. A route with no such call found is not
 covered, and nor is a route on a package-level router whose `Use` is in `init()`. The finding names the file and line of the middleware that covers each
 route.
 

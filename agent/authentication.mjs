@@ -1837,17 +1837,20 @@ const goAdapter = {
       const { context, inlineBodies } = goCallContext(text, code, from, to);
       const firstLine = text.slice(from, Math.min(lineEnd === -1 ? text.length : lineEnd, from + 240));
       framework ??= frameworkIn(text, texts, GO_FRAMEWORKS);
+      // `Handle` and `HandleFunc` with a path first are net/http's (or chi's or gorilla/mux's, which
+      // follow it), in a Gin or Echo file too: Gin's `Handle` takes the method first.
+      const own = /^Handle/.test(verb) ? null : framework;
       const receiverEnd = m.index + m[1].length;
       out.push({
         method,
         route: m[3],
         declaration: m[0] + firstLine,
         context,
-        middleware: goMiddleware(context, framework),
+        middleware: goMiddleware(context, own),
         inlineBodies,
         line: text.slice(0, m.index).split("\n").length,
         // Where it is registered, for Gin's middleware registered before it (gin-middleware-order.mjs).
-        ...(framework === "Gin" && ctx.rel !== undefined ? { gin: { rel: ctx.rel, receiverEnd, at: m.index } } : {}),
+        ...(own === "Gin" && ctx.rel !== undefined ? { gin: { rel: ctx.rel, receiverEnd, at: m.index } } : {}),
       });
     }
     return out;

@@ -10,7 +10,10 @@
 // - A route on X is reached by an authentication `Use` on X after X was last assigned in the same
 //   function and before the route, or by what X was made from: the group it was made from, as that
 //   group was when X was made, and the group's own arguments; or the router a function returned
-//   (`r := setupRouter()`), as it was at each of that function's returns.
+//   (`r := setupRouter()`), as it was at each of that function's returns, outside the `func` literals
+//   in it. Several names assigned at once are each paired with the value at their place, or, from one
+//   call, with the result at their place (`r, err := setupRouter()`); a name that cannot be paired
+//   covers nothing.
 // - A route on a parameter (`func Register(r *gin.RouterGroup)`) or on its receiver's field
 //   (`func (s *Server) routes()` with `s.router`) is reached by what the function's callers pass, as
 //   it is at the call: `Register(v1)`, `articles.Register(v1.Group("/articles"))`, `s.routes()`. A
@@ -20,13 +23,15 @@
 //   authentication `Use` to that parameter, itself or through a function it hands the router on to.
 // - A `func` literal given a name (`setup := func(e *gin.Engine) {...}`) is a function that the calls
 //   after it in the same function reach, and it sees the names around it as they are at each call.
-// - A deferred call runs when its function returns, after its routes: a `defer r.Use(...)` and a
-//   deferred `addAuth(r)` cover nothing.
+// - A deferred call runs when its function returns, after its routes, and a `go` statement apart
+//   from them: a `defer r.Use(...)`, `go r.Use(...)` and a deferred `addAuth(r)` cover nothing.
 // - A `Use`, a call handing the router on, or an assignment, counts only in a block that holds the
-//   route too: not in an `if`, a loop, a `switch` case or a `func` literal the route is outside. An
-//   `=` in such a block may have run, so only what follows it covers the route; a `:=` in one
-//   declares another variable and is passed over. In a function the router is handed to, only a
-//   `Use` in the function's own body, with no `return` before it, counts.
+//   route too: not in an `if`, a loop, a `case` clause of a `switch` or `select`, or a `func` literal
+//   the route is outside. A bare `{ }` block, and a literal called where it is written with no
+//   `return` in it, run in line. An `=` in such a block may have run, so only what follows it covers
+//   the route; a `:=` in one, or in the header of an `if`, `for` or `switch`, declares another
+//   variable for that block and is passed over. In a function the router is handed to, only a `Use`
+//   in the function's own body, with no `return` before it, counts.
 // Every return, and every call found, must be covered; with none found the route is not. A name
 // assigned anywhere else (a package variable, a struct literal's field) has only the `Use` calls in
 // the route's own function, before the route: a package router whose `Use` is in `init()` is not
@@ -37,9 +42,8 @@ const CHAIN = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 // The receiver is read whole and its name apart: two runs of spaces side by side in the pattern made
 // a `func (` followed by a long run of spaces and no `)` take time quadratic in the run.
 const FUNC_DECL = /^func\s*(?:\(([^()]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?\(/gm;
-const MORE = /\s*\.\s*\w+/y;
-const RETURN = /\breturn\s+([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(?=[\n;}])/g;
 const LITERAL = /\b([A-Za-z_]\w*)\s*:?=\s*func\s*\(/g;
+const FUNC_IN = /\bfunc\s*\(/g;
 const MAX_DEPTH = 24;
 
 const strip = (s) => s.replace(/\s+/g, "");
@@ -91,9 +95,49 @@ function expressionBefore(masked, end, openAt) {
   return stop > i ? [i, stop] : null;
 }
 
-// A function's parameter names, in order: `a, b *gin.RouterGroup` names two.
-function params(list) {
-  return list.split(",").map((p) => /^\s*([A-Za-z_]\w*)/.exec(p)?.[1] ?? null);
+// A function's parameter names, in order, split at top-level commas: `a, b *gin.RouterGroup` names
+// two, and `f func(a, b int), e *gin.Engine` names `f` and `e`.
+function params(masked, from, to) {
+  return argRanges(masked, from, to).map(([a, b]) => /^\s*([A-Za-z_]\w*)/.exec(masked.slice(a, b))?.[1] ?? null);
+}
+
+// `=` as an assignment at i: not `==`, `!=`, `<=`, `>=` or `+=`, and `:=` counts.
+const assignsAt = (masked, i) => {
+  if (masked[i] !== "=" || masked[i + 1] === "=") return false;
+  const op = masked[i - 1] === ":" ? masked[i - 2] : masked[i - 1];
+  return !/[=!<>+\-*/%&|^]/.test(op || "");
+};
+
+// Where a statement that goes on from `from` ends: at a newline that does not follow an operator or a
+// comma, a `;` or `:`, another assignment, or a bracket it did not open. A `{` ends it too where
+// `brace` is false, as in the header of an `if`, a `for` or a `switch`; otherwise a composite
+// literal's braces are passed over.
+function statementEnd(masked, closeAt, from, brace) {
+  let last = "";
+  for (let i = from; i < masked.length; i++) {
+    const c = masked[i];
+    if (c === "(" || c === "[" || (c === "{" && brace)) {
+      if (!closeAt.has(i)) return i;
+      i = closeAt.get(i);
+      last = ")";
+    } else if (c === "\n") {
+      if (!last || !/[.,+\-*/%&|^<>=!]/.test(last)) return i;
+    } else if (";:{})]".includes(c) || assignsAt(masked, i)) return i;
+    else if (!isSpace(c)) last = c;
+  }
+  return masked.length;
+}
+
+// Whether any of the sorted positions lies strictly between from and to.
+function anyBetween(list, from, to) {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid] <= from) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < list.length && list[lo] < to;
 }
 
 // The last entry of a sorted array of positions before `at`, by binary search; -1 when none.
@@ -191,7 +235,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const [open, end] = body;
       const method = m[1] !== undefined;
       const recv = method ? /^\s*([A-Za-z_]\w*)/.exec(m[1])?.[1] ?? null : null;
-      const f = { p, name: m[2], method, recv, params: params(masked.slice(paren + 1, close)), paren, open, end };
+      const f = { p, name: m[2], method, recv, params: params(masked, paren + 1, close), paren, open, end };
       p.fns.push(f);
       push(fnsByName, f.name, f);
       FUNC_DECL.lastIndex = end;
@@ -205,7 +249,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const body = close === undefined ? null : bodyAfter(masked, closeAt, close);
       const scope = body ? topAt(p, m.index) : null;
       if (!scope) continue;
-      p.lits.push({ p, name: m[1], literal: true, method: false, recv: null, params: params(masked.slice(paren + 1, close)), open: body[0], end: body[1], scope });
+      p.lits.push({ p, name: m[1], literal: true, method: false, recv: null, params: params(masked, paren + 1, close), open: body[0], end: body[1], scope });
     }
     // Each literal's nearest literal around it, for finding the innermost one by position.
     const around = [];
@@ -215,10 +259,11 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       around.push(lit);
       push(p.litsByName, lit.name, lit);
     }
-    // What a `defer` puts off until its function returns: the rest of its line. A `Use` in a deferred
-    // `func` literal is in a block the routes are outside, and is left out as any such one is.
+    // What a `defer` puts off until its function returns, or a `go` statement runs apart: the rest of
+    // its line. A `Use` in such a `func` literal is in a block the routes are outside, and is left out
+    // as any such one is.
     const deferred = new Int32Array(masked.length + 1);
-    for (const d of masked.matchAll(/\bdefer\b/g)) {
+    for (const d of masked.matchAll(/\b(?:defer|go)\b/g)) {
       let to = masked.indexOf("\n", d.index);
       if (to === -1) to = masked.length;
       deferred[d.index]++;
@@ -226,33 +271,85 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     }
     for (let i = 1; i < deferred.length; i++) deferred[i] += deferred[i - 1];
     const declared = new Set(p.fns.map((f) => f.paren));
-    // The braces open at each point, so a `Use` is known by the block it runs in.
+    // A `func` literal called where it is written, `func() {...}()`, not by `go` or `defer`, and with
+    // no `return` in it, runs its body in line.
+    const inLine = new Set();
+    p.returns = [...masked.matchAll(/\breturn\b/g)].map((m) => m.index);
+    for (const m of masked.matchAll(/\bfunc\s*\(/g)) {
+      const close = closeAt.get(m.index + m[0].length - 1);
+      const body = close === undefined ? null : bodyAfter(masked, closeAt, close);
+      if (!body || !/^\s*\(/.test(masked.slice(body[1] + 1, body[1] + 40))) continue;
+      if (/\b(?:go|defer)\s*$/.test(masked.slice(Math.max(0, m.index - 20), m.index))) continue;
+      if (!anyBetween(p.returns, body[0], body[1])) inLine.add(body[0]);
+    }
+    // The blocks open at each point: each brace, and each `case` or `default` clause of a `switch` or
+    // `select`. `scope` is the innermost, where a `:=` declares its name; `run` the innermost that may
+    // not run whenever the code around it does: a bare `{ }` block and a literal called in line are not.
     const blocks = [];
+    const clauseEnd = new Map();
+    p.clauseEnd = clauseEnd;
+    const top = () => blocks.at(-1) ?? { id: -1, run: -1 };
     for (let i = 0; i < masked.length; i++) {
       const c = masked[i];
-      if (c === "{") blocks.push(i);
-      else if (c === "}") blocks.pop();
-      // `X := ...` or `X = ...`, not `==`, `!=`, `<=`, `>=` or `+=`.
-      const op = masked[i - 1] === ":" ? masked[i - 2] : masked[i - 1];
-      if (c === "=" && masked[i + 1] !== "=" && !/[=!<>+\-*/%&|^]/.test(op || "")) {
-        const lhs = expressionBefore(masked, masked[i - 1] === ":" ? i - 1 : i, openAt);
-        if (!lhs) continue;
-        const chain = strip(masked.slice(lhs[0], lhs[1]));
-        if (!CHAIN.test(chain)) continue;
-        let rhs = i + 1;
-        while (rhs < masked.length && isSpace(masked[rhs]) && masked[rhs] !== "\n") rhs++;
-        // The right-hand side as far as the statement goes: a chain, and calls on it.
-        let k = rhs;
-        while (k < masked.length && (isWord(masked[k]) || masked[k] === "." || masked[k] === " " || masked[k] === "\t")) k++;
-        while (masked[k] === "(" && closeAt.has(k)) {
-          k = closeAt.get(k) + 1;
-          MORE.lastIndex = k;
-          const more = MORE.exec(masked);
-          if (!more) break;
-          k += more[0].length;
+      if (c === "{") {
+        let j = i;
+        while (j > 0 && isSpace(masked[j - 1])) j--;
+        // A brace that starts its statement, at the start of a line or after another statement, opens
+        // a bare block (or an element of a composite literal, which holds no statements).
+        const bare = j === 0 || "{};:,".includes(masked[j - 1]) || masked.slice(j, i).includes("\n");
+        blocks.push({ id: i, run: bare || inLine.has(i) ? top().run : i });
+      } else if (c === "}") {
+        while (blocks.length && blocks.at(-1).clause) clauseEnd.set(blocks.pop().id, i);
+        blocks.pop();
+      } else if ((c === "c" || c === "d") && !isWord(masked[i - 1]) && /^(?:case|default)\b/.test(masked.slice(i, i + 8))) {
+        if (blocks.length && blocks.at(-1).clause) clauseEnd.set(blocks.pop().id, i);
+        blocks.push({ id: i, run: i, clause: true });
+      }
+      // `X := ...` or `X = ...`; or `a, b := x, y`, each name with the value at its place.
+      if (assignsAt(masked, i)) {
+        const declares = masked[i - 1] === ":";
+        const opAt = declares ? i - 1 : i;
+        // Back to where the statement starts.
+        let start = opAt;
+        for (;;) {
+          const b = masked[start - 1];
+          if (start === 0) break;
+          if ((b === ")" || b === "]") && openAt.has(start - 1)) start = openAt.get(start - 1);
+          else if (b === "\n") {
+            let q = start - 1;
+            while (q > 0 && isSpace(masked[q - 1])) q--;
+            if (masked[q - 1] !== ",") break;
+            start = q - 1;
+          } else if (";{}(:=".includes(b)) break;
+          else start--;
         }
-        while (k > rhs && isSpace(masked[k - 1])) k--;
-        if (k > rhs) push(p.assigns, chain, { at: lhs[0], from: rhs, to: k, block: blocks.at(-1) ?? -1, declares: masked[i - 1] === ":" });
+        const head = /^\s*(if|for|switch|select|case|var|else\s+if)?\s*/.exec(masked.slice(start, opAt));
+        const keyword = head[1] ?? "";
+        const header = /^(?:if|for|switch|select|else\s+if)$/.test(keyword);
+        const names = argRanges(masked, start + head[0].length, opAt).map(([a, b]) => {
+          const name = strip(masked.slice(a, b));
+          if (CHAIN.test(name)) return name;
+          return keyword === "var" ? /^\s*([A-Za-z_]\w*)\s/.exec(masked.slice(a, b))?.[1] ?? null : null;
+        });
+        const end = statementEnd(masked, closeAt, i + 1, !header);
+        const values = argRanges(masked, i + 1, end);
+        // A header's `:=` declares its name for the block after it, and a `for` runs it each time round.
+        let brace = end;
+        while (header && masked[brace] === ";") brace = statementEnd(masked, closeAt, brace + 1, false);
+        const after = header && masked[brace] === "{" ? brace : null;
+        const scope = after ?? top().id;
+        const run = after !== null && keyword === "for" ? after : top().run;
+        const at = start + head[0].length;
+        for (const [n, name] of names.entries()) {
+          if (!name || name === "_") continue;
+          const entry = { at, block: run, scope, declares };
+          if (values.length === names.length) [entry.from, entry.to] = values[n];
+          else if (values.length === 1 && names.length > 1 && masked.slice(values[0][0], values[0][1]).trim().endsWith(")")) {
+            [entry.from, entry.to] = values[0];
+            entry.index = n;
+          } else entry.unknown = true;
+          push(p.assigns, name, entry);
+        }
       } else if (c === "(" && isWord(masked[i - 1])) {
         // A call: `F(...)`, `q.F(...)`, or `X.Use(...)`.
         const close = closeAt.get(i);
@@ -270,13 +367,13 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
         // A deferred call runs after every route its function registers.
         if (deferred[k] > 0) continue;
         if (name === "Use" && recv) {
-          if (CHAIN.test(call.q) && authIn(p, i, close, 0)) push(p.uses, call.q, { at: k, block: blocks.at(-1) ?? -1 });
+          if (CHAIN.test(call.q) && authIn(p, i, close, 0)) push(p.uses, call.q, { at: k, block: top().run });
           continue;
         }
         // A router handed to a function: `addAuth(r)`.
         for (const [index, [a, b]] of argRanges(masked, i + 1, close).entries()) {
           const arg = strip(masked.slice(a, b));
-          if (CHAIN.test(arg)) push(p.passes, arg, { at: k, call, index, block: blocks.at(-1) ?? -1 });
+          if (CHAIN.test(arg)) push(p.passes, arg, { at: k, call, index, block: top().run });
         }
       }
     }
@@ -333,16 +430,47 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     return first;
   };
 
-  // A router a function returns: every `return X` in the one function the call can reach must be
-  // covered, as X is at that return.
-  function creditReturned(call, depth) {
+  // The `return`s in a function's body and not in a `func` literal within it, found once.
+  function ownReturns(f) {
+    const { masked, closeAt } = f.p;
+    const outer = [];
+    FUNC_IN.lastIndex = f.open + 1;
+    let m;
+    while ((m = FUNC_IN.exec(masked)) && m.index < f.end) {
+      const close = closeAt.get(m.index + m[0].length - 1);
+      const range = close === undefined ? null : bodyAfter(masked, closeAt, close);
+      // A literal's own literals are within it: go on past its end.
+      if (range && range[1] < f.end) {
+        outer.push(range);
+        FUNC_IN.lastIndex = range[1];
+      }
+    }
+    let k = 0;
+    return f.p.returns.filter((at) => {
+      if (at <= f.open || at >= f.end) return false;
+      while (k < outer.length && outer[k][1] < at) k++;
+      return !(k < outer.length && outer[k][0] < at);
+    });
+  }
+
+  // A router a function returns: every `return` in the one function the call can reach, and not in a
+  // `func` literal within it, must be covered, as what it returns is there. `index` is the result's
+  // place where the call's results are assigned to several names (`r, err := setupRouter()`).
+  function creditReturned(call, depth, index) {
     const found = targets(call);
     if (found.length !== 1) return null;
     const [f] = found;
-    const body = f.p.masked.slice(f.open, f.end);
-    const returns = [...body.matchAll(RETURN)];
+    const { masked, closeAt } = f.p;
+    f.ownReturns ??= ownReturns(f);
+    const returns = f.ownReturns;
     if (!returns.length) return null;
-    return all(returns, (m) => creditChain(f.p, strip(m[1]), f.open + m.index, depth + 1));
+    return all(returns, (at) => {
+      const values = argRanges(masked, at + 6, statementEnd(masked, closeAt, at + 6, true));
+      // One value where there are several results is a call that returns them all: `return other()`.
+      if (index !== undefined && values.length === 1) return creditExpr(f.p, values[0][0], values[0][1], at, depth + 1, index);
+      const value = values[index ?? 0];
+      return value ? creditExpr(f.p, value[0], value[1], at, depth + 1) : null;
+    });
   }
 
   // Where a function applies authentication to the router `chain` whenever it is called: a `Use` on
@@ -383,12 +511,12 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       // A `Use`, a call handing the router to a function that applies one, or an assignment, runs
       // before the route when it is in a block that holds the route too: not one in an `if`, a loop or
       // a literal the route is outside.
-      const holds = (x) => x.block === -1 || p.closeAt.get(x.block) > at;
+      const holds = (x, id = x.block) => id === -1 || (p.closeAt.get(id) ?? p.clauseEnd.get(id)) > at;
       // The last assignment before the route, leaving out a `:=` in such a block, which declares
       // another variable. An `=` in one may not have run, so only what follows it can cover the route.
       const assigns = p.assigns.get(chain) || [];
       let a = lastBefore(assigns, at);
-      while (a >= 0 && assigns[a].at > f.open && assigns[a].declares && !holds(assigns[a])) a--;
+      while (a >= 0 && assigns[a].at > f.open && assigns[a].declares && !holds(assigns[a], assigns[a].scope)) a--;
       const assigned = a >= 0 && assigns[a].at > f.open ? assigns[a] : null;
       const since = assigned ? assigned.at : f.open;
       const uses = p.uses.get(chain) || [];
@@ -396,7 +524,10 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const passes = coveringPasses(p, chain, depth);
       for (let h = lastBefore(passes, at); h >= 0 && passes[h].at > since; h--) if (holds(passes[h])) return passes[h].where;
       // What it was made from: `gin.New()` is a call into no project function, so it covers nothing.
-      if (assigned) return holds(assigned) ? creditExpr(p, assigned.from, assigned.to, assigned.at, depth + 1) : null;
+      if (assigned) {
+        if (assigned.unknown || !holds(assigned)) return null;
+        return creditExpr(p, assigned.from, assigned.to, assigned.at, depth + 1, assigned.index);
+      }
       // Not assigned in this function: one of its parameters, or a field of its receiver, as its
       // callers pass it.
       const [head, ...rest] = chain.split(".");
@@ -419,10 +550,11 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     });
   }
 
-  // An expression: a chain, `Y.Group(path, mw...)` on one, or a call that returns a router.
-  function creditExpr(p, from, to, at, depth) {
+  // An expression: a chain, `Y.Group(path, mw...)` on one, or a call that returns a router. With
+  // `index`, the result at that place of a call that returns several, which only a call can be.
+  function creditExpr(p, from, to, at, depth, index) {
     if (depth > MAX_DEPTH) return null;
-    return remembered(`e\0${p.rel}\0${from}\0${to}\0${at}`, () => {
+    return remembered(`e\0${p.rel}\0${from}\0${to}\0${at}\0${index}`, () => {
       const text = strip(p.masked.slice(from, to));
       if (CHAIN.test(text)) return creditChain(p, text, at, depth + 1);
       let end = to;
@@ -430,7 +562,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const open = p.masked[end - 1] === ")" ? p.openAt.get(end - 1) : undefined;
       const call = open === undefined ? undefined : p.callAt.get(open);
       if (!call) return null;
-      if (call.name !== "Group" || call.q === null) return creditReturned(call, depth + 1);
+      if (call.name !== "Group" || call.q === null) return creditReturned(call, depth + 1, index);
       if (authIn(p, open, end - 1, 1)) return where(p, call.at);
       let k = call.at;
       while (k > 0 && isSpace(p.masked[k - 1])) k--;
