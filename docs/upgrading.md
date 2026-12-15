@@ -2071,8 +2071,12 @@ A Go `Use` names authentication by whole words of a name, so `r.Use(AuthorHeader
 protect a router, in Echo, chi and gorilla/mux too, and a token or an identity counts only with a word
 that checks it (`VerifyToken()`, `TokenRequired()`) and is not a CSRF or rate-limit token
 (`ValidateCSRFToken()`, `CheckRateLimitToken()`). Only the middleware's own name is read, not its
-arguments, so `r.Use(Logger(authLogger))` and `r.Use(Wrap(authMiddleware))` do not count. In Echo,
-chi and gorilla/mux, a `Use` that appears only in a
+arguments, so `r.Use(Logger(authLogger))` and `r.Use(Wrap(authMiddleware))` do not count. A route's
+own middleware is read by the same words, so gin's `r.GET("/x", AuthorHeaders(), h)`,
+`r.GET("/x", rateLimitGuard, h)` and `r.GET("/x", protectFromCSRF(), h)` are now reported open. A
+call with arguments to a function declared in the project, `http.HandleFunc("/x", authCallback(cfg))`,
+is read as making the handler, not as middleware, unless one of that function's parameters is a
+handler. In Echo, chi and gorilla/mux, a `Use` that appears only in a
 string, `log.Print("r.Use(AuthMiddleware)")`, no longer counts either. Names in lower case now count:
 `r.Use(jwtMiddleware.MiddlewareFunc())`, `r.Use(jwtauth.Verifier(ta))`, `r.Use(authMiddleware)`.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,

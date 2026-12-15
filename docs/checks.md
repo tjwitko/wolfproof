@@ -200,11 +200,14 @@ handed on (`withLog(newAuthCallback())`, `chain(requireAuth(), h)`): none of the
 whose name begins `new` or `make` makes the handler (`newAuthHandler(db)`,
 `handlers.NewAuthHandler(db)`), and a call whose result a method is taken from is that method's
 receiver (`authAPI(db).Delete`): neither is read, unless what the call returns is called on the
-handler (`newAuthMiddleware(cfg)(h)`).
+handler (`newAuthMiddleware(cfg)(h)`). Where a called function is declared in the project, it counts
+only when one of its parameters is an `http.Handler`, an `http.HandlerFunc` or a
+`func(http.ResponseWriter, *http.Request)`: `authCallback(cfg)`, declared
+`func authCallback(cfg Config) http.HandlerFunc`, makes the handler and is not read.
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
 
-A `Use`, or a gin `Group`, names authentication by a word of a name: `auth`, `authn`, `authz` or
-`authed`, a word that begins `authenticat` or `authoriz` or ends in `auth`, or one that holds `jwt`,
+A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,
+`authn`, `authz` or `authed`, a word that begins `authenticat` or `authoriz` or ends in `auth`, or one that holds `jwt`,
 in any case. So `AuthRequired()`, `gin.BasicAuth(...)`, `jwtauth.Verifier(...)`, `oauth.Middleware()`
 and `jwtMiddleware.MiddlewareFunc()` count, and `AuthorHeaders()`, `ListAuthors()` and
 `limiter.TokenBucket()` do not. A token or an identity counts only with a word that checks it, in the

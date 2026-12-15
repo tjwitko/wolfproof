@@ -1846,7 +1846,7 @@ const goAdapter = {
         route: m[3],
         declaration: m[0] + firstLine,
         context,
-        middleware: goMiddleware(context, own),
+        ...goMiddleware(context, own),
         inlineBodies,
         line: text.slice(0, m.index).split("\n").length,
         // Where it is registered, for Gin's middleware registered before it (gin-middleware-order.mjs).
@@ -1886,7 +1886,8 @@ const goAdapter = {
         return "a credential checked in the handler";
       }
     }
-    if (AUTH_WORD.test(r.middleware ?? r.context)) return "middleware in the route's chain";
+    const wrapping = (r.calledWith ?? []).filter((chain) => goWrapsHandler(chain, r.home));
+    if (goNamesAuth([r.middleware ?? r.context, ...wrapping].join(","))) return "middleware in the route's chain";
     return goUseCredit(r, texts, ctx);
   },
 };
@@ -1900,7 +1901,8 @@ const goAdapter = {
 // (`logging(authCallback, opts)`). A call that is not called again makes the handler when it has no
 // arguments (`newAuthHandler()`, `withLog(newAuthCallback())`) or its name begins `new` or `make`
 // (`newAuthHandler(db)`, `handlers.NewAuthHandler(db)`), and a call whose result is selected from is
-// the receiver of a method (`authAPI(db).Delete`). A handler named `deleteAuthTokens` or
+// the receiver of a method (`authAPI(db).Delete`). Any other call with arguments is a wrapper, unless
+// it is declared in the project without a handler parameter (goWrapsHandler). A handler named `deleteAuthTokens` or
 // `authCallback` is not authentication.
 const GO_CALLED = /\s*\(/y;
 function goMiddleware(context, framework) {
@@ -1921,9 +1923,9 @@ function goMiddleware(context, framework) {
   }
   args.push(context.slice(start, k));
   const given = args.filter((a) => a.trim());
-  if (!given.length) return "";
-  if (framework === "Gin") return given.slice(0, -1).join(",");
-  if (framework === "Echo") return given.slice(1).join(",");
+  if (!given.length) return { middleware: "" };
+  if (framework === "Gin") return { middleware: given.slice(0, -1).join(",") };
+  if (framework === "Echo") return { middleware: given.slice(1).join(",") };
   const handler = given.at(-1);
   const closes = new Map();
   const open = [];
@@ -1932,6 +1934,7 @@ function goMiddleware(context, framework) {
     if (c === "(" || c === "[" || c === "{") open.push(i);
     else if ((c === ")" || c === "]" || c === "}") && open.length) closes.set(open.pop(), i);
   }
+  const calledWith = [];
   const wrappers = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)].filter((v) => {
     GO_CALLED.lastIndex = v.index + v[0].length;
     if (!GO_CALLED.test(handler)) return false;
@@ -1941,9 +1944,42 @@ function goMiddleware(context, framework) {
     const after = GO_AFTER_CALL.exec(handler)?.[1];
     if (after === "(") return true;
     if (after === ".") return false;
-    return Boolean(handler.slice(GO_CALLED.lastIndex, close).trim()) && !GO_CONSTRUCTOR.test(v[0].replace(/^.*\./s, ""));
+    if (!handler.slice(GO_CALLED.lastIndex, close).trim() || GO_CONSTRUCTOR.test(v[0].replace(/^.*\./s, ""))) return false;
+    calledWith.push(v[0]);
+    return false;
   });
-  return [...given.slice(0, -1), ...wrappers.map((v) => v[0])].join(",");
+  return { middleware: [...given.slice(0, -1), ...wrappers.map((v) => v[0])].join(","), calledWith };
+}
+
+// A call with arguments that is not called again (`requireAuth(h)`, `authCallback(cfg)`) wraps the
+// handler when it is handed one. Where the function is declared in the project its parameters say
+// so: it is a wrapper when one of them is an `http.Handler`, an `http.HandlerFunc` or a
+// `func(http.ResponseWriter, *http.Request)`, and otherwise it makes the handler from what it is
+// given. A function imported from outside the project, or not found, is taken as a wrapper.
+const GO_HANDLER_PARAM =
+  /\bhttp\s*\.\s*Handler(?:Func)?\b|\bfunc\s*\(\s*(?:\w+\s+)?http\s*\.\s*ResponseWriter\s*,\s*(?:\w+\s+)?\*\s*http\s*\.\s*Request\s*\)/;
+function goWrapsHandler(chain, home) {
+  if (!home?.go) return true;
+  const parts = chain.split(".").map((p) => p.trim());
+  const name = parts.at(-1);
+  const receiver = parts.length > 1 ? parts.at(-2) : null;
+  const found = goResolve(name, receiver, home.file, home.project);
+  if (!found) return true;
+  const params = goParamsAt(found.file.text, found.at, name);
+  return params === null || GO_HANDLER_PARAM.test(params);
+}
+// The parameter list of the function `name` declared at `at` (`func name(...)`, `func (r T) name(...)`,
+// `func name[T any](...)`), or null when it is not read.
+function goParamsAt(text, at, name) {
+  const m = new RegExp(`\\b${name}\\s*(?:\\[[^\\]]*\\]\\s*)?\\(`, "g");
+  m.lastIndex = at;
+  if (!m.exec(text)) return null;
+  let depth = 1;
+  for (let i = m.lastIndex; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && !--depth) return text.slice(m.lastIndex, i);
+  }
+  return null;
 }
 const GO_AFTER_CALL = /\s*(\S)/y;
 const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;
