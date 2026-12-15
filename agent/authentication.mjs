@@ -1895,9 +1895,10 @@ const goAdapter = {
 // handler. Gin's handler is the last argument and runs after everything before it, so what follows
 // the handler in the chain is never middleware that runs before it; Echo's is the first after the
 // path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one handler, which
-// may be wrapped (`requireAuth(h)`), so of the last argument only the handler it wraps is left out:
-// the last name in it that is not called, or the last call with no arguments, which makes the handler
-// (`newAuthHandler()`, `withLog(newAuthCallback())`). A handler named `deleteAuthTokens` or
+// may be wrapped (`requireAuth(h)`), so of the last argument only the wrappers count: the names in it
+// that are called. A name that is not called is the handler or a value handed to a wrapper
+// (`logging(authCallback, opts)`), and a call with no arguments that is not called again makes the
+// handler (`newAuthHandler()`, `withLog(newAuthCallback())`). A handler named `deleteAuthTokens` or
 // `authCallback` is not authentication.
 const GO_CALLED = /\s*\(/y;
 function goMiddleware(context, framework) {
@@ -1922,17 +1923,30 @@ function goMiddleware(context, framework) {
   if (framework === "Gin") return given.slice(0, -1).join(",");
   if (framework === "Echo") return given.slice(1).join(",");
   const handler = given.at(-1);
-  const values = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*(?:\s*\(\s*\))?/g)].filter((v) => {
+  const wrappers = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*(?:\s*\(\s*\))?/g)].filter((v) => {
     GO_CALLED.lastIndex = v.index + v[0].length;
-    return !GO_CALLED.test(handler);
+    return GO_CALLED.test(handler);
   });
-  const last = values.at(-1);
-  const rest = last ? handler.slice(0, last.index) + handler.slice(last.index + last[0].length) : handler;
-  return [...given.slice(0, -1), rest].join(",");
+  return [...given.slice(0, -1), ...wrappers.map((v) => v[0])].join(",");
 }
 
-// An argument of `Use` or `Group` that names authentication.
-const GO_USE_AUTH = /(Auth|JWT|Token|Verify|RequireAuth|Identity)/;
+// An argument of `Use` or `Group` that names authentication, read a word of a name at a time, so that
+// `AuthRequired`, `jwtauth.Verifier`, `oauth.Middleware` and `jwtMiddleware.MiddlewareFunc` do and
+// `AuthorHeaders`, `ListAuthors` and `limiter.TokenBucket` do not. A word names it when it is `auth`,
+// `authn`, `authz` or `authed`, begins `authenticat` or `authoriz`, ends in `auth` (`BasicAuth`,
+// `keyauth`), or holds `jwt`. A token or an identity names it only when the name also checks it
+// (`VerifyToken`, `TokenRequired`), and not as a part of something else (`TokenBucket`).
+const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth|\w*jwt\w*)$/i;
+const GO_CHECKED_PART = /^(?:token|identity)$/i;
+const GO_CHECK_PART = /^(?:verify|verifier|validate|validator|check|checker|require|required|ensure|bearer)$/i;
+function goNamesAuth(text) {
+  for (const [name] of text.matchAll(/[A-Za-z_]\w*/g)) {
+    const parts = name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
+    if (parts.some((w) => GO_AUTH_PART.test(w))) return true;
+    if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
+  }
+  return false;
+}
 
 // `Use` with authentication. Echo, chi and gorilla/mux run a router's `Use` for every route on it,
 // whenever it was called, so one anywhere outside a Gin file credits their routes. Gin copies a
@@ -1948,7 +1962,7 @@ function goUseCredit(r, texts, ctx) {
       {
         code: goCode,
         middlewareText: (text, code, from, to) => goCallContext(text, code, from, to).context,
-        namesAuth: (arg) => GO_USE_AUTH.test(arg),
+        namesAuth: goNamesAuth,
       }
     );
     const { rel, receiverEnd, at } = r.gin;
@@ -1957,11 +1971,15 @@ function goUseCredit(r, texts, ctx) {
     return where ? `authentication middleware registered before it (${where})` : null;
   }
   cached.other ??= texts.some(
-    (t) => !GIN_IMPORT.test(t) && /\.\s*Use\s*\(\s*[^)]{0,160}?(Auth|JWT|Token|Verify|RequireAuth|Identity)/.test(t)
+    (t) =>
+      !GIN_IMPORT.test(t) &&
+      GO_USE_CALL.test(t) &&
+      [...goCode(t).masked.matchAll(/\.\s*Use\s*\(([^)]{0,160})/g)].some((m) => goNamesAuth(m[1]))
   );
   return cached.other ? "router-wide middleware" : null;
 }
 const GIN_IMPORT = GO_FRAMEWORKS[0][1];
+const GO_USE_CALL = /\.\s*Use\s*\(/;
 
 // `r.Header.Get("Authorization")`, or Gin's `c.GetHeader("Authorization")`, and the ways a Go
 // handler refuses: the http.Status* constants, `WriteHeader(401)`, Gin's `c.AbortWithStatus(401)`

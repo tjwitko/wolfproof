@@ -2051,9 +2051,9 @@ route reads differently for any of these.
 where gin runs it before the handler.** A handler whose name held an authentication word protected
 its own route: `http.HandleFunc("/x", deleteAuthTokens)`, gin's `r.GET("/x", authCallback)`. The
 handler argument is now left out of the route's middleware: gin's last argument, Echo's first after
-the path, and for net/http, chi and gorilla/mux the handler a call wraps, a name or a call with no
-arguments, so `requireAuth(h)` still counts and `withLog(newAuthCallback())` does not, in a gin or
-Echo file too. Gin runs a route's arguments in order, so middleware written after its handler,
+the path, and for net/http, chi and gorilla/mux every name in the handler argument that is not
+called on something, so `requireAuth(h)` still counts and `withLog(newAuthCallback())`,
+`logging(authCallback, opts)` and `chain(requireAuth(), h)` do not, in a gin or Echo file too. Gin runs a route's arguments in order, so middleware written after its handler,
 `r.DELETE("/x", remove, AuthRequired())`, no longer counts. And gin's `r.Use(...)` counts only for the
 routes registered on that router after it, and the groups made from it after it, as gin applies it;
 a route registered before it, or on another router or group, is now reported open. A route in a
@@ -2064,6 +2064,12 @@ inside an `if`, a loop, a `switch` or `select` case, or a goroutine that the rou
 routes are now reported open. So is a route on a router a function returns when one of its returns
 gives a router without authentication, and one on a router whose `Use` is on another router of the
 same name, declared again in a `{ }` block or a `func` literal, or that literal's parameter.
+A Go `Use` names authentication by whole words of a name, so `r.Use(AuthorHeaders())`,
+`r.Use(ListAuthors())`, `r.Use(limiter.TokenBucket())` and `r.Use(IdentityHeaders())` no longer
+protect a router, in Echo, chi and gorilla/mux too, and a token or an identity counts only with a word
+that checks it (`VerifyToken()`, `TokenRequired()`). In those three, a `Use` that appears only in a
+string, `log.Print("r.Use(AuthMiddleware)")`, no longer counts either. Names in lower case now count:
+`r.Use(jwtMiddleware.MiddlewareFunc())`, `r.Use(jwtauth.Verifier(ta))`, `r.Use(authMiddleware)`.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
 `r.Use(gin.Logger(), AuthRequired())`; both were reported open. A gin route covered this way names the

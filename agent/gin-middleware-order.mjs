@@ -27,8 +27,8 @@
 //   from them: a `defer r.Use(...)`, `go r.Use(...)` and a deferred `addAuth(r)` cover nothing.
 // - A `Use`, a call handing the router on, or an assignment, counts only in a block that holds the
 //   route too: not in an `if`, a loop, a `case` clause of a `switch` or `select`, or a `func` literal
-//   the route is outside. A bare `{ }` block, and a literal called where it is written with no
-//   `return` in it, run in line. A name declared in one (`r := gin.New()`, `var r ...`), or one of the
+//   the route is outside, whatever its header ends in (`for range []int{1} {`, `for i := 0; i < n; {`).
+//   A bare `{ }` block, and a literal called where it is written with no `return` in it, run in line. A name declared in one (`r := gin.New()`, `var r ...`), or one of the
 //   literal's parameters, is another variable from there to the block's end, so its `Use` covers no
 //   route on the name outside; a parameter handed a name (`func(e *gin.Engine) {...}(r)`) is that
 //   name. An `=` in such a block may have run, so only what follows it covers the route; a `:=` in
@@ -111,15 +111,26 @@ const assignsAt = (masked, i) => {
   return !/[=!<>+\-*/%&|^]/.test(op || "");
 };
 
+// Whether the braces opened at `i` are followed, on the same line, by more of an expression: an
+// operator, a selector, an index, a call or another brace. In the header of an `if`, a `for` or a
+// `switch`, those are a literal's (`range []int{1} {`), and the brace after them opens the body.
+const CONTINUES = new Set("{[(.,)=!<>+-*/%&|^:");
+function continuesAfter(masked, closeAt, i) {
+  if (!closeAt.has(i)) return false;
+  let k = closeAt.get(i) + 1;
+  while (masked[k] === " " || masked[k] === "\t" || masked[k] === "\r") k++;
+  return CONTINUES.has(masked[k]);
+}
+
 // Where a statement that goes on from `from` ends: at a newline that does not follow an operator or a
 // comma, a `;` or `:`, another assignment, or a bracket it did not open. A `{` ends it too where
-// `brace` is false, as in the header of an `if`, a `for` or a `switch`; otherwise a composite
-// literal's braces are passed over.
+// `brace` is false, as in the header of an `if`, a `for` or a `switch`, unless the expression goes on
+// after its `}`; otherwise a composite literal's braces are passed over.
 function statementEnd(masked, closeAt, from, brace) {
   let last = "";
   for (let i = from; i < masked.length; i++) {
     const c = masked[i];
-    if (c === "(" || c === "[" || (c === "{" && brace)) {
+    if (c === "(" || c === "[" || (c === "{" && (brace || continuesAfter(masked, closeAt, i)))) {
       if (!closeAt.has(i)) return i;
       i = closeAt.get(i);
       last = ")";
@@ -333,6 +344,27 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     const clauseEnd = new Map();
     p.clauseEnd = clauseEnd;
     const top = () => blocks.at(-1) ?? { id: -1, run: -1 };
+    // The brace that opens the body of each `if`, `for`, `switch` or `select`, which is never a bare
+    // block, whatever stands before it: `for range []int{1} {` ends in a literal's `}`.
+    // A scan that reaches a point another has passed ends where that one did, so each point is passed once.
+    const bodies = new Set();
+    const stops = new Int32Array(masked.length + 1);
+    for (const m of masked.matchAll(/\b(?:if|for|switch|select)\b/g)) {
+      const passed = [];
+      let b = m.index + m[0].length;
+      for (; b < masked.length; b++) {
+        if (stops[b]) {
+          b = stops[b] - 1;
+          break;
+        }
+        passed.push(b);
+        const c = masked[b];
+        if ((c === "(" || c === "[" || (c === "{" && continuesAfter(masked, closeAt, b))) && closeAt.has(b)) b = closeAt.get(b);
+        else if (c === "{" || c === "}" || c === ")" || c === "]") break;
+      }
+      for (const q of passed) stops[q] = b + 1;
+      if (masked[b] === "{") bodies.add(b);
+    }
     for (let i = 0; i < masked.length; i++) {
       const c = masked[i];
       if (c === "{") {
@@ -340,7 +372,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
         while (j > 0 && isSpace(masked[j - 1])) j--;
         // A brace that starts its statement, at the start of a line or after another statement, opens
         // a bare block (or an element of a composite literal, which holds no statements).
-        const bare = j === 0 || "{};:,".includes(masked[j - 1]) || masked.slice(j, i).includes("\n");
+        const bare = !bodies.has(i) && (j === 0 || "{};:,".includes(masked[j - 1]) || masked.slice(j, i).includes("\n"));
         blocks.push({ id: i, run: bare || inLine.has(i) ? top().run : i });
         for (const [name, arg] of inLine.get(i) || []) {
           if (name && name !== "_") shadows.push({ head: name, block: i, from: i, sub: CHAIN.test(arg) ? arg : null });

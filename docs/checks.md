@@ -192,10 +192,20 @@ gin's `r.GET("/x", authCallback)` name none. Gin runs a route's arguments in the
 written, and the last is the handler, so only what is written before it counts: in
 `r.DELETE("/x", remove, AuthRequired())` the check runs after the work. Echo's handler is the first
 argument after the path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one
-handler, which may be wrapped: in `requireAuth(h)` the wrapper counts and `h` does not, and a call
-with no arguments in the handler's place makes the handler and is not read, alone
-(`newAuthHandler()`) or wrapped (`withLog(newAuthCallback())`). `http.Handle` and `http.HandleFunc`
-are read this way in a Gin or Echo file too.
+handler, which may be wrapped: in `requireAuth(h)` the wrapper counts and `h` does not. Only a name
+that is called on something counts there, `requireAuth(h)` or `requireAuth()(h)`. A name handed to
+a wrapper is a value, the handler or not (`opts` in `logging(authCallback, opts)`, and
+`Config{Wrap: requireAuth}`), and so is a call with no arguments, alone (`newAuthHandler()`) or
+handed on (`withLog(newAuthCallback())`, `chain(requireAuth(), h)`): none of them is read.
+`http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
+
+A `Use`, or a gin `Group`, names authentication by a word of a name: `auth`, `authn`, `authz` or
+`authed`, a word that begins `authenticat` or `authoriz` or ends in `auth`, or one that holds `jwt`,
+in any case. So `AuthRequired()`, `gin.BasicAuth(...)`, `jwtauth.Verifier(...)`, `oauth.Middleware()`
+and `jwtMiddleware.MiddlewareFunc()` count, and `AuthorHeaders()`, `ListAuthors()` and
+`limiter.TokenBucket()` do not. A token or an identity counts only with a word that checks it, in the
+same name: `VerifyToken()`, `TokenRequired()`, `BearerToken`, `VerifyIdentity()`; not `CSRFToken()`
+or `IdentityHeaders()`. A `Use` in a comment or a string is not read.
 
 Gin copies a router's middleware into a route when the route is registered, and into a group when
 the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
