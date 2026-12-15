@@ -28,9 +28,12 @@
 // - A `Use`, a call handing the router on, or an assignment, counts only in a block that holds the
 //   route too: not in an `if`, a loop, a `case` clause of a `switch` or `select`, or a `func` literal
 //   the route is outside. A bare `{ }` block, and a literal called where it is written with no
-//   `return` in it, run in line. An `=` in such a block may have run, so only what follows it covers
-//   the route; a `:=` in one, or in the header of an `if`, `for` or `switch`, declares another
-//   variable for that block and is passed over. In a function the router is handed to, only a `Use`
+//   `return` in it, run in line. A name declared in one (`r := gin.New()`, `var r ...`), or one of the
+//   literal's parameters, is another variable from there to the block's end, so its `Use` covers no
+//   route on the name outside; a parameter handed a name (`func(e *gin.Engine) {...}(r)`) is that
+//   name. An `=` in such a block may have run, so only what follows it covers the route; a `:=` in
+//   one, or in the header of an `if`, `for` or `switch`, declares another variable for that block and
+//   is passed over. In a function the router is handed to, only a `Use`
 //   in the function's own body, with no `return` before it, counts.
 // Every return, and every call found, must be covered; with none found the route is not. A name
 // assigned anywhere else (a package variable, a struct literal's field) has only the `Use` calls in
@@ -166,6 +169,37 @@ function topAt(p, at) {
   return null;
 }
 
+// The variable a chain names at `at`. A name declared in a bare block or a literal called in line,
+// both of which run with the code around them, or one of that literal's parameters, is another
+// variable than the one outside: it is keyed `name#block`, with the rest of the chain after it. A
+// parameter handed a name (`func(e *gin.Engine) {...}(r)`) is that name, read where the literal
+// opens: in none of the blocks within it, and before any name declared after it.
+function resolveAt(p, chain, at) {
+  if (chain.includes("#")) return chain;
+  for (;;) {
+    const dot = chain.indexOf(".");
+    const head = dot === -1 ? chain : chain.slice(0, dot);
+    const rest = dot === -1 ? "" : chain.slice(dot);
+    const list = p.shadows.get(head);
+    let s = null;
+    if (list) {
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].block < at) lo = mid + 1;
+        else hi = mid;
+      }
+      s = list[lo - 1];
+      while (s && (s.close < at || s.from > at)) s = s.parent;
+    }
+    if (!s) return chain;
+    if (s.sub === null) return `${head}#${s.block}${rest}`;
+    chain = s.sub + rest;
+    at = s.block;
+  }
+}
+
 const push = (map, key, value) => {
   const list = map.get(key);
   if (list) list.push(value);
@@ -273,15 +307,25 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     const declared = new Set(p.fns.map((f) => f.paren));
     // A `func` literal called where it is written, `func() {...}()`, not by `go` or `defer`, and with
     // no `return` in it, runs its body in line.
-    const inLine = new Set();
+    const inLine = new Map();
     p.returns = [...masked.matchAll(/\breturn\b/g)].map((m) => m.index);
     for (const m of masked.matchAll(/\bfunc\s*\(/g)) {
       const close = closeAt.get(m.index + m[0].length - 1);
       const body = close === undefined ? null : bodyAfter(masked, closeAt, close);
       if (!body || !/^\s*\(/.test(masked.slice(body[1] + 1, body[1] + 40))) continue;
       if (/\b(?:go|defer)\s*$/.test(masked.slice(Math.max(0, m.index - 20), m.index))) continue;
-      if (!anyBetween(p.returns, body[0], body[1])) inLine.add(body[0]);
+      if (anyBetween(p.returns, body[0], body[1])) continue;
+      // Its parameters, each with the argument handed to it.
+      const call = masked.indexOf("(", body[1] + 1);
+      const args = closeAt.has(call) ? argRanges(masked, call + 1, closeAt.get(call)) : [];
+      inLine.set(body[0], params(masked, m.index + m[0].length, close).map((name, n) => [name, args[n] ? strip(masked.slice(...args[n])) : ""]));
     }
+    // Names declared in a block that runs with the code around it, each from where it is declared:
+    // {head, block, from, sub}, `sub` the name a literal's parameter is handed, or null. Keys are
+    // given once every block's end is known.
+    const shadows = [];
+    const pending = [];
+    const later = (map, key, entry, forced = null) => pending.push([map, key, entry, forced]);
     // The blocks open at each point: each brace, and each `case` or `default` clause of a `switch` or
     // `select`. `scope` is the innermost, where a `:=` declares its name; `run` the innermost that may
     // not run whenever the code around it does: a bare `{ }` block and a literal called in line are not.
@@ -298,12 +342,23 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
         // a bare block (or an element of a composite literal, which holds no statements).
         const bare = j === 0 || "{};:,".includes(masked[j - 1]) || masked.slice(j, i).includes("\n");
         blocks.push({ id: i, run: bare || inLine.has(i) ? top().run : i });
+        for (const [name, arg] of inLine.get(i) || []) {
+          if (name && name !== "_") shadows.push({ head: name, block: i, from: i, sub: CHAIN.test(arg) ? arg : null });
+        }
       } else if (c === "}") {
         while (blocks.length && blocks.at(-1).clause) clauseEnd.set(blocks.pop().id, i);
         blocks.pop();
       } else if ((c === "c" || c === "d") && !isWord(masked[i - 1]) && /^(?:case|default)\b/.test(masked.slice(i, i + 8))) {
         if (blocks.length && blocks.at(-1).clause) clauseEnd.set(blocks.pop().id, i);
         blocks.push({ id: i, run: i, clause: true });
+      } else if (c === "v" && !isWord(masked[i - 1]) && /^var\b/.test(masked.slice(i, i + 4)) && top().id !== top().run) {
+        // `var r *gin.Engine`, or `var ( ... )`, in a block that runs with the code around it.
+        const group = /^var\s*\(/.exec(masked.slice(i, i + 40));
+        const lines = group ? masked.slice(i + group[0].length, closeAt.get(i + group[0].length - 1) ?? i).split(/[\n;]/) : [masked.slice(i + 3, statementEnd(masked, closeAt, i + 3, false))];
+        for (const line of lines) {
+          const list = /^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)/.exec(line);
+          for (const name of list ? list[1].split(",").map((x) => x.trim()) : []) if (name !== "_") shadows.push({ head: name, block: top().id, from: i, sub: null });
+        }
       }
       // `X := ...` or `X = ...`; or `a, b := x, y`, each name with the value at its place.
       if (assignsAt(masked, i)) {
@@ -340,6 +395,9 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
         const scope = after ?? top().id;
         const run = after !== null && keyword === "for" ? after : top().run;
         const at = start + head[0].length;
+        // A `:=` in a block that runs with the code around it declares another variable there; a `var`
+        // is found where it starts, above.
+        const local = declares && !header && top().id !== top().run;
         for (const [n, name] of names.entries()) {
           if (!name || name === "_") continue;
           const entry = { at, block: run, scope, declares };
@@ -348,7 +406,10 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
             [entry.from, entry.to] = values[0];
             entry.index = n;
           } else entry.unknown = true;
-          push(p.assigns, name, entry);
+          if (local && !name.includes(".")) {
+            shadows.push({ head: name, block: top().id, from: end, sub: null });
+            later(p.assigns, name, entry, `${name}#${top().id}`);
+          } else later(p.assigns, name, entry);
         }
       } else if (c === "(" && isWord(masked[i - 1])) {
         // A call: `F(...)`, `q.F(...)`, or `X.Use(...)`.
@@ -367,16 +428,32 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
         // A deferred call runs after every route its function registers.
         if (deferred[k] > 0) continue;
         if (name === "Use" && recv) {
-          if (CHAIN.test(call.q) && authIn(p, i, close, 0)) push(p.uses, call.q, { at: k, block: top().run });
+          if (CHAIN.test(call.q) && authIn(p, i, close, 0)) later(p.uses, call.q, { at: k, block: top().run });
           continue;
         }
         // A router handed to a function: `addAuth(r)`.
         for (const [index, [a, b]] of argRanges(masked, i + 1, close).entries()) {
           const arg = strip(masked.slice(a, b));
-          if (CHAIN.test(arg)) push(p.passes, arg, { at: k, call, index, block: top().run });
+          if (CHAIN.test(arg)) later(p.passes, arg, { at: k, call, index, block: top().run });
         }
       }
     }
+    // Each name's blocks, in order, each with the nearest of them around it; the first declaration
+    // in a block counts.
+    p.shadows = new Map();
+    const seen = new Set();
+    for (const s of shadows.sort((a, b) => a.block - b.block || a.from - b.from)) {
+      if (seen.has(`${s.head}\0${s.block}`)) continue;
+      seen.add(`${s.head}\0${s.block}`);
+      s.close = closeAt.get(s.block) ?? masked.length;
+      const list = p.shadows.get(s.head) ?? [];
+      let parent = list.at(-1) ?? null;
+      while (parent && parent.close < s.block) parent = parent.parent;
+      s.parent = parent;
+      list.push(s);
+      p.shadows.set(s.head, list);
+    }
+    for (const [map, key, entry, forced] of pending) push(map, forced ?? resolveAt(p, key, entry.at), entry);
   }
 
   // The innermost function whose body holds `at`: a named literal, or the declared function.
@@ -505,6 +582,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
   // Where authentication reaches the router `chain` in file p at offset `at`, or null.
   function creditChain(p, chain, at, depth) {
     if (depth > MAX_DEPTH) return null;
+    chain = resolveAt(p, chain, at);
     return remembered(`c\0${p.rel}\0${chain}\0${at}`, () => {
       const f = fnAt(p, at);
       if (!f) return null;

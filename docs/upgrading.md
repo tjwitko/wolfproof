@@ -2062,7 +2062,8 @@ and a helper the router is handed to before the route counts when it applies aut
 A deferred `Use` covers nothing, since it runs after the routes are registered, and nor does a `Use`
 inside an `if`, a loop, a `switch` or `select` case, or a goroutine that the route is outside: such
 routes are now reported open. So is a route on a router a function returns when one of its returns
-gives a router without authentication.
+gives a router without authentication, and one on a router whose `Use` is on another router of the
+same name, declared again in a `{ }` block or a `func` literal, or that literal's parameter.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
 `r.Use(gin.Logger(), AuthRequired())`; both were reported open. A gin route covered this way names the

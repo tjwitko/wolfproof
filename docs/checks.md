@@ -214,7 +214,9 @@ routes, so `defer r.Use(AuthRequired())` covers nothing. A `Use` counts only whe
 the route is registered: one inside an `if`, a loop, a `case` of a `switch` or `select`, or a
 goroutine (`go r.Use(...)` too) that the route is outside covers nothing after that block, and nor
 does a helper that may return before its `Use`. A bare `{ }` block, or a `func` literal called where
-it is written, runs in line. A group made again inside such a block
+it is written, runs in line. A router declared inside one (`r := gin.New()`, `var r ...`), or the
+literal's own parameter, is another router, so its `Use` covers no route on the router outside; a
+parameter handed a router (`func(e *gin.Engine) {...}(r)`) is that router. A group made again inside such a block
 (`api = r.Group("/api", AuthRequired())`) may or may not have been, so only a `Use` after it counts.
 Names assigned together (`admin, api := r.Group(...), r.Group(...)`, `r, err := setupRouter()`) are
 each read with their own value or result, and a function that returns a router counts only when
