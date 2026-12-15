@@ -1896,6 +1896,7 @@ const goAdapter = {
 // the last name in it that is not called, or the last call with no arguments, which makes the handler
 // (`newAuthHandler()`, `withLog(newAuthCallback())`). A handler named `deleteAuthTokens` or
 // `authCallback` is not authentication.
+const GO_CALLED = /\s*\(/y;
 function goMiddleware(context, framework) {
   const args = [];
   let depth = 0;
@@ -1918,9 +1919,10 @@ function goMiddleware(context, framework) {
   if (framework === "Gin") return given.slice(0, -1).join(",");
   if (framework === "Echo") return given.slice(1).join(",");
   const handler = given.at(-1);
-  const values = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*(?:\s*\(\s*\))?/g)].filter(
-    (v) => !/^\s*\(/.test(handler.slice(v.index + v[0].length))
-  );
+  const values = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*(?:\s*\(\s*\))?/g)].filter((v) => {
+    GO_CALLED.lastIndex = v.index + v[0].length;
+    return !GO_CALLED.test(handler);
+  });
   const last = values.at(-1);
   const rest = last ? handler.slice(0, last.index) + handler.slice(last.index + last[0].length) : handler;
   return [...given.slice(0, -1), rest].join(",");

@@ -2058,7 +2058,9 @@ routes registered on that router after it, and the groups made from it after it,
 a route registered before it, or on another router or group, is now reported open. A route in a
 function the router is passed to counts when every call of it found is made after the authentication,
 and a helper the router is handed to before the route counts when it applies authentication to it.
-A deferred `Use` covers nothing, since it runs after the routes are registered.
+A deferred `Use` covers nothing, since it runs after the routes are registered, and nor does a `Use`
+inside an `if`, a loop, a `switch` case or a goroutine that the route is outside: such routes are now
+reported open.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
 `r.Use(gin.Logger(), AuthRequired())`; both were reported open. A gin route covered this way names the

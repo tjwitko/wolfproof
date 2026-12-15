@@ -3342,10 +3342,27 @@ const GIN_ORDER_CASES = [
   ["a named func literal on the router around it, called before r.Use", { "main.go": GIN_MAIN('\tsetup := func() { r.DELETE("/x", remove) }\n\tsetup()\n\tr.Use(AuthRequired())') }, { "DELETE /x": null }],
   ["a named func literal, and a declared function of the same name that applies authentication", { "main.go": GIN_MAIN('\taddAuth := func(e *gin.Engine) {}\n\taddAuth(r)\n\tr.DELETE("/x", remove)', 'func addAuth(e *gin.Engine) {\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": null }],
   ["a helper given the router as its second argument", { "main.go": GIN_MAIN('\tinstall(cfg, r)\n\tr.DELETE("/x", remove)', 'func install(c Config, e *gin.Engine) {\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": before("main.go:11") }],
+  ["a helper called at the start of the line after a deferred call", { "main.go": GIN_MAIN('\tdefer log.Sync()\naddAuth(r)\n\tr.DELETE("/x", remove)', 'func addAuth(e *gin.Engine) {\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": before("main.go:12") }],
   ["a helper that applies other middleware, beside one not called that applies authentication", { "main.go": GIN_MAIN('\taddLog(r)\n\tr.DELETE("/x", remove)', 'func addLog(e *gin.Engine) {\n\te.Use(gin.Logger())\n}\n\nfunc addAuth(e *gin.Engine) {\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": null }],
   ["a named func literal in an earlier function, and the declared function called", { "main.go": GIN_FILE("main", 'func other() {\n\taddAuth := func(e *gin.Engine) { e.Use(AuthRequired()) }\n\t_ = addAuth\n}\n\nfunc addAuth(e *gin.Engine) {}\n\nfunc main() {\n\tr := gin.Default()\n\taddAuth(r)\n\tr.DELETE("/x", remove)\n}\n') }, { "DELETE /x": null }],
   ["a named func literal called, then given another body", { "main.go": GIN_MAIN('\taddAuth := func(e *gin.Engine) {}\n\taddAuth(r)\n\taddAuth = func(e *gin.Engine) { e.Use(AuthRequired()) }\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
   ["a route after a func literal nested in the named literal that registers it", { "main.go": GIN_MAIN('\tsetup := func(e *gin.Engine) {\n\t\tnoop := func() {}\n\t\tnoop()\n\t\te.DELETE("/x", remove)\n\t}\n\tr.Use(AuthRequired())\n\tsetup(r)') }, { "DELETE /x": before("main.go:12") }],
+  ["r.Use in an if, and the route after it", { "main.go": GIN_MAIN('\tif cfg.AuthEnabled {\n\t\tr.Use(AuthRequired())\n\t}\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use in an if, and the route in the same block", { "main.go": GIN_MAIN('\tif cfg.AuthEnabled {\n\t\tr.Use(AuthRequired())\n\t\tr.DELETE("/x", remove)\n\t}') }, { "DELETE /x": before("main.go:8") }],
+  ["r.Use in a goroutine", { "main.go": GIN_MAIN('\tgo func() {\n\t\tr.Use(AuthRequired())\n\t}()\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use in a loop", { "main.go": GIN_MAIN('\tfor _, m := range mws {\n\t\tr.Use(AuthRequired())\n\t}\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use in a switch case", { "main.go": GIN_MAIN('\tswitch mode {\n\tcase "prod":\n\t\tr.Use(AuthRequired())\n\t}\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use, then one in an if, then the route", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tif y {\n\t\tr.Use(AuthRequired())\n\t}\n\tr.DELETE("/x", remove)') }, { "DELETE /x": before("main.go:7") }],
+  ["a helper that applies authentication, called in an if", { "main.go": GIN_MAIN('\tif cfg.AuthEnabled {\n\t\taddAuth(r)\n\t}\n\tr.DELETE("/x", remove)', 'func addAuth(e *gin.Engine) {\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": null }],
+  ["a helper called, then one in an if, then the route", { "main.go": GIN_MAIN('\taddAuth(r)\n\tif y {\n\t\taddAuth(r)\n\t}\n\tr.DELETE("/x", remove)', 'func addAuth(e *gin.Engine) {\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": before("main.go:14") }],
+  ["a helper whose Use is in an if", { "main.go": GIN_MAIN('\taddAuth(r)\n\tr.DELETE("/x", remove)', 'func addAuth(e *gin.Engine) {\n\tif cfg.AuthEnabled {\n\t\te.Use(AuthRequired())\n\t}\n}\n') }, { "DELETE /x": null }],
+  ["a helper that may return before its Use", { "main.go": GIN_MAIN('\taddAuth(r)\n\tr.DELETE("/x", remove)', 'func addAuth(e *gin.Engine) {\n\tif !cfg.AuthEnabled {\n\t\treturn\n\t}\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": null }],
+  ["a helper that hands the router on in an if", { "main.go": GIN_MAIN('\tsetup(r)\n\tr.DELETE("/x", remove)', 'func setup(e *gin.Engine) {\n\tif x {\n\t\taddAuth(e)\n\t}\n}\n\nfunc addAuth(e *gin.Engine) {\n\te.Use(AuthRequired())\n}\n') }, { "DELETE /x": null }],
+  ["a group made again with authentication in an if", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tif x {\n\t\tapi = r.Group("/api", AuthRequired())\n\t}\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["a group made again in an if, then r.Use on it", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tif x {\n\t\tapi = r.Group("/v2")\n\t}\n\tapi.Use(AuthRequired())\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": before("main.go:11") }],
+  ["a group with authentication made again without it in an if", { "main.go": GIN_MAIN('\tapi := r.Group("/api", AuthRequired())\n\tif x {\n\t\tapi = r.Group("/v2")\n\t}\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["a group declared again in an if, and the route on the first", { "main.go": GIN_MAIN('\tapi := r.Group("/api", AuthRequired())\n\tif x {\n\t\tapi := r.Group("/v2")\n\t\t_ = api\n\t}\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": before("main.go:7") }],
+  ["a group made in an if, and the route in it", { "main.go": GIN_MAIN('\tif x {\n\t\tapi := r.Group("/api", AuthRequired())\n\t\tapi.DELETE("/x", remove)\n\t}') }, { "DELETE /x": before("main.go:8") }],
   ["a package router whose Use is in init", { "main.go": GIN_FILE("main", 'var r = gin.New()\n\nfunc init() {\n\tr.Use(AuthRequired())\n}\n\nfunc main() {\n\tr.DELETE("/x", remove)\n}\n') }, { "DELETE /x": null }],
   ["a function that registers on itself", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tloop(r)', 'func loop(r *gin.Engine) {\n\tloop(r)\n\tr.GET("/x", list)\n}\n') }, { "GET /x": null }],
 ];
@@ -3381,6 +3398,14 @@ test("a Gin router passed down through many calls is read once per call", () => 
   const { routes } = run({ "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tL0(r.Group("/a"))', fns) }, (d) => checkAuthentication(d));
   assert.deepEqual(routes.map((r) => r.protectedBy), [before("main.go:7")]);
   assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+});
+
+// A method's receiver is read apart from the pattern that finds the declaration: inside it, two runs
+// of spaces side by side made a long run after `func (` take quadratic time.
+test("a func declaration's receiver is read in linear time", () => {
+  const started = Date.now();
+  run({ "main.go": GIN_MAIN('\tr.GET("/x", list)', "func (" + " ".repeat(40000) + "\n") }, checkAuthentication);
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
 });
 
 // Echo, chi and gorilla/mux apply a router's Use to every route, whenever it was called.

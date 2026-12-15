@@ -20,8 +20,13 @@
 //   authentication `Use` to that parameter, itself or through a function it hands the router on to.
 // - A `func` literal given a name (`setup := func(e *gin.Engine) {...}`) is a function that the calls
 //   after it in the same function reach, and it sees the names around it as they are at each call.
-// - A deferred call runs when its function returns, after its routes: a `defer r.Use(...)`, a `Use`
-//   in a deferred literal, and a deferred `addAuth(r)` cover nothing.
+// - A deferred call runs when its function returns, after its routes: a `defer r.Use(...)` and a
+//   deferred `addAuth(r)` cover nothing.
+// - A `Use`, a call handing the router on, or an assignment, counts only in a block that holds the
+//   route too: not in an `if`, a loop, a `switch` case or a `func` literal the route is outside. An
+//   `=` in such a block may have run, so only what follows it covers the route; a `:=` in one
+//   declares another variable and is passed over. In a function the router is handed to, only a
+//   `Use` in the function's own body, with no `return` before it, counts.
 // Every return, and every call found, must be covered; with none found the route is not. A name
 // assigned anywhere else (a package variable, a struct literal's field) has only the `Use` calls in
 // the route's own function, before the route: a package router whose `Use` is in `init()` is not
@@ -29,11 +34,12 @@
 
 // A Go identifier, or a field reached through one or more dots: `api`, `s.router`.
 const CHAIN = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
-const FUNC_DECL = /^func\s*(?:\(\s*([A-Za-z_]\w*)?[^()]*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?\(/gm;
+// The receiver is read whole and its name apart: two runs of spaces side by side in the pattern made
+// a `func (` followed by a long run of spaces and no `)` take time quadratic in the run.
+const FUNC_DECL = /^func\s*(?:\(([^()]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?\(/gm;
 const MORE = /\s*\.\s*\w+/y;
 const RETURN = /\breturn\s+([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(?=[\n;}])/g;
 const LITERAL = /\b([A-Za-z_]\w*)\s*:?=\s*func\s*\(/g;
-const FUNC_AFTER = /\s*func\s*\(/y;
 const MAX_DEPTH = 24;
 
 const strip = (s) => s.replace(/\s+/g, "");
@@ -183,8 +189,8 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       const body = bodyAfter(masked, closeAt, close);
       if (!body) continue;
       const [open, end] = body;
-      const method = masked[m.index + 4] === "(" || /^func\s+\(/.test(m[0]);
-      const recv = method ? m[1] ?? null : null;
+      const method = m[1] !== undefined;
+      const recv = method ? /^\s*([A-Za-z_]\w*)/.exec(m[1])?.[1] ?? null : null;
       const f = { p, name: m[2], method, recv, params: params(masked.slice(paren + 1, close)), paren, open, end };
       p.fns.push(f);
       push(fnsByName, f.name, f);
@@ -209,26 +215,23 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       around.push(lit);
       push(p.litsByName, lit.name, lit);
     }
-    // What a `defer` puts off until its function returns: the rest of its line, or the whole of a
-    // `func` literal it calls.
+    // What a `defer` puts off until its function returns: the rest of its line. A `Use` in a deferred
+    // `func` literal is in a block the routes are outside, and is left out as any such one is.
     const deferred = new Int32Array(masked.length + 1);
     for (const d of masked.matchAll(/\bdefer\b/g)) {
       let to = masked.indexOf("\n", d.index);
-      FUNC_AFTER.lastIndex = d.index + 5;
-      const lit = FUNC_AFTER.exec(masked);
-      if (lit) {
-        const close = closeAt.get(lit.index + lit[0].length - 1);
-        const body = close === undefined ? null : bodyAfter(masked, closeAt, close);
-        if (body) to = body[1];
-      }
       if (to === -1) to = masked.length;
       deferred[d.index]++;
       deferred[to + 1]--;
     }
     for (let i = 1; i < deferred.length; i++) deferred[i] += deferred[i - 1];
     const declared = new Set(p.fns.map((f) => f.paren));
+    // The braces open at each point, so a `Use` is known by the block it runs in.
+    const blocks = [];
     for (let i = 0; i < masked.length; i++) {
       const c = masked[i];
+      if (c === "{") blocks.push(i);
+      else if (c === "}") blocks.pop();
       // `X := ...` or `X = ...`, not `==`, `!=`, `<=`, `>=` or `+=`.
       const op = masked[i - 1] === ":" ? masked[i - 2] : masked[i - 1];
       if (c === "=" && masked[i + 1] !== "=" && !/[=!<>+\-*/%&|^]/.test(op || "")) {
@@ -249,7 +252,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
           k += more[0].length;
         }
         while (k > rhs && isSpace(masked[k - 1])) k--;
-        if (k > rhs) push(p.assigns, chain, { at: lhs[0], from: rhs, to: k });
+        if (k > rhs) push(p.assigns, chain, { at: lhs[0], from: rhs, to: k, block: blocks.at(-1) ?? -1, declares: masked[i - 1] === ":" });
       } else if (c === "(" && isWord(masked[i - 1])) {
         // A call: `F(...)`, `q.F(...)`, or `X.Use(...)`.
         const close = closeAt.get(i);
@@ -267,13 +270,13 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
         // A deferred call runs after every route its function registers.
         if (deferred[k] > 0) continue;
         if (name === "Use" && recv) {
-          if (CHAIN.test(call.q) && authIn(p, i, close, 0)) push(p.uses, call.q, { at: k });
+          if (CHAIN.test(call.q) && authIn(p, i, close, 0)) push(p.uses, call.q, { at: k, block: blocks.at(-1) ?? -1 });
           continue;
         }
         // A router handed to a function: `addAuth(r)`.
         for (const [index, [a, b]] of argRanges(masked, i + 1, close).entries()) {
           const arg = strip(masked.slice(a, b));
-          if (CHAIN.test(arg)) push(p.passes, arg, { at: k, call, index });
+          if (CHAIN.test(arg)) push(p.passes, arg, { at: k, call, index, block: blocks.at(-1) ?? -1 });
         }
       }
     }
@@ -342,15 +345,17 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     return all(returns, (m) => creditChain(f.p, strip(m[1]), f.open + m.index, depth + 1));
   }
 
-  // Where a function applies authentication to the router `chain` before it returns: a `Use` on it
-  // anywhere in the function, or in a function it hands the router to. Or null.
+  // Where a function applies authentication to the router `chain` whenever it is called: a `Use` on
+  // it, or a call handing it to a function that does, in the function's own body and not in a block
+  // within it, with no `return` before. Or null.
+  const always = (f, x) => x.block === f.open && !/\breturn\b/.test(f.p.masked.slice(f.open, x.at));
   function applies(f, chain, depth) {
     if (depth > MAX_DEPTH || !chain) return null;
     return remembered(`a\0${f.p.rel}\0${f.open}\0${chain}`, () => {
-      const use = (f.p.uses.get(chain) || []).find((u) => u.at > f.open && u.at < f.end);
+      const use = (f.p.uses.get(chain) || []).find((u) => always(f, u));
       if (use) return where(f.p, use.at);
       for (const pass of f.p.passes.get(chain) || []) {
-        if (pass.at > f.open && pass.at < f.end) {
+        if (always(f, pass)) {
           const got = handedOn(pass, depth + 1);
           if (got) return got;
         }
@@ -366,7 +371,7 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
   // order, worked out once.
   const coveringPasses = (p, chain, depth) =>
     remembered(`h\0${p.rel}\0${chain}`, () =>
-      (p.passes.get(chain) || []).map((pass) => ({ at: pass.at, where: handedOn(pass, depth + 1) })).filter((x) => x.where)
+      (p.passes.get(chain) || []).map((pass) => ({ at: pass.at, block: pass.block, where: handedOn(pass, depth + 1) })).filter((x) => x.where)
     );
 
   // Where authentication reaches the router `chain` in file p at offset `at`, or null.
@@ -375,18 +380,23 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     return remembered(`c\0${p.rel}\0${chain}\0${at}`, () => {
       const f = fnAt(p, at);
       if (!f) return null;
+      // A `Use`, a call handing the router to a function that applies one, or an assignment, runs
+      // before the route when it is in a block that holds the route too: not one in an `if`, a loop or
+      // a literal the route is outside.
+      const holds = (x) => x.block === -1 || p.closeAt.get(x.block) > at;
+      // The last assignment before the route, leaving out a `:=` in such a block, which declares
+      // another variable. An `=` in one may not have run, so only what follows it can cover the route.
       const assigns = p.assigns.get(chain) || [];
-      const a = lastBefore(assigns, at);
+      let a = lastBefore(assigns, at);
+      while (a >= 0 && assigns[a].at > f.open && assigns[a].declares && !holds(assigns[a])) a--;
       const assigned = a >= 0 && assigns[a].at > f.open ? assigns[a] : null;
       const since = assigned ? assigned.at : f.open;
       const uses = p.uses.get(chain) || [];
-      const u = lastBefore(uses, at);
-      if (u >= 0 && uses[u].at > since) return where(p, uses[u].at);
+      for (let u = lastBefore(uses, at); u >= 0 && uses[u].at > since; u--) if (holds(uses[u])) return where(p, uses[u].at);
       const passes = coveringPasses(p, chain, depth);
-      const h = lastBefore(passes, at);
-      if (h >= 0 && passes[h].at > since) return passes[h].where;
+      for (let h = lastBefore(passes, at); h >= 0 && passes[h].at > since; h--) if (holds(passes[h])) return passes[h].where;
       // What it was made from: `gin.New()` is a call into no project function, so it covers nothing.
-      if (assigned) return creditExpr(p, assigned.from, assigned.to, assigned.at, depth + 1);
+      if (assigned) return holds(assigned) ? creditExpr(p, assigned.from, assigned.to, assigned.at, depth + 1) : null;
       // Not assigned in this function: one of its parameters, or a field of its receiver, as its
       // callers pass it.
       const [head, ...rest] = chain.split(".");

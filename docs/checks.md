@@ -209,7 +209,11 @@ made after the router's authentication; where the router is one a function retur
 is handed to before the route (`addAuth(r)`) covers it when it calls `Use` with authentication on
 that router, itself or through a function it hands the router on to, and a `func` literal given a
 name (`setup := func(e *gin.Engine) {...}`) is read as a function. A deferred call runs after the
-routes, so `defer r.Use(AuthRequired())` covers nothing. A route with no such call found is not
+routes, so `defer r.Use(AuthRequired())` covers nothing. A `Use` counts only where it runs whenever
+the route is registered: one inside an `if`, a loop, a `switch` case or a goroutine that the route is
+outside covers nothing after that block, and nor does a helper that may return before its `Use`. A
+group made again inside such a block (`api = r.Group("/api", AuthRequired())`) may or may not have
+been, so only a `Use` after it counts. A route with no such call found is not
 covered, and nor is a route on a package-level router whose `Use` is in `init()`. The finding names the file and line of the middleware that covers each
 route.
 
