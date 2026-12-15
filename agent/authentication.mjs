@@ -1897,8 +1897,10 @@ const goAdapter = {
 // path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one handler, which
 // may be wrapped (`requireAuth(h)`), so of the last argument only the wrappers count: the names in it
 // that are called. A name that is not called is the handler or a value handed to a wrapper
-// (`logging(authCallback, opts)`), and a call with no arguments that is not called again makes the
-// handler (`newAuthHandler()`, `withLog(newAuthCallback())`). A handler named `deleteAuthTokens` or
+// (`logging(authCallback, opts)`). A call that is not called again makes the handler when it has no
+// arguments (`newAuthHandler()`, `withLog(newAuthCallback())`) or its name begins `new` or `make`
+// (`newAuthHandler(db)`, `handlers.NewAuthHandler(db)`), and a call whose result is selected from is
+// the receiver of a method (`authAPI(db).Delete`). A handler named `deleteAuthTokens` or
 // `authCallback` is not authentication.
 const GO_CALLED = /\s*\(/y;
 function goMiddleware(context, framework) {
@@ -1923,27 +1925,72 @@ function goMiddleware(context, framework) {
   if (framework === "Gin") return given.slice(0, -1).join(",");
   if (framework === "Echo") return given.slice(1).join(",");
   const handler = given.at(-1);
-  const wrappers = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*(?:\s*\(\s*\))?/g)].filter((v) => {
+  const closes = new Map();
+  const open = [];
+  for (let i = 0; i < handler.length; i++) {
+    const c = handler[i];
+    if (c === "(" || c === "[" || c === "{") open.push(i);
+    else if ((c === ")" || c === "]" || c === "}") && open.length) closes.set(open.pop(), i);
+  }
+  const wrappers = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)].filter((v) => {
     GO_CALLED.lastIndex = v.index + v[0].length;
-    return GO_CALLED.test(handler);
+    if (!GO_CALLED.test(handler)) return false;
+    const close = closes.get(GO_CALLED.lastIndex - 1);
+    if (close === undefined) return true;
+    GO_AFTER_CALL.lastIndex = close + 1;
+    const after = GO_AFTER_CALL.exec(handler)?.[1];
+    if (after === "(") return true;
+    if (after === ".") return false;
+    return Boolean(handler.slice(GO_CALLED.lastIndex, close).trim()) && !GO_CONSTRUCTOR.test(v[0].replace(/^.*\./s, ""));
   });
   return [...given.slice(0, -1), ...wrappers.map((v) => v[0])].join(",");
 }
+const GO_AFTER_CALL = /\s*(\S)/y;
+const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;
 
 // An argument of `Use` or `Group` that names authentication, read a word of a name at a time, so that
 // `AuthRequired`, `jwtauth.Verifier`, `oauth.Middleware` and `jwtMiddleware.MiddlewareFunc` do and
 // `AuthorHeaders`, `ListAuthors` and `limiter.TokenBucket` do not. A word names it when it is `auth`,
 // `authn`, `authz` or `authed`, begins `authenticat` or `authoriz`, ends in `auth` (`BasicAuth`,
 // `keyauth`), or holds `jwt`. A token or an identity names it only when the name also checks it
-// (`VerifyToken`, `TokenRequired`), and not as a part of something else (`TokenBucket`).
+// (`VerifyToken`, `TokenRequired`), and not as a part of something else (`TokenBucket`), nor when
+// the token is a CSRF or rate-limit one (`ValidateCSRFToken`, `csrf.RequireToken`,
+// `CheckRateLimitToken`). Only the middleware's own name is read: what is in its brackets is its
+// configuration, so `Logger(authLogger)` does not name authentication and `gin.BasicAuth(accounts)`
+// does.
 const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth|\w*jwt\w*)$/i;
 const GO_CHECKED_PART = /^(?:token|identity)$/i;
 const GO_CHECK_PART = /^(?:verify|verifier|validate|validator|check|checker|require|required|ensure|bearer)$/i;
+const GO_OTHER_TOKEN = /^(?:csrf|xsrf|bucket\w*|rate(?:limit\w*)?|limit\w*)$/i;
+const goWords = (name) => name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
 function goNamesAuth(text) {
-  for (const [name] of text.matchAll(/[A-Za-z_]\w*/g)) {
-    const parts = name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
-    if (parts.some((w) => GO_AUTH_PART.test(w))) return true;
-    if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
+  let outer = "";
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") {
+      if (!depth) outer += text.slice(from, i);
+      depth++;
+    } else if (c === ")" || c === "]" || c === "}") {
+      // A bracket that closes nothing ends the arguments: a `(` closed by another kind is unclosed.
+      if (!depth) {
+        outer += text.slice(from, i);
+        from = text.length;
+        break;
+      }
+      if (!--depth) from = i + 1;
+    }
+  }
+  if (!depth) outer += text.slice(from);
+  for (const [chain] of outer.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)) {
+    const words = goWords(chain);
+    if (words.some((w) => GO_AUTH_PART.test(w))) return true;
+    if (words.some((w) => GO_OTHER_TOKEN.test(w))) continue;
+    for (const [name] of chain.matchAll(/[A-Za-z_]\w*/g)) {
+      const parts = goWords(name);
+      if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
+    }
   }
   return false;
 }
@@ -1974,12 +2021,26 @@ function goUseCredit(r, texts, ctx) {
     (t) =>
       !GIN_IMPORT.test(t) &&
       GO_USE_CALL.test(t) &&
-      [...goCode(t).masked.matchAll(/\.\s*Use\s*\(([^)]{0,160})/g)].some((m) => goNamesAuth(m[1]))
+      goUseArgs(goCode(t)).some(goNamesAuth)
   );
   return cached.other ? "router-wide middleware" : null;
 }
 const GIN_IMPORT = GO_FRAMEWORKS[0][1];
 const GO_USE_CALL = /\.\s*Use\s*\(/;
+// The arguments of each `Use` call outside another one's, to its closing bracket or the line's end.
+function goUseArgs({ masked, closeAt }) {
+  const args = [];
+  let past = 0;
+  for (const m of masked.matchAll(/\.\s*Use\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    if (open < past) continue;
+    let close = closeAt.get(open);
+    if (close === undefined) close = masked.indexOf("\n", open) === -1 ? masked.length : masked.indexOf("\n", open);
+    args.push(masked.slice(open + 1, close));
+    past = close;
+  }
+  return args;
+}
 
 // `r.Header.Get("Authorization")`, or Gin's `c.GetHeader("Authorization")`, and the ways a Go
 // handler refuses: the http.Status* constants, `WriteHeader(401)`, Gin's `c.AbortWithStatus(401)`
