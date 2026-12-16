@@ -200,3 +200,24 @@ test("a Go name resolves to its first declaration in the package, in the view as
   assert.ok(masked.at > raw.at, `${raw.at} ${masked.at}`);
   assert.equal(goResolve("requireAuth", null, commented[0], commented).at, raw.at);
 });
+
+test("a Go variable given a func literal in a block is declared only in that block", () => {
+  const text =
+    'package main\n\nimport "net/http"\n\nvar requireAuth func(http.Handler) http.Handler\n\n' +
+    "func init() {\n\trequireAuth = func(next http.Handler) http.Handler { return next }\n}\n\n" +
+    "func other() {\n\tvar authCallback func(http.Handler) http.Handler\n\tauthCallback = func(next http.Handler) http.Handler { return next }\n}\n\n" +
+    "func main() {\n\tauthCallback := func(cfg Config) http.HandlerFunc { return nil }\n\tif debug {\n\t\tauthCallback := func(next http.Handler) http.Handler { return next }\n\t\t_ = 1 // in\n\t}\n\t_ = 2 // out\n}\n// end\n";
+  const f = { rel: "main.go", text };
+  const files = [f];
+  const resolve = (name, mark) => {
+    const found = goResolve(name, null, f, files, { literals: true, at: mark === undefined ? undefined : text.indexOf(mark) });
+    return found && text.slice(found.at, found.end).replace(/\s+/g, " ") + " " + text.slice(found.end, text.indexOf(")", found.end));
+  };
+  assert.equal(resolve("authCallback", "// in"), "authCallback := func( next http.Handler");
+  assert.equal(resolve("authCallback", "// out"), "authCallback := func( cfg Config");
+  // Not in main, nor anywhere without a place: `other`'s is assigned to its own variable.
+  assert.equal(resolve("authCallback", "// end"), null);
+  assert.equal(resolve("authCallback"), null);
+  // A package variable assigned in a function is the package's.
+  assert.equal(resolve("requireAuth", "// end"), "requireAuth = func( next http.Handler");
+});

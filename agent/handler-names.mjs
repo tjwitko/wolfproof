@@ -376,35 +376,88 @@ const goFuncs = (files, view) =>
 // Each name's first variable given a `func` literal in the files, in order: `name = func(`,
 // `name := func(`, or `var name = func(` with anything but an `=` between the name and the `=`
 // (`var name func(Config) http.Handler = func(`). One pass a package and view: each `= func(`, and
-// the text back to the `=` or line before it, is read once.
+// the text back to the `=` or line before it, is read once. A variable declared in braces, in a
+// function's body, with `var` or `:=`, is declared only in that block: `scoped` keeps it with the
+// block's `from` and `to`. `top` keeps the package's own, and what a function assigns to them
+// (`authCallback = func(` in `init`).
 const GO_ASSIGNS_FUNC = /=\s*func\s*\(/g;
 const GO_VAR_NAMED = /\bvar\s+([A-Za-z_]\w*)\b/g;
 const goLiterals = (files, view) =>
   goIndex(files, view, "literals", () => {
-    const out = new Map();
-    const add = (name, file, at, end) => {
-      const had = out.get(name);
-      if (!had || (had.file === file && at < had.at)) out.set(name, { file, at, end });
-    };
+    const top = new Map();
+    const scoped = new Map();
     for (const f of files) {
       const text = view ? view(f) : f.text;
+      const found = [];
       for (const m of text.matchAll(GO_ASSIGNS_FUNC)) {
         const end = m.index + m[0].length;
         // `name =` or `name :=`, on the line: a name that is not a field (`s.name = func(`).
         let k = m.index;
-        if (text[k - 1] === ":") k--;
+        const defines = text[k - 1] === ":";
+        if (defines) k--;
         while (k > 0 && (text[k - 1] === " " || text[k - 1] === "\t")) k--;
         let start = k;
         while (start > 0 && /\w/.test(text[start - 1])) start--;
-        if (start < k && !/\d/.test(text[start]) && text[start - 1] !== ".") add(text.slice(start, k), f, start, end);
+        if (start < k && !/\d/.test(text[start]) && text[start - 1] !== ".") {
+          found.push({ name: text.slice(start, k), file: f, at: start, end, declares: defines });
+        }
         // `var name ... =`, back to the line's start or an `=` before it.
         let from = m.index;
         while (from > 0 && text[from - 1] !== "\n" && text[from - 1] !== "=") from--;
-        for (const v of text.slice(from, m.index).matchAll(GO_VAR_NAMED)) add(v[1], f, from + v.index, end);
+        for (const v of text.slice(from, m.index).matchAll(GO_VAR_NAMED)) found.push({ name: v[1], file: f, at: from + v.index, end, declares: true });
+      }
+      if (!found.length) continue;
+      // A `var` with no `func` literal declares a name in its block too (`var authCallback func(...)`).
+      for (const v of text.matchAll(GO_VAR_NAMED)) found.push({ name: v[1], at: v.index, declares: true });
+      found.sort((a, b) => a.at - b.at);
+      // The braces each is inside, in one pass over the file; `named` holds the names each block
+      // has declared so far.
+      const open = [];
+      const named = new Map();
+      const waiting = new Map();
+      let next = 0;
+      for (let i = 0; i <= text.length && (next < found.length || waiting.size); i++) {
+        for (; next < found.length && found[next].at === i; next++) {
+          const d = found[next];
+          if (open.length && d.declares) named.get(open.at(-1)).add(d.name);
+          if (d.end === undefined) continue;
+          d.from = d.declares ? open.at(-1) : open.findLast((o) => named.get(o).has(d.name));
+          if (d.from === undefined) {
+            if (!top.has(d.name)) top.set(d.name, d);
+            continue;
+          }
+          if (!waiting.has(d.from)) waiting.set(d.from, []);
+          waiting.get(d.from).push(d);
+        }
+        if (text[i] === "{") {
+          open.push(i);
+          named.set(i, new Set());
+        } else if (text[i] === "}" && open.length) {
+          const o = open.pop();
+          named.delete(o);
+          for (const d of waiting.get(o) ?? []) d.to = i;
+          waiting.delete(o);
+        }
+      }
+      for (const ds of waiting.values()) for (const d of ds) d.to = text.length;
+      for (const d of found) {
+        if (d.from === undefined) continue;
+        if (!scoped.has(d.name)) scoped.set(d.name, []);
+        scoped.get(d.name).push(d);
       }
     }
-    return out;
+    return { top, scoped };
   });
+// The variable given a `func` literal that `name`, at `at` in `file`, is: the one in the innermost
+// block around it, the first there; or null.
+function goLocalLiteral(files, view, name, file, at) {
+  let best = null;
+  for (const d of goLiterals(files, view).scoped.get(name) ?? []) {
+    if (d.file !== file || at <= d.from || at > d.to) continue;
+    if (!best || d.from > best.from) best = d;
+  }
+  return best;
+}
 
 /** The package directory a Go type or function name `T` / `pkg.T`, read in `file`, is in. */
 function goNamed(ref, file, project) {
@@ -435,15 +488,17 @@ function goTypeOf(receiver, file, project) {
  * The definition a Go handler `receiver.name` (receiver may be null) refers to from `file`. With
  * `view`, each file is read as that gives it (its comments blanked, say), and with `literals`, a
  * variable given a `func` literal (`var name = func(`, `name := func(`) is a function's definition
- * too, where no `func name(` is found. `end` is just past the `(` or `[` the parameters open with.
+ * too, where no `func name(` is found. One given it in a block is the definition only for a name
+ * read at `at` in that block of `file`, where it comes before a `func name(`; with no `at`, never.
+ * `end` is just past the `(` or `[` the parameters open with.
  */
-export function goResolve(name, receiver, file, project, { view, literals = false } = {}) {
+export function goResolve(name, receiver, file, project, { view, literals = false, at } = {}) {
   const n = escapeRe(name);
   const method = new RegExp(`\\bfunc\\s*\\([^)]*\\)\\s*${n}\\s*\\(`);
-  const declared = (files) => goFuncs(files, view).get(name) || (literals ? goLiterals(files, view).get(name) : null) || null;
+  const declared = (files) => goFuncs(files, view).get(name) || (literals ? goLiterals(files, view).top.get(name) : null) || null;
   const own = goPackage(posix.dirname(file.rel), project);
   const imports = goImportsOf(file);
-  if (!receiver) return declared(own);
+  if (!receiver) return (literals && at !== undefined && goLocalLiteral(own, view, name, file, at)) || declared(own);
   if (imports.has(receiver)) {
     const dir = goPackageDir(imports.get(receiver), project);
     return dir ? declared(goPackage(dir, project)) : null;

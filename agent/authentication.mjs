@@ -1856,6 +1856,8 @@ const goAdapter = {
         context,
         ...goMiddleware(context, own),
         inlineBodies,
+        // Where the call is, for a function declared in the block it is in (goWrapsHandler).
+        calledAt: m.index,
         line: lineAt(m.index),
         // Where it is registered, for Gin's middleware registered before it (gin-middleware-order.mjs).
         ...(own === "Gin" && ctx.rel !== undefined ? { gin: { rel: ctx.rel, receiverEnd, at: m.index } } : {}),
@@ -1894,7 +1896,10 @@ const goAdapter = {
         return "a credential checked in the handler";
       }
     }
-    const wrapping = (r.calledWith ?? []).filter((chain) => goWrapsHandler(chain, r.home));
+    const wrapping = [
+      ...(r.calledWith ?? []).filter((chain) => goWrapsHandler(chain, r.home, r.calledAt)),
+      ...(r.madeWith ?? []).filter((chain) => goWrapsHandler(chain, r.home, r.calledAt, false)),
+    ];
     if (goNamesAuth([r.middleware ?? r.context, ...wrapping].join(","))) return "middleware in the route's chain";
     return goUseCredit(r, texts, ctx);
   },
@@ -1907,11 +1912,12 @@ const goAdapter = {
 // may be wrapped (`requireAuth(h)`), so of the last argument only the wrappers count: the names in it
 // that are called. A name that is not called is the handler or a value handed to a wrapper
 // (`logging(authCallback, opts)`). A call that is not called again makes the handler when it has no
-// arguments (`newAuthHandler()`, `withLog(newAuthCallback())`) or its name begins `new` or `make`
-// (`newAuthHandler(db)`, `handlers.NewAuthHandler(db)`), and a call whose result is selected from is
-// the receiver of a method (`authAPI(db).Delete`). Any other call with arguments is a wrapper, unless
-// it is declared in the project without a handler parameter (goWrapsHandler). A handler named `deleteAuthTokens` or
-// `authCallback` is not authentication.
+// arguments (`newAuthHandler()`, `withLog(newAuthCallback())`), and a call whose result is selected
+// from is the receiver of a method (`authAPI(db).Delete`). Any other call with arguments is a wrapper
+// where it is declared in the project with a handler parameter, and makes the handler where it is
+// declared without one (goWrapsHandler). One not found in the project is a wrapper, unless its name
+// begins `new` or `make` (`newAuthHandler(db)`, `handlers.NewAuthHandler(db)`). A handler named
+// `deleteAuthTokens` or `authCallback` is not authentication.
 const GO_CALLED = /\s*\(/y;
 function goMiddleware(context, framework) {
   const args = [];
@@ -1943,6 +1949,7 @@ function goMiddleware(context, framework) {
     else if ((c === ")" || c === "]" || c === "}") && open.length) closes.set(open.pop(), i);
   }
   const calledWith = [];
+  const madeWith = [];
   const wrappers = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)].filter((v) => {
     GO_CALLED.lastIndex = v.index + v[0].length;
     if (!GO_CALLED.test(handler)) return false;
@@ -1952,11 +1959,11 @@ function goMiddleware(context, framework) {
     const after = GO_AFTER_CALL.exec(handler)?.[1];
     if (after === "(") return true;
     if (after === ".") return false;
-    if (!handler.slice(GO_CALLED.lastIndex, close).trim() || GO_CONSTRUCTOR.test(v[0].replace(/^.*\./s, ""))) return false;
-    calledWith.push(v[0]);
+    if (!handler.slice(GO_CALLED.lastIndex, close).trim()) return false;
+    (GO_CONSTRUCTOR.test(v[0].replace(/^.*\./s, "")) ? madeWith : calledWith).push(v[0]);
     return false;
   });
-  return { middleware: [...given.slice(0, -1), ...wrappers.map((v) => v[0])].join(","), calledWith };
+  return { middleware: [...given.slice(0, -1), ...wrappers.map((v) => v[0])].join(","), calledWith, madeWith };
 }
 
 // A call with arguments that is not called again (`requireAuth(h)`, `authCallback(cfg)`) wraps the
@@ -1964,8 +1971,8 @@ function goMiddleware(context, framework) {
 // variable given a `func` literal, its parameters say so: it is a wrapper when one of them is an
 // `http.Handler`, an `http.HandlerFunc` or a `func(http.ResponseWriter, *http.Request)`, and
 // otherwise it makes the handler from what it is given. Comments are not read, in the parameters or
-// as a declaration. A function imported from outside the project, or not found, is taken as a
-// wrapper.
+// as a declaration, and a variable given one in a function's body is its declaration only for a
+// call in that block. A function imported from outside the project, or not found, is `unfound`.
 const GO_HANDLER_PARAM =
   /\bhttp\s*\.\s*Handler(?:Func)?\b|\bfunc\s*\(\s*(?:\w+\s+)?http\s*\.\s*ResponseWriter\s*,\s*(?:\w+\s+)?\*\s*http\s*\.\s*Request\s*\)/;
 const goCodes = new WeakMap();
@@ -1974,13 +1981,13 @@ const goCodeOf = (f) => {
   return goCodes.get(f);
 };
 const goMaskedView = (f) => goCodeOf(f).masked;
-function goWrapsHandler(chain, home) {
-  if (!home?.go) return true;
+function goWrapsHandler(chain, home, at, unfound = true) {
+  if (!home?.go) return unfound;
   const parts = chain.split(".").map((p) => p.trim());
   const name = parts.at(-1);
   const receiver = parts.length > 1 ? parts.at(-2) : null;
-  const found = goResolve(name, receiver, home.file, home.project, { view: goMaskedView, literals: true });
-  if (!found) return true;
+  const found = goResolve(name, receiver, home.file, home.project, { view: goMaskedView, literals: true, at });
+  if (!found) return unfound;
   const params = goParamsAt(goCodeOf(found.file), found.end - 1);
   return params === null || GO_HANDLER_PARAM.test(params);
 }

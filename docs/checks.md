@@ -197,15 +197,19 @@ that is called on something counts there, `requireAuth(h)` or `requireAuth()(h)`
 a wrapper is a value, the handler or not (`opts` in `logging(authCallback, opts)`, and
 `Config{Wrap: requireAuth}`), and so is a call with no arguments, alone (`newAuthHandler()`) or
 handed on (`withLog(newAuthCallback())`, `chain(requireAuth(), h)`): none of them is read. A call
-whose name begins `new` or `make` makes the handler (`newAuthHandler(db)`,
-`handlers.NewAuthHandler(db)`), and a call whose result a method is taken from is that method's
-receiver (`authAPI(db).Delete`): neither is read, unless what the call returns is called on the
-handler (`newAuthMiddleware(cfg)(h)`). Where a called function is declared in the project, with
-`func` or as a variable given a `func` literal (`var authCallback = func(cfg Config) ...`), it counts
-only when one of its parameters is an `http.Handler`, an `http.HandlerFunc` or a
-`func(http.ResponseWriter, *http.Request)`: `authCallback(cfg)`, declared
-`func authCallback(cfg Config) http.HandlerFunc`, makes the handler and is not read. A comment in the
-parameters, or a declaration in a comment, is not read.
+whose result a method is taken from is that method's receiver (`authAPI(db).Delete`) and is not
+read, unless what the call returns is called on the handler (`newAuthMiddleware(cfg)(h)`). Where a
+called function is declared in the project, with `func` or as a variable given a `func` literal
+(`var authCallback = func(cfg Config) ...`), it counts only when one of its parameters is an
+`http.Handler`, an `http.HandlerFunc` or a `func(http.ResponseWriter, *http.Request)`, whatever it
+is called: `authCallback(cfg)`, declared `func authCallback(cfg Config) http.HandlerFunc`, makes the
+handler and is not read, and `NewAuthMiddleware(h)`, declared
+`func NewAuthMiddleware(next http.Handler) http.Handler`, counts. A variable declared in a function's
+body, with `:=` or `var`, is that function's own: it is the declaration only for a call in the same
+block. A comment in the parameters, or a declaration in a comment, is not read. A call to a function
+not declared in the project counts, unless its name begins `new` or `make`
+(`handlers.NewAuthHandler(db)`): that is read as making the handler, so `middleware.NewAuth(h)`,
+imported, is reported open.
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
 
 A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,
