@@ -3481,6 +3481,9 @@ const GIN_ORDER_CASES = [
   ["a router a function returns with no authentication", { "main.go": SETUP("\tr.Use(gin.Logger())\n\treturn r\n") }, { "GET /x": null }],
   ["a router a function returns once before its Use", { "main.go": SETUP("\tif dev {\n\t\treturn r\n\t}\n\tr.Use(AuthRequired())\n\treturn r\n") }, { "GET /x": null }],
   ["r.Use, then the router made again by gin, with a project method of the same name", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tr = gin.New()\n\tr.GET("/x", list)', 'type Server struct{ router *gin.Engine }\n\nfunc (s *Server) New() *gin.Engine {\n\ts.router.Use(AuthRequired())\n\treturn s.router\n}\n') }, { "GET /x": null }],
+  ["r.Use, then the router made again by gin imported in a block, with a project method of the same name", { "main.go": 'package main\n\nimport (\n\t"net/http"\n\n\t"github.com/gin-gonic/gin"\n)\n\nfunc main() {\n\tr := gin.New()\n\tr.Use(AuthRequired())\n\tr = gin.New()\n\tr.GET("/x", list)\n\thttp.ListenAndServe(":8080", r)\n}\n\ntype Server struct{ router *gin.Engine }\n\nfunc (s *Server) New() *gin.Engine {\n\ts.router.Use(AuthRequired())\n\treturn s.router\n}\n' }, { "GET /x": null }],
+  ["a generic function the router is handed to, which calls Use", { "main.go": GIN_MAIN('\taddAuth(r, 1)\n\tr.GET("/x", list)', 'func addAuth[T any](r *gin.Engine, x T) {\n\tr.Use(AuthRequired())\n}\n') }, { "GET /x": before("main.go:11") }],
+  ["a generic function with a space before its parameters, which calls Use", { "main.go": GIN_MAIN('\taddAuth(r, 1)\n\tr.GET("/x", list)', 'func addAuth[T any] (r *gin.Engine, x T) {\n\tr.Use(AuthRequired())\n}\n') }, { "GET /x": before("main.go:11") }],
   ["a deferred r.Use", { "main.go": GIN_MAIN('\tdefer r.Use(AuthRequired())\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
   ["r.Use in a deferred func literal", { "main.go": GIN_MAIN('\tdefer func() {\n\t\tr.Use(AuthRequired())\n\t}()\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
   ["something else deferred, then r.Use", { "main.go": GIN_MAIN('\tdefer log.Sync()\n\tr.Use(AuthRequired())\n\tr.DELETE("/x", remove)') }, { "DELETE /x": before("main.go:8") }],
@@ -3688,6 +3691,10 @@ test("a Gin file's assignments, returns and literals are read in linear time", (
     GIN_MAIN('\t{\n\t\tr.Use(AuthRequired())\n\t\tr := gin.New()\n\t\tr.GET("/y", list)\n'.repeat(2000) + "\t}\n".repeat(2000) + '\tr.GET("/x", list)'),
     GIN_MAIN("\tif a\n".repeat(20000) + '\tr.GET("/x", list)'),
     GIN_MAIN("\tfor range []int{1} {\n".repeat(2000) + "\t\tr.Use(AuthRequired())\n" + "\t}\n".repeat(2000) + '\tr.GET("/x", list)'),
+    // Type parameters with no `]`, and import blocks with no `)` or one `)` after them all, line after line.
+    GIN_MAIN('\tr.GET("/x", list)') + "func a[\n".repeat(55000),
+    GIN_MAIN('\tr.GET("/x", list)') + "import (\n".repeat(50000),
+    GIN_MAIN('\tr.GET("/x", list)') + "import (\n".repeat(50000) + ")\n",
   ];
   for (const src of shapes) {
     const started = Date.now();
@@ -3777,6 +3784,20 @@ test("a Go router's Use names authentication by the words of a name", () => {
     ["gin Use csrf.RequireAuth", GO_GIN('\tr.Use(csrf.RequireAuth())\n\tr.DELETE("/x", remove)'), "gin"],
     ["gin Use ValidateBearerToken", GO_GIN('\tr.Use(ValidateBearerToken())\n\tr.DELETE("/x", remove)'), "gin"],
     ["gin Use token.Verify", GO_GIN('\tr.Use(token.Verify())\n\tr.DELETE("/x", remove)'), null],
+    // A JWT counts checked, as middleware, or as `JWT` or a package's name; not as a part of another.
+    ["gin Use jwtLogger", GO_GIN('\tr.Use(jwtLogger())\n\tr.DELETE("/x", remove)'), null],
+    ["gin Use LogJWTErrors", GO_GIN('\tr.Use(LogJWTErrors())\n\tr.DELETE("/x", remove)'), null],
+    ["chi Use RedactJWT", GO_CHI('\tr.Use(RedactJWT())\n\tr.Delete("/x", remove)'), null],
+    ["chi Use NoJWT", GO_CHI('\tr.Use(NoJWT())\n\tr.Delete("/x", remove)'), null],
+    ["chi Use middleware.StripJWT", GO_CHI('\tr.Use(middleware.StripJWT())\n\tr.Delete("/x", remove)'), null],
+    ["Echo Use JWTClaimsLogger", GO_ECHO('\te.Use(JWTClaimsLogger())\n\te.DELETE("/x", remove)'), null],
+    ["gin Use VerifyJWT", GO_GIN('\tr.Use(VerifyJWT())\n\tr.DELETE("/x", remove)'), "gin"],
+    ["chi Use RequireJWT", GO_CHI('\tr.Use(RequireJWT)\n\tr.Delete("/x", remove)'), "other"],
+    ["gin Use JWT", GO_GIN('\tr.Use(JWT())\n\tr.DELETE("/x", remove)'), "gin"],
+    ["Echo Use middleware.JWT", GO_ECHO('\te.Use(middleware.JWT(key))\n\te.DELETE("/x", remove)'), "other"],
+    ["Echo Use middleware.JWTWithConfig", GO_ECHO('\te.Use(middleware.JWTWithConfig(cfg))\n\te.DELETE("/x", remove)'), "other"],
+    ["Echo Use echojwt.WithConfig", GO_ECHO('\te.Use(echojwt.WithConfig(cfg))\n\te.DELETE("/x", remove)'), "other"],
+    ["chi Use jwtmiddleware.New", GO_CHI('\tr.Use(jwtmiddleware.New(cfg).CheckJWT)\n\tr.Delete("/x", remove)'), "other"],
   ]) {
     const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));
     const got = routes.find((r) => r.route === "/x")?.protectedBy;

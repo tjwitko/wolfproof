@@ -44,8 +44,9 @@
 // A Go identifier, or a field reached through one or more dots: `api`, `s.router`.
 const CHAIN = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 // The receiver is read whole and its name apart: two runs of spaces side by side in the pattern made
-// a `func (` followed by a long run of spaces and no `)` take time quadratic in the run.
-const FUNC_DECL = /^func\s*(?:\(([^()]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?\(/gm;
+// a `func (` followed by a long run of spaces and no `)` take time quadratic in the run. Type
+// parameters, `[T any]`, are passed over with the brackets' pairs, not by the pattern.
+const FUNC_DECL = /^func\s*(?:\(([^()]*)\)\s*)?([A-Za-z_]\w*)\s*([[(])/gm;
 const LITERAL = /\b([A-Za-z_]\w*)\s*:?=\s*func\s*\(/g;
 const FUNC_IN = /\bfunc\s*\(/g;
 const MAX_DEPTH = 24;
@@ -233,8 +234,14 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     const dir = f.rel.includes("/") ? f.rel.slice(0, f.rel.lastIndexOf("/")) : "";
     // The names its imports are known by: `gin` for "github.com/gin-gonic/gin", or the alias.
     const imports = new Set();
-    for (const block of f.text.matchAll(/^import\s*(?:\(([^)]*)\)|([^\n]*))/gm)) {
-      for (const m of (block[1] ?? block[2]).matchAll(/(?:^|\n)\s*(\w+\s+)?"([^"]+)"/g)) {
+    // A block's `(` is paired with its `)` by the brackets' pairs, not by the pattern.
+    for (const block of c.masked.matchAll(/^import\s*/gm)) {
+      const at = block.index + block[0].length;
+      const close = c.masked[at] === "(" ? c.closeAt.get(at) : undefined;
+      if (c.masked[at] === "(" && close === undefined) continue;
+      const lineEnd = f.text.indexOf("\n", at);
+      const specs = close === undefined ? f.text.slice(at, lineEnd === -1 ? f.text.length : lineEnd) : f.text.slice(at + 1, close);
+      for (const m of specs.matchAll(/(?:^|\n)\s*(\w+\s+)?"([^"]+)"/g)) {
         imports.add(m[1] ? m[1].trim() : m[2].split("/").filter((x) => !/^v\d+$/.test(x)).pop());
       }
     }
@@ -273,7 +280,14 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
     FUNC_DECL.lastIndex = 0;
     let m;
     while ((m = FUNC_DECL.exec(masked))) {
-      const paren = m.index + m[0].length - 1;
+      let paren = m.index + m[0].length - 1;
+      if (m[3] === "[") {
+        const types = closeAt.get(paren);
+        if (types === undefined) continue;
+        paren = types + 1;
+        while (/\s/.test(masked[paren] ?? "")) paren++;
+        if (masked[paren] !== "(") continue;
+      }
       const close = closeAt.get(paren);
       if (close === undefined) continue;
       const body = bodyAfter(masked, closeAt, close);

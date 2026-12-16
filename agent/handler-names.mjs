@@ -316,7 +316,15 @@ function goImportsOf(file) {
   return cached(file, "goimports", "", () => {
     const out = new Map();
     const specs = [];
-    for (const m of file.text.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) specs.push(...m[1].split("\n"));
+    // Each `import (` to the next `)`, found from where the last one ended: once there is no `)`,
+    // no later block closes either.
+    const block = /\bimport\s*\(/g;
+    for (let m; (m = block.exec(file.text)); ) {
+      const close = file.text.indexOf(")", block.lastIndex);
+      if (close === -1) break;
+      specs.push(...file.text.slice(block.lastIndex, close).split("\n"));
+      block.lastIndex = close + 1;
+    }
     for (const m of file.text.matchAll(/\bimport\s+((?:[\w.]+\s+)?"[^"]+")/g)) specs.push(m[1]);
     for (const s of specs) {
       const m = /^\s*([\w.]+)?\s*"([^"]+)"/.exec(s);

@@ -2010,16 +2010,20 @@ const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;
 // `AuthRequired`, `jwtauth.Verifier`, `oauth.Middleware` and `jwtMiddleware.MiddlewareFunc` do and
 // `AuthorHeaders`, `ListAuthors` and `limiter.TokenBucket` do not. A word names it when it is `auth`,
 // `authn`, `authz` or `authed`, begins `authenticat` or `authoriz`, ends in `auth` (`BasicAuth`,
-// `keyauth`), or holds `jwt`. A token or an identity names it only when the name also checks it
-// (`VerifyToken`, `TokenRequired`), and not as a part of something else (`TokenBucket`), nor when
-// the token is a CSRF or rate-limit one (`ValidateCSRFToken`, `csrf.RequireToken`,
-// `CheckRateLimitToken`). Only the middleware's own name is read: what is in its brackets is its
+// `keyauth`). A token or an identity names it only when the name also checks it (`VerifyToken`,
+// `TokenRequired`), and not as a part of something else (`TokenBucket`), nor when the token is a CSRF
+// or rate-limit one (`ValidateCSRFToken`, `csrf.RequireToken`, `CheckRateLimitToken`). A JWT names
+// it when the name also checks it or is middleware (`VerifyJWT`, `jwtMiddleware`), or when the name
+// is `JWT` alone, Echo's `JWTWithConfig`, or a package's, beginning or ending `jwt`
+// (`middleware.JWT`, `echojwt`), and not otherwise (`jwtLogger`, `RedactJWT`). Only the middleware's own name is read: what is in its brackets is its
 // configuration, so `Logger(authLogger)` does not name authentication and `gin.BasicAuth(accounts)`
 // does.
-const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth|\w*jwt\w*)$/i;
+const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth)$/i;
 const GO_CHECKED_PART = /^(?:token|identity)$/i;
 const GO_CHECK_PART = /^(?:verify|verifier|validate|validator|check|checker|require|required|ensure|bearer)$/i;
 const GO_OTHER_TOKEN = /^(?:csrf|xsrf|bucket\w*|rate(?:limit\w*)?|limit\w*)$/i;
+const GO_JWT_PART = /jwt/i;
+const GO_JWT_NAME = /^(?:JWT(?:WithConfig)?|jwt[a-z\d]*|[a-z\d]*jwt)$/;
 const goWords = (name) => name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
 function goNamesAuth(text) {
   let outer = "";
@@ -2048,6 +2052,8 @@ function goNamesAuth(text) {
     for (const [name] of chain.matchAll(/[A-Za-z_]\w*/g)) {
       const parts = goWords(name);
       if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
+      if (GO_JWT_NAME.test(name)) return true;
+      if (parts.some((w) => GO_JWT_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w))) return true;
     }
   }
   return false;

@@ -217,13 +217,17 @@ imported, is reported open.
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
 
 A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,
-`authn`, `authz` or `authed`, a word that begins `authenticat` or `authoriz` or ends in `auth`, or one that holds `jwt`,
+`authn`, `authz` or `authed`, or a word that begins `authenticat` or `authoriz` or ends in `auth`,
 in any case. So `AuthRequired()`, `gin.BasicAuth(...)`, `jwtauth.Verifier(...)`, `oauth.Middleware()`
 and `jwtMiddleware.MiddlewareFunc()` count, and `AuthorHeaders()`, `ListAuthors()` and
 `limiter.TokenBucket()` do not. A token or an identity counts only with a word that checks it, in the
 same name: `VerifyToken()`, `TokenRequired()`, `BearerToken`, `VerifyIdentity()`; not `CSRFToken()`
 or `IdentityHeaders()`, and not a CSRF or rate-limit token, whose name holds `csrf`, `xsrf`,
 `bucket`, `rate` or `limit` (`ValidateCSRFToken()`, `csrf.RequireToken()`, `CheckRateLimitToken()`).
+A JWT counts with a word that checks it or `middleware`, in the same name (`VerifyJWT()`,
+`jwtMiddleware.MiddlewareFunc()`), or as a name that is `JWT` or a package's, in lower case, that
+begins or ends with `jwt` (`middleware.JWT(key)`, `middleware.JWTWithConfig(cfg)`, `echojwt.WithConfig(cfg)`); not `jwtLogger()`,
+`RedactJWT()` or `middleware.StripJWT()`.
 Only the middleware's own name is read, not what is in its brackets, which configures it:
 `Logger(authLogger)` and `cors.New(cors.Config{...})` do not count, whatever they are handed, and
 nor does `Wrap(authMiddleware)`. A `Use` in a comment or a string is not read.
