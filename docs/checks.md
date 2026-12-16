@@ -223,9 +223,12 @@ imported, are reported open. A `ServeHTTP` taken from a call's result,
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
 A wrapper around a Gin or Echo handler is read the same way, Gin's handler being the last argument
 and Echo's the first: `r.GET("/x", requireAuth(handler))`, `e.DELETE("/x", authWrap(h))`, where a
-declared wrapper takes a `gin.HandlerFunc` or an `echo.HandlerFunc`. In Gin, where a handler is
-given before the last argument, `r.DELETE("/x", remove, AuthRequired(cfg))`, the last runs after
-the handler and wraps nothing.
+declared wrapper takes a `gin.HandlerFunc` or an `echo.HandlerFunc`. In Gin, where a name comes
+before the last argument, that name may be the handler and the last argument run after it. So the
+last argument wraps the handler only where it is handed a function, or a variable given a `func`
+literal, declared in the project with a `*gin.Context` parameter: `r.GET("/x", logger,
+requireAuth(handler))` counts, and `r.DELETE("/x", remove, AuthRequired(cfg))` does not. Where
+nothing in the project declares what it is handed, it is read as running after the handler.
 
 A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,
 `authn`, `authz` or `authed`, or a word that begins `authenticat` or `authoriz` or ends in `auth`,

@@ -2112,7 +2112,10 @@ gitea, four public routes given `webAuth.AllowBasic`, `GET /{username}`, `GET
 /{username}/{reponame}` and the branch RSS and Atom feeds, are reported open where they were
 credited. `auth.New(cfg)`, `auth.Handler` and `auth.Middleware()` now count in a gin or chi `Use`
 too. A wrapper around a Gin or Echo handler still counts, `r.GET("/x", requireAuth(handler))`,
-`e.DELETE("/x", authWrap(h))`.
+`e.DELETE("/x", authWrap(h))`. After a name, `r.GET("/x", logger, requireAuth(handler))`, it
+counts only where what it is handed is declared in the project as a gin handler; where it is not,
+the call is read as middleware after the handler and the route is reported open, as is
+`r.DELETE("/x", remove, AuthRequired(cfg))`, both of which were credited.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
 `r.Use(gin.Logger(), AuthRequired())`; both were reported open. A group given authentication by a

@@ -1898,11 +1898,15 @@ const goAdapter = {
         return "a credential checked in the handler";
       }
     }
-    const wrapping = [
+    // A Gin route whose last argument follows a name: that argument wraps the handler only where it
+    // is handed a gin handler, and runs after the handler otherwise.
+    const afterHandler = r.ginAfterName && !r.ginAfterName.handed.some((v) => goGinHandler(v, r.home, r.calledAt));
+    const wrapping = afterHandler ? [] : [
       ...(r.calledWith ?? []).filter((chain) => goWrapsHandler(chain, r.home, r.calledAt)),
       ...(r.madeWith ?? []).filter((chain) => goWrapsHandler(chain, r.home, r.calledAt, false)),
     ];
-    if (goNamesAuth([r.middleware ?? r.context, ...wrapping].join(","))) return "middleware in the route's chain";
+    const middleware = afterHandler ? r.ginAfterName.before : r.middleware ?? r.context;
+    if (goNamesAuth([middleware, ...wrapping].join(","))) return "middleware in the route's chain";
     return goUseCredit(r, texts, ctx);
   },
 };
@@ -1945,12 +1949,15 @@ function goMiddleware(context, framework) {
   const given = args.filter((a) => a.trim());
   if (!given.length) return { middleware: "" };
   // Gin's handler is the last argument and Echo's the first; a wrapper around it is read as in
-  // net/http (`r.GET("/x", requireAuth(handler))`, `e.DELETE("/x", authWrap(h))`). In Gin, a handler
-  // given before the last argument (`r.DELETE("/x", remove, AuthRequired(cfg))`) is the handler, and
-  // what follows it runs after it, so the last argument wraps nothing.
+  // net/http (`r.GET("/x", requireAuth(handler))`, `e.DELETE("/x", authWrap(h))`). In Gin, a name
+  // before the last argument may be the handler (`r.DELETE("/x", remove, AuthRequired(cfg))`), and
+  // what follows it then runs after it; or middleware (`r.GET("/x", logger, requireAuth(handler))`).
+  // The values the last argument is handed are kept, and routeAuth reads its wrappers only where one
+  // of them is declared as a gin handler (goGinHandler).
   const handler = framework === "Echo" ? given[0] : given.at(-1);
   const before = framework === "Echo" ? given.slice(1) : given.slice(0, -1);
-  if (framework === "Gin" && before.some((a) => !/\)\s*$/.test(a))) return { middleware: before.join(",") };
+  const afterName = framework === "Gin" && before.some((a) => !/\)\s*$/.test(a));
+  const handed = [];
   const closes = new Map();
   const open = [];
   for (let i = 0; i < handler.length; i++) {
@@ -1962,7 +1969,10 @@ function goMiddleware(context, framework) {
   const madeWith = [];
   const wrappers = [...handler.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)].filter((v) => {
     GO_CALLED.lastIndex = v.index + v[0].length;
-    if (!GO_CALLED.test(handler)) return false;
+    if (!GO_CALLED.test(handler)) {
+      handed.push(v[0]);
+      return false;
+    }
     const close = closes.get(GO_CALLED.lastIndex - 1);
     if (close === undefined) return true;
     GO_AFTER_CALL.lastIndex = close + 1;
@@ -1974,7 +1984,8 @@ function goMiddleware(context, framework) {
     (GO_CONSTRUCTOR.test(v[0].replace(/^.*\./s, "")) ? madeWith : calledWith).push(v[0]);
     return false;
   });
-  return { middleware: [...before, ...wrappers.map((v) => v[0])].join(","), calledWith, madeWith };
+  const middleware = [...before, ...wrappers.map((v) => v[0])].join(",");
+  return { middleware, calledWith, madeWith, ...(afterName ? { ginAfterName: { before: before.join(","), handed } } : {}) };
 }
 
 // A call with arguments that is not called again (`requireAuth(h)`, `authCallback(cfg)`) wraps the
@@ -2024,6 +2035,16 @@ function goWrapsHandler(chain, home, at, unfound = true) {
   return wraps;
 }
 const goWrapsKept = new WeakMap();
+// A value declared in the project as a gin handler: a function, or a variable given a `func`
+// literal, whose parameters take a `*gin.Context`.
+function goGinHandler(chain, home, at) {
+  if (!home?.go) return false;
+  const parts = chain.split(".").map((p) => p.trim());
+  const found = goResolve(parts.at(-1), parts.length > 1 ? parts.at(-2) : null, home.file, home.project, { view: goMaskedView, literals: true, at });
+  if (!found) return false;
+  const params = goParamsAt(goCodeOf(found.file), found.end - 1);
+  return params !== null && /\*\s*gin\s*\.\s*Context\b/.test(params);
+}
 // The parameter list whose `(`, or type parameters' `[`, is at `at`, comments blanked; or null when
 // it is not closed.
 function goParamsAt({ masked, closeAt }, at) {
