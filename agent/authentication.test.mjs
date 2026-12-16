@@ -3327,6 +3327,8 @@ GO_CONTEXT_CASES.push(
   ["imported middleware that verifies, in gorilla/mux", GO_MUX('\tr.Handle("/x", oauth.Verify(h))'), { "ANY /x": "middleware in the route's chain" }],
   ["the ServeHTTP of imported middleware", GO_CHI('\tr.Delete("/x", auth.Middleware(h).ServeHTTP)'), { "DELETE /x": "middleware in the route's chain" }],
   ["the ServeHTTP of imported middleware, on the next line", GO_CHI('\tr.Delete("/x", auth.Middleware(h).\n\t\tServeHTTP)'), { "DELETE /x": "middleware in the route's chain" }],
+  ["a route call not closed, with an authentication word on the line after it", GO_CHI('\tr.Delete("/x", h\n\trequireAuth(h)\n\tr.Delete("/y", list)'), { "DELETE /x": null, "DELETE /y": null }],
+  ["a route call not closed, with another route's call after it on the line", GO_CHI('\tr.Delete("/x", r.Delete("/y", requireAuth(h)'), { "DELETE /x": null, "DELETE /y": "middleware in the route's chain" }],
   ["the ServeHTTP of imported middleware, handed to HandleFunc", GO_NET('func main() { http.HandleFunc("/x", auth.Required(h).ServeHTTP) }\n'), { "ANY /x": "middleware in the route's chain" }],
   ["an imported handler whose name begins with an authentication word", GO_NET('func main() { http.Handle("/x", api.AuthHandler(db)) }\n'), { "ANY /x": null }],
   ["an imported OAuth callback", GO_NET('func main() { http.Handle("/x", handlers.OAuthCallback(cfg)) }\n'), { "ANY /x": null }],
@@ -3516,6 +3518,8 @@ const GIN_ORDER_CASES = [
   ["a function nobody calls", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())'), "routes.go": REGISTER("main", "Engine", "/x") }, { "DELETE /x": null }],
   ["the Use inside the function the router is passed to", { "main.go": GIN_MAIN('\troutes.Register(r)'), "routes/routes.go": GIN_FILE("routes", 'func Register(r *gin.Engine) {\n\tr.Use(AuthRequired())\n\tr.GET("/x", list)\n}\n') }, { "GET /x": before("routes/routes.go:6") }],
   ["two parameters of one type, the second passed after r.Use", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tmount(r.Group("/a"), r.Group("/b"))'), "m.go": GIN_FILE("main", 'func mount(a, b *gin.RouterGroup) interface{} {\n\tb.GET("/x", list)\n\treturn nil\n}\n') }, { "GET /x": before("main.go:7") }],
+  ["two parameters of one type, in a function returning interface {} written with a space", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tmount(r.Group("/a"), r.Group("/b"))'), "m.go": GIN_FILE("main", 'func mount(a, b *gin.RouterGroup) interface {} {\n\tb.GET("/x", list)\n\treturn nil\n}\n') }, { "GET /x": before("main.go:7") }],
+  ["two parameters of one type, in a function returning a type whose name ends in struct", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tmount(r.Group("/a"), r.Group("/b"))'), "m.go": GIN_FILE("main", 'type rawstruct struct{}\n\nfunc mount(a, b *gin.RouterGroup) rawstruct {\n\tb.GET("/x", list)\n\treturn rawstruct{}\n}\n') }, { "GET /x": before("main.go:7") }],
   ["a parameter passed something that is not a router", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tmount(r, 1)', 'func mount(r *gin.Engine, n int) {\n\tn.GET("/x", list)\n}\n') }, { "GET /x": null }],
   ["a parameter named as a router assigned in the caller", { "main.go": GIN_MAIN('\tRegister(r.Group("/a", AuthRequired()))', 'func Register(r *gin.RouterGroup) {\n\tr.GET("/x", list)\n}\n') }, { "GET /x": before("main.go:7") }],
   ["a server struct's router, its Use before the method that registers", { "main.go": SERVER("\ts.router.Use(AuthRequired())\n\ts.routes()\n") }, { "GET /x": before("main.go:9") }],
@@ -3746,6 +3750,33 @@ test("a Gin file's assignments, returns and literals are read in linear time", (
     run({ "main.go": src }, checkAuthentication);
     assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
   }
+});
+
+// Each shape under the size a file is read at, with the piece a pattern or scan starts on repeated:
+// blank and space-only lines, one long line with no newline, and a bracket that runs on.
+test("Go import blocks and lines of func signatures are read in linear time", () => {
+  const net = (tail) => GO_NET('func main() { http.Handle("/x", wrap(h)) }\n') + tail;
+  const shapes = [
+    ["blank lines in an import block", GIN_MAIN('\tr.GET("/x", list)') + "import (\n" + "\n".repeat(400000) + ")\n"],
+    ["space-only lines in an import block", GIN_MAIN('\tr.GET("/x", list)') + "import (\n" + " \t\n".repeat(160000) + ")\n"],
+    ["one line of spaces in an import block", GIN_MAIN('\tr.GET("/x", list)') + "import (\n" + " ".repeat(400000) + "\n)\n"],
+    ["a line of func() in a Gin file", GIN_MAIN('\tr.GET("/x", list)') + "func()".repeat(80000) + "\n"],
+    ["a line of func() in a net/http file", net("func()".repeat(80000) + "\n")],
+    ["a line of literals given to names", GIN_MAIN("\t" + "f := func()".repeat(40000) + '\n\tr.GET("/x", list)')],
+    ["lines of func( with no ) where a method is looked for", GO_NET('func main() { http.Handle("/x", api.Handler(db)) }\n') + "func(\n".repeat(85000)],
+    ["type parameters with no ] where a typed receiver's method is looked for", GO_NET('var api T\n\ntype T struct{}\n\nfunc main() { http.Handle("/x", api.Handler(db)) }\n') + "func (r T[".repeat(50000)],
+    ["chi route calls nested on one line, none closed", GO_CHI('\t' + 'r.Delete("/x", '.repeat(34000))],
+    ["net/http route calls nested on one line, none closed", GO_NET("func main() {\n\t" + 'http.Handle("/x", '.repeat(28000) + "\n}\n")],
+    ["interface{} results before a body", GIN_MAIN('\tr.GET("/x", list)') + "func h() " + "interface{}".repeat(40000) + "{\n}\n"],
+  ];
+  const slow = [];
+  for (const [name, src] of shapes) {
+    assert.ok(src.length < 512 * 1024, name);
+    const started = Date.now();
+    run({ "main.go": src }, checkAuthentication);
+    if (Date.now() - started >= 2000) slow.push(`${name}: ${Date.now() - started} ms`);
+  }
+  assert.deepEqual(slow, []);
 });
 
 // Echo, chi and gorilla/mux apply a router's Use to every route, whenever it was called.

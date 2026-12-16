@@ -225,6 +225,14 @@ const push = (map, key, value) => {
  * @param middlewareText (text, code, from, to) => the call's arguments with `func` literal bodies left out
  * @param namesAuth (argText) => whether an argument names authentication
  */
+// Whether the `{` at `i` opens an `interface{...}` or `struct{...}` type: the word before it, read back
+// over the spaces between, not from wherever a scan began.
+function typeBrace(masked, i) {
+  let j = i;
+  while (j > 0 && (masked[j - 1] === " " || masked[j - 1] === "\t")) j--;
+  return /(?:^|\W)(?:interface|struct)$/.test(masked.slice(Math.max(0, j - 10), j));
+}
+
 export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
   const parsed = files.map((f) => {
     const c = code(f.text);
@@ -241,7 +249,8 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
       if (c.masked[at] === "(" && close === undefined) continue;
       const lineEnd = f.text.indexOf("\n", at);
       const specs = close === undefined ? f.text.slice(at, lineEnd === -1 ? f.text.length : lineEnd) : f.text.slice(at + 1, close);
-      for (const m of specs.matchAll(/(?:^|\n)\s*(\w+\s+)?"([^"]+)"/g)) {
+      // Within a line: a blank line is not read again from each newline before it.
+      for (const m of specs.matchAll(/(?:^|\n)[ \t]*(\w+[ \t]+)?"([^"]+)"/g)) {
         imports.add(m[1] ? m[1].trim() : m[2].split("/").filter((x) => !/^v\d+$/.test(x)).pop());
       }
     }
@@ -263,16 +272,36 @@ export function ginMiddlewareIndex(files, { code, middlewareText, namesAuth }) {
   const fnsByName = new Map();
 
   // The body's brace after a parameter list closing at `close`, past the results (an `interface{}`
-  // or `struct{...}` result is skipped), and the brace that ends it; or null.
+  // or `struct{...}` result is skipped), and the brace that ends it; or null. A scan that reaches a
+  // later list's `(` goes on from its `)` as a scan from that `)` would, so each `)` it passes is
+  // given the same answer, and a line of `func()` is read once, not once for each.
+  const bodyMemo = new WeakMap();
   const bodyAfter = (masked, closeAt, close) => {
+    let memo = bodyMemo.get(closeAt);
+    if (!memo) bodyMemo.set(closeAt, (memo = new Map()));
+    if (memo.has(close)) return memo.get(close);
+    const passed = [close];
+    let found = null;
     for (let i = close + 1; i < masked.length && masked[i] !== "\n"; i++) {
-      if (masked[i] === "(") i = closeAt.get(i) ?? i;
-      else if (masked[i] === "{") {
-        if (/\b(?:interface|struct)\s*$/.test(masked.slice(close + 1, i))) i = closeAt.get(i) ?? i;
-        else return closeAt.has(i) ? [i, closeAt.get(i)] : null;
+      if (masked[i] === "(") {
+        const e = closeAt.get(i);
+        if (e === undefined) continue;
+        if (memo.has(e)) {
+          found = memo.get(e);
+          break;
+        }
+        passed.push(e);
+        i = e;
+      } else if (masked[i] === "{") {
+        if (typeBrace(masked, i)) i = closeAt.get(i) ?? i;
+        else {
+          found = closeAt.has(i) ? [i, closeAt.get(i)] : null;
+          break;
+        }
       }
     }
-    return null;
+    for (const c of passed) memo.set(c, found);
+    return found;
   };
 
   for (const p of parsed) {

@@ -2097,7 +2097,9 @@ and so does a gin `Use` that names authentication after other middleware in the 
 `Use` as it is made, `api := r.Group("/api").Use(AuthRequired())`, still counts for the routes on
 `api`, and no longer for those on `r`. A gin route covered this way names the
 file and line of that middleware. Echo, chi and gorilla/mux apply
-a router's `Use` to every route whenever it is called, and are read as before. On the calibration
+a router's `Use` to every route whenever it is called, and are read as before. A route call that
+is never closed is read to its line's end as before, but no further than the next route's call on
+that line, so `r.Delete("/x", r.Delete("/y", requireAuth(h)` credits `/y` and not `/x`. On the calibration
 projects only gitea moves: 741 to 795 of 823 routes open, still blocked as before. Of the 54, 40 were
 credited only by the name of their handler, such as `auth.SignIn`, `admin.DeleteAuthSource` and
 `repo.ActivityAuthors`, and 14 by a word in what the route was handed that is not authentication,

@@ -178,7 +178,8 @@ A middleware written in place as a conditional expression (`(req, res, next) => 
 ? next() : res.sendStatus(401)`) is not read as a check, and its route is reported open.
 
 In Go, a route's own middleware is read from its registration call: the arguments after its path, as
-far as the call's closing parenthesis, over as many lines as the call takes
+far as the call's closing parenthesis, over as many lines as the call takes; a call that is never
+closed is read to its line's end, or to the next route's call on that line
 (`http.Handle("/x", requireAuth(h))`, gin's `r.GET("/x", AuthRequired(), h)`, echo's
 `e.GET("/x", h, requireAuth)`). Nothing after the call is the route's: not the next route's
 middleware, not a handler declared below it. Comments and the contents of strings are not read, so

@@ -1829,9 +1829,8 @@ const goAdapter = {
       for (; counted < at; counted++) if (text[counted] === "\n") lines++;
       return lines;
     };
-    GO_ROUTE_RE.lastIndex = 0;
-    let m;
-    while ((m = GO_ROUTE_RE.exec(text))) {
+    const found = [...text.matchAll(GO_ROUTE_RE)];
+    for (const [k, m] of found.entries()) {
       code ??= goCode(text);
       const verb = m[2];
       const method = /^(HandleFunc|Handle)$/.test(verb) ? "ANY" : verb.toUpperCase();
@@ -1839,8 +1838,11 @@ const goAdapter = {
       const open = m.index + m[0].indexOf("(");
       const close = code.closeAt.get(open);
       const lineEnd = text.indexOf("\n", from);
-      // The closing parenthesis is kept: the handler names are read up to it (routeHandlerNames).
-      const to = close === undefined ? (lineEnd === -1 ? text.length : lineEnd) : close + 1;
+      // The closing parenthesis is kept: the handler names are read up to it (routeHandlerNames). A
+      // call that is not closed is read to its line's end, or to the next route's call on the line,
+      // so calls nested one in another are not each read to the end of all of them.
+      const next = found[k + 1]?.index ?? text.length;
+      const to = close === undefined ? Math.min(lineEnd === -1 ? text.length : lineEnd, next) : close + 1;
       const { context, inlineBodies } = goCallContext(text, code, from, to);
       const firstLine = text.slice(from, Math.min(lineEnd === -1 ? text.length : lineEnd, from + 240));
       // Once a file: null, no framework or more than one, is an answer too.

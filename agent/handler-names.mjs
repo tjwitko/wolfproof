@@ -322,12 +322,15 @@ function goImportsOf(file) {
     for (let m; (m = block.exec(file.text)); ) {
       const close = file.text.indexOf(")", block.lastIndex);
       if (close === -1) break;
-      specs.push(...file.text.slice(block.lastIndex, close).split("\n"));
+      // One at a time: a block of many lines spread into one call would overflow the stack.
+      for (const line of file.text.slice(block.lastIndex, close).split("\n")) specs.push(line);
       block.lastIndex = close + 1;
     }
     for (const m of file.text.matchAll(/\bimport\s+((?:[\w.]+\s+)?"[^"]+")/g)) specs.push(m[1]);
     for (const s of specs) {
-      const m = /^\s*([\w.]+)?\s*"([^"]+)"/.exec(s);
+      // One run of space before the path, whether or not a name comes first, so a line of spaces is
+      // not split two ways at every place.
+      const m = /^\s*(?:([\w.]+)\s*)?"([^"]+)"/.exec(s);
       if (!m) continue;
       const last = m[2].split("/").filter((p) => !/^v\d+$/.test(p)).pop();
       out.set(m[1] && m[1] !== "_" && m[1] !== "." ? m[1] : last, m[2]);
@@ -472,17 +475,42 @@ function goSignature(text, at, closeAt) {
   }
   const close = closeAt.get(i);
   if (close === undefined) return null;
-  // The results, to the body's `{` on the same line; an `interface{}` or `struct{...}` is a type.
+  const body = goResultsEnd(text, close, closeAt);
+  return body === undefined ? null : { open: i, close, body };
+}
+// After a parameter list closing at `close`, the results, to the body's `{` on the same line: its
+// place, null where the line ends first, or undefined where a bracket does not close. An
+// `interface{}` or `struct{...}` is a type. A scan that reaches a later bracket goes on from where it
+// closes as a scan from there would, so each such place is given the same answer, and a line of
+// `func()` is read once, not once for each.
+const goResultsMemo = new WeakMap();
+function goResultsEnd(text, close, closeAt) {
+  let memo = goResultsMemo.get(closeAt);
+  if (!memo) goResultsMemo.set(closeAt, (memo = new Map()));
+  if (memo.has(close)) return memo.get(close);
+  const passed = [close];
+  let found;
   for (let k = close + 1; k < text.length; k++) {
     const c = text[k];
     if (c === "(" || c === "[" || (c === "{" && /\b(?:interface|struct)\s*$/.test(text.slice(Math.max(0, k - 12), k)))) {
       const e = closeAt.get(k);
-      if (e === undefined) return null;
+      if (e === undefined) break;
+      if (memo.has(e)) {
+        found = memo.get(e);
+        break;
+      }
+      passed.push(e);
       k = e;
-    } else if (c === "{") return { open: i, close, body: k };
-    else if (c === "\n" || c === "," || c === ")" || c === ";" || c === "=" || c === "}" || c === "]") return { open: i, close, body: null };
+    } else if (c === "{") {
+      found = k;
+      break;
+    } else if (c === "\n" || c === "," || c === ")" || c === ";" || c === "=" || c === "}" || c === "]") {
+      found = null;
+      break;
+    }
   }
-  return null;
+  for (const p of passed) memo.set(p, found);
+  return found;
 }
 // A value at `p` that is a `func` literal, not called where it is: where its parameters open.
 function goLiteralAt(text, p, closeAt) {
@@ -727,7 +755,9 @@ function goTypeOf(receiver, file, project) {
  */
 export function goResolve(name, receiver, file, project, { view, literals = false, at } = {}) {
   const n = escapeRe(name);
-  const method = new RegExp(`\\bfunc\\s*\\([^)]*\\)\\s*${n}\\s*\\(`);
+  // A receiver has no brackets in it, so the search from each `func (` stops at the next one, and a
+  // run of `func(` with no `)` is not searched to the end of the file from each.
+  const method = new RegExp(`\\bfunc\\s*\\([^()]*\\)\\s*${n}\\s*\\(`);
   const declared = (files) => goFuncs(files, view).get(name) || (literals ? goFunctionOf(goLiterals(files, view).top.get(name), file, project, view) : null) || null;
   const own = goPackage(posix.dirname(file.rel), project);
   const imports = goImportsOf(file);
@@ -739,7 +769,7 @@ export function goResolve(name, receiver, file, project, { view, literals = fals
   // A method of the receiver's own type, where its type is read; else the one method of that name.
   const type = goTypeOf(receiver, file, project);
   if (type) {
-    const own = new RegExp(`\\bfunc\\s*\\(\\s*\\w*\\s*\\*?\\s*${escapeRe(type.name)}\\s*(?:\\[[^\\]]*\\])?\\s*\\)\\s*${n}\\s*\\(`);
+    const own = new RegExp(`\\bfunc\\s*\\(\\s*\\w*\\s*\\*?\\s*${escapeRe(type.name)}\\s*(?:\\[[^\\][()]*\\])?\\s*\\)\\s*${n}\\s*\\(`);
     return goOne(own, goPackage(type.dir, project), view);
   }
   const here = goAll(method, own, view);
