@@ -347,6 +347,10 @@ test("jsChainLinks reads each link on the object its chain begins with", () => {
   // A link that never closes is the last; its first lines are its arguments.
   assert.deepEqual(links("app.get('/a', h).delete('/b', x\n.post('/c', y)"), [["app", "delete", "'/b', x\n.post('/c', y)"]]);
   assert.deepEqual(links("app.get('/a', h"), []);
+  // A route method handed no path begins no chain, and ends one.
+  assert.deepEqual(links("cache.get(key).delete('/k', done); params.get('x').post('/y', cb);"), []);
+  assert.deepEqual(links("app.get('/a', h).get(key).delete('/k', d);"), [["app", "get", "key"]]);
+  assert.deepEqual(links("app.use(auth).get('/a', h);"), [["app", "get", "'/a', h"]]);
   assert.deepEqual([...bracketCloses("a(b[c], {d}); x = /(/; y = ')'; f()")], [[3, 5], [8, 10], [1, 11], [33, 34]]);
 });
 
@@ -357,6 +361,13 @@ test("a use chained among routes covers the routes after it, on the same object"
   assert.deepEqual(credits({ "server.js": ex("app.get('/a', list).use(requireAuth).delete('/b', remove);") }), { "GET /a": null, "DELETE /b": before("server.js:4") });
   assert.deepEqual(credits({ "server.js": ex("app.delete('/b', remove).use(requireAuth);") }), { "DELETE /b": null });
   assert.deepEqual(credits({ "server.js": ex("app.use(requireAuth).delete('/b', remove);") }), { "DELETE /b": before("server.js:4") });
+  // A comment between links is no code: the link after it is still `app`'s, whatever the comment's
+  // last word, and a `.use` on a router of that name does not cover it.
+  for (const comment of ["// removes one", "// removes it.", "/* then */"]) {
+    const chain = `app\n  .get('/a', list)\n  ${comment}\n  .delete('/b', remove);`;
+    assert.deepEqual(credits({ "server.js": ex("app.use(requireAuth);\n" + chain) }), { "GET /a": before("server.js:4"), "DELETE /b": before("server.js:4") }, comment);
+    assert.deepEqual(credits({ "server.js": ex("const one = express.Router();\none.use(requireAuth);\n" + chain) }), { "GET /a": null, "DELETE /b": null }, comment);
+  }
   const hono = (body) => "import { Hono } from 'hono';\nimport { bearerAuth } from 'hono/bearer-auth';\n" + body + "\n";
   assert.deepEqual(
     credits({ "index.ts": hono("const app = new Hono()\n  .use('*', bearerAuth({ token: process.env.T }))\n  .delete('/u/:id', (c) => c.text('ok'));\nexport default app;") }),

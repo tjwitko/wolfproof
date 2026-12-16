@@ -509,13 +509,15 @@ export function declarationsOf(text, name) {
 
 const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|del|all|head|options|route)\\s*\\(\\s*['"\`]\\/`, "g");
 
-// Where a chain can begin: a route call or a `.use` on a name, or a router being made (`new Hono()`,
-// `new Router()`, `express.Router()`, `Router()`, `express()`).
+// Where a chain can begin: a route call (a path, then another argument) or a `.use` on a name, or a
+// router being made (`new Hono()`, `new Router()`, `express.Router()`, `Router()`, `express()`). A
+// `cache.get(key)` or `params.get('x')` begins none: what it returns is no router.
 const CHAIN_HEAD_RE = new RegExp(
-  `\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|del|all|head|options|use)\\s*\\(|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
+  `\\b(${IDENT})\\s*\\.\\s*(?:use\\s*\\(|(?:get|post|put|patch|delete|del|all|head|options)\\s*\\((?=\\s*(['"\`])\\/[^'"\`\\n]*\\2\\s*,))|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
   "g"
 );
 const CHAIN_ROUTE_LINK_RE = /^(?:get|post|put|patch|delete|del|all|head|options)$/;
+const ROUTE_ARGS_RE = /^\s*(['"`])\/[^'"`\n]*\1\s*,/;
 const CHAIN_LINK_RE = new RegExp(`\\s*\\.\\s*(${IDENT})\\s*\\(`, "y");
 const NAME_AT_END_RE = new RegExp(`(?:^|[^\\w$.])(${IDENT})\\s*$`);
 // The name a router being made at `at` is given: `const app = new Hono()`, `export const api: Hono =`.
@@ -604,7 +606,8 @@ export function jsChainLinks(text) {
       // ends the chain.
       const args = linkClose === undefined ? text.slice(linkOpen + 1, linkOpen + 301) : text.slice(linkOpen + 1, linkClose);
       out.push({ object, method: l[1], at: l.index + l[0].indexOf("."), open: linkOpen, args, head: m.index });
-      if (linkClose === undefined) break;
+      // So does a route method that is handed no path, `.get(key)`: what it returns is no router.
+      if (linkClose === undefined || (CHAIN_ROUTE_LINK_RE.test(l[1]) && !ROUTE_ARGS_RE.test(args))) break;
       at = linkClose + 1;
     }
   }
