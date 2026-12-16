@@ -211,11 +211,13 @@ parameter, a named result or a variable declared with a type is read by it: `req
 http.Handler`, or a named type declared in the project as one,
 `type Middleware func(http.Handler) http.Handler`. Of several names given values together,
 `authCallback, n := func(cfg Config) http.HandlerFunc {...}, 1`, each is given its own. A comment in the parameters, or a declaration in a comment, is not read. A call to a function
-not declared in the project counts only where its own name, not its package's, checks,
-authenticates or wraps (`auth.Required(h)`, `authmw.RequireAuth(h)`, `jwtauth.Authenticator(h)`,
-`auth.Middleware(h)`), and never where it begins `new` or `make` (`handlers.NewAuthHandler(db)`):
-otherwise it is read as making the handler, so `auth.CallbackHandler(cfg)`, `oauth.Handler(cfg)` and
-`middleware.NewAuth(h)`, imported, are reported open. A `ServeHTTP` taken from a call's result,
+not declared in the project counts only where its own name, not its package's, ends in an
+authentication word or holds one that checks, `middleware` or `wrap` (`middleware.BasicAuth(h)`,
+`authmw.RequireAuth(h)`, `jwtauth.Authenticator(h)`, `auth.Required(h)`, `auth.Middleware(h)`), and
+never where it begins `new` or `make` (`handlers.NewAuthHandler(db)`): otherwise it is read as making
+the handler, so `auth.CallbackHandler(cfg)`, `oauth.Handler(cfg)`, `api.AuthHandler(db)`,
+`handlers.OAuthCallback(cfg)`, an undeclared `authCallback(cfg)` and `middleware.NewAuth(h)`,
+imported, are reported open. A `ServeHTTP` taken from a call's result,
 `auth.Middleware(h).ServeHTTP`, is the handler the call returns, and the call is read as above.
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
 
@@ -230,8 +232,8 @@ or `IdentityHeaders()`, and not a CSRF or rate-limit token, whose name holds `cs
 A JWT counts with a word that checks it or `middleware`, in the same name (`VerifyJWT()`,
 `jwtMiddleware.MiddlewareFunc()`), or as a name that is `JWT` or `JWTWithConfig`
 (`middleware.JWT(key)`, `middleware.JWTWithConfig(cfg)`). A package named in lower case beginning or
-ending with `jwt` counts only for a name after it that checks, is middleware or is `WithConfig`
-(`echojwt.WithConfig(cfg)`, `appjwt.Verify()`); not `jwtLogger()`, `RedactJWT()`,
+ending with `jwt` counts only where the chain's last name checks, is middleware or is `WithConfig`
+(`echojwt.WithConfig(cfg)`, `appjwt.Verify()`); not `jwtutil.Verifier(key).Logger()`, nor `jwtLogger()`, `RedactJWT()`,
 `middleware.StripJWT()`, `jwtutil.LogClaims()` or `appjwt.Logger()`.
 Only the middleware's own name is read, not what is in its brackets, which configures it:
 `Logger(authLogger)` and `cors.New(cors.Config{...})` do not count, whatever they are handed, and

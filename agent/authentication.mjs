@@ -1918,8 +1918,8 @@ const goAdapter = {
 // declared without one (goWrapsHandler). One not found in the project is a wrapper only where its own
 // name, and not its package's, says it checks, authenticates or wraps (`auth.Required(h)`,
 // `authmw.RequireAuth(h)`, `auth.Middleware(h)`), and never where it begins `new` or `make`
-// (`newAuthHandler(db)`, `handlers.NewAuthHandler(db)`): `auth.CallbackHandler(cfg)` and
-// `oauth.Handler(cfg)` make the handler. A `ServeHTTP` taken from a call's result is the handler the
+// (`newAuthHandler(db)`, `handlers.NewAuthHandler(db)`): `auth.CallbackHandler(cfg)`,
+// `oauth.Handler(cfg)` and `api.AuthHandler(db)` make the handler. A `ServeHTTP` taken from a call's result is the handler the
 // call returns. A handler named `deleteAuthTokens` or `authCallback` is not authentication.
 const GO_CALLED = /\s*\(/y;
 const GO_SERVE_HTTP = /^\s*ServeHTTP\b/;
@@ -1989,8 +1989,12 @@ const goCodeOf = (f) => {
   return goCodes.get(f);
 };
 const goMaskedView = (f) => goCodeOf(f).masked;
-const goNamesWrapper = (name) =>
-  goWords(name).some((w) => GO_AUTH_PART.test(w) || GO_CHECK_PART.test(w) || /^(?:middleware|wrap)$/i.test(w));
+// An authentication word counts as the name's last (`BasicAuth`, `RequireAuth`, `Authenticator`), not
+// before another (`AuthHandler`, `OAuthCallback`); a check, `middleware` or `wrap` anywhere.
+const goNamesWrapper = (name) => {
+  const words = goWords(name);
+  return GO_AUTH_PART.test(words.at(-1) ?? "") || words.some((w) => GO_CHECK_PART.test(w) || /^(?:middleware|wrap)$/i.test(w));
+};
 function goWrapsHandler(chain, home, at, unfound = true) {
   const parts = chain.split(".").map((p) => p.trim());
   const name = parts.at(-1);
@@ -2025,8 +2029,9 @@ const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;
 // or rate-limit one (`ValidateCSRFToken`, `csrf.RequireToken`, `CheckRateLimitToken`). A JWT names
 // it when the name also checks it or is middleware (`VerifyJWT`, `jwtMiddleware`), or is `JWT` or
 // Echo's `JWTWithConfig` (`middleware.JWT`); a package named for one, beginning or ending `jwt`, only
-// for a name after it that checks, is middleware or is `WithConfig` (`echojwt.WithConfig`,
-// `appjwt.Verify`), and not otherwise (`jwtLogger`, `RedactJWT`, `jwtutil.LogClaims`). Only the middleware's own name is read: what is in its brackets is its
+// where the chain's last name checks, is middleware or is `WithConfig` (`echojwt.WithConfig`,
+// `appjwt.Verify`), and not otherwise (`jwtLogger`, `RedactJWT`, `jwtutil.LogClaims`,
+// `jwtutil.Verifier(key).Logger()`). Only the middleware's own name is read: what is in its brackets is its
 // configuration, so `Logger(authLogger)` does not name authentication and `gin.BasicAuth(accounts)`
 // does.
 const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth)$/i;
@@ -2063,17 +2068,13 @@ function goNamesAuth(text) {
     if (words.some((w) => GO_AUTH_PART.test(w))) return true;
     if (words.some((w) => GO_OTHER_TOKEN.test(w))) continue;
     const names = [...chain.matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]);
-    // Whether a name after each checks, is middleware or is `WithConfig`, read from the end once.
-    const memberAfter = [];
-    for (let i = names.length - 1, seen = false; i >= 0; i--) {
-      memberAfter[i] = seen;
-      seen ||= goJwtMember(names[i]);
-    }
-    for (const [i, name] of names.entries()) {
+    // A package named for a JWT counts by the chain's last name: what the chain ends in is what runs.
+    const endsChecked = goJwtMember(names.at(-1) ?? "");
+    for (const name of names) {
       const parts = goWords(name);
       if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
       if (GO_JWT_NAME.test(name)) return true;
-      if (GO_JWT_PACKAGE.test(name) && memberAfter[i]) return true;
+      if (GO_JWT_PACKAGE.test(name) && endsChecked) return true;
       if (parts.some((w) => GO_JWT_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w))) return true;
     }
   }
