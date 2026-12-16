@@ -205,8 +205,12 @@ called function is declared in the project, with `func` or as a variable given a
 is called: `authCallback(cfg)`, declared `func authCallback(cfg Config) http.HandlerFunc`, makes the
 handler and is not read, and `NewAuthMiddleware(h)`, declared
 `func NewAuthMiddleware(next http.Handler) http.Handler`, counts. A variable declared in a function's
-body, with `:=` or `var`, is that function's own: it is the declaration only for a call in the same
-block. A comment in the parameters, or a declaration in a comment, is not read. A call to a function
+body, with `:=` or `var`, or as one of its parameters, is that function's own: it is the declaration
+only for a call in the same block, and a `case` or `default` clause is a block of its own. A
+parameter or a variable declared with a type is read by it: `requireAuth func(http.Handler)
+http.Handler`, or a named type declared in the project as one,
+`type Middleware func(http.Handler) http.Handler`. Of several names given values together,
+`authCallback, n := func(cfg Config) http.HandlerFunc {...}, 1`, each is given its own. A comment in the parameters, or a declaration in a comment, is not read. A call to a function
 not declared in the project counts, unless its name begins `new` or `make`
 (`handlers.NewAuthHandler(db)`): that is read as making the handler, so `middleware.NewAuth(h)`,
 imported, is reported open.

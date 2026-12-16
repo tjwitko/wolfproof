@@ -1967,12 +1967,12 @@ function goMiddleware(context, framework) {
 }
 
 // A call with arguments that is not called again (`requireAuth(h)`, `authCallback(cfg)`) wraps the
-// handler when it is handed one. Where the function is declared in the project, with `func` or as a
-// variable given a `func` literal, its parameters say so: it is a wrapper when one of them is an
-// `http.Handler`, an `http.HandlerFunc` or a `func(http.ResponseWriter, *http.Request)`, and
+// handler when it is handed one. Where the function is declared in the project, with `func`, as a
+// variable given a `func` literal or declared with a `func` type, or as a parameter, its parameters
+// say so: it is a wrapper when one of them is an `http.Handler`, an `http.HandlerFunc` or a `func(http.ResponseWriter, *http.Request)`, and
 // otherwise it makes the handler from what it is given. Comments are not read, in the parameters or
-// as a declaration, and a variable given one in a function's body is its declaration only for a
-// call in that block. A function imported from outside the project, or not found, is `unfound`.
+// as a declaration, and a variable or parameter of a function's body, or of a `case` clause, is its
+// declaration only for a call in that block. A function imported from outside the project, or not found, is `unfound`.
 const GO_HANDLER_PARAM =
   /\bhttp\s*\.\s*Handler(?:Func)?\b|\bfunc\s*\(\s*(?:\w+\s+)?http\s*\.\s*ResponseWriter\s*,\s*(?:\w+\s+)?\*\s*http\s*\.\s*Request\s*\)/;
 const goCodes = new WeakMap();

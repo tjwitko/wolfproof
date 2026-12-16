@@ -373,55 +373,258 @@ const goFuncs = (files, view) =>
     }
     return out;
   });
-// Each name's first variable given a `func` literal in the files, in order: `name = func(`,
-// `name := func(`, or `var name = func(` with anything but an `=` between the name and the `=`
-// (`var name func(Config) http.Handler = func(`). One pass a package and view: each `= func(`, and
-// the text back to the `=` or line before it, is read once. A variable declared in braces, in a
-// function's body, with `var` or `:=`, is declared only in that block: `scoped` keeps it with the
-// block's `from` and `to`. `top` keeps the package's own, and what a function assigns to them
-// (`authCallback = func(` in `init`).
-const GO_ASSIGNS_FUNC = /=\s*func\s*\(/g;
-const GO_VAR_NAMED = /\bvar\s+([A-Za-z_]\w*)\b/g;
+// The variables a package declares that may hold a function, and what says which function: a `func`
+// literal given to it (`name = func(`, `name := func(`, `var name = func(`, or one of several names
+// given values together, `name, n := func(...) {...}, 1`), or a `func` type it is declared with
+// (`var name func(Config) http.HandlerFunc`, a parameter `name func(http.Handler) http.Handler`,
+// or a named type, `name Middleware`). Each is `{ name, file, at }`, with `end` just past the `(`
+// its parameters open with, or `typeName`. One declared in a function's body, by `var`, `:=` or
+// as a parameter, is that block's own: `scoped` keeps it with the block's `from` and `to`, and a
+// `case` or `default` clause is a block of its own. `top` keeps the package's, and what a
+// function assigns to them (`authCallback = func(` in `init`). One pass a package and view.
+const goIdentAt = (text, i) => {
+  let j = i;
+  while (j < text.length && /\w/.test(text[j])) j++;
+  return j > i && !/\d/.test(text[i]) ? j : i;
+};
+const goSkipSpace = (text, i) => {
+  while (text[i] === " " || text[i] === "\t") i++;
+  return i;
+};
+const goSkipBlank = (text, i) => {
+  while (i < text.length && /\s/.test(text[i])) i++;
+  return i;
+};
+// The bracket each opening bracket closes at.
+function goBrackets(text) {
+  const closeAt = new Map();
+  const open = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") open.push(i);
+    else if ((c === ")" || c === "]" || c === "}") && open.length) closeAt.set(open.pop(), i);
+  }
+  return closeAt;
+}
+// The names before an assignment at `q`, `a, b`, each `{ name, at }`; null when one is not a name.
+function goNamesBefore(text, q) {
+  const names = [];
+  let k = q;
+  for (;;) {
+    while (k > 0 && (text[k - 1] === " " || text[k - 1] === "\t")) k--;
+    let s = k;
+    while (s > 0 && /\w/.test(text[s - 1])) s--;
+    if (s === k || /\d/.test(text[s]) || text[s - 1] === ".") return null;
+    names.push({ name: text.slice(s, k), at: s });
+    k = s;
+    while (k > 0 && (text[k - 1] === " " || text[k - 1] === "\t")) k--;
+    if (text[k - 1] !== ",") return names.reverse();
+    k--;
+  }
+}
+// Where each value of a list from `p` starts, to the end of its statement: a line, unless it ends in
+// a comma, a `;`, an `=`, or a bracket that closes what it is in. `end` is where it stopped.
+function goValuesAfter(text, p, closeAt, limit = text.length) {
+  const starts = [p];
+  let last = "";
+  let i = p;
+  for (; i < limit; i++) {
+    const c = text[i];
+    if (c === "\n" && last !== ",") break;
+    if (c === ";" || c === "=" || c === ")" || c === "]" || c === "}") break;
+    if (c === "(" || c === "[" || c === "{") {
+      const e = closeAt.get(i);
+      if (e === undefined) break;
+      i = e;
+      last = c;
+      continue;
+    }
+    if (c === ",") starts.push(i + 1);
+    if (!/\s/.test(c)) last = c;
+  }
+  return { starts, end: i };
+}
+// A `func` at `at`: where its parameters open and close, and its body's `{`, or null for a type.
+function goSignature(text, at, closeAt) {
+  let i = goSkipSpace(text, at + 4);
+  if (text[i] === "(") {
+    // `func (r T) name(`: a method's receiver first.
+    const after = goSkipSpace(text, (closeAt.get(i) ?? text.length) + 1);
+    // A method has a name, not a keyword, and no type parameters; a literal's result is a type,
+    // `func() func(http.Handler) http.Handler {`.
+    const named = goIdentAt(text, after);
+    const then = goSkipSpace(text, named);
+    if (named > after && text[then] === "(" && !/^(?:func|map|chan|interface|struct)$/.test(text.slice(after, named))) i = then;
+  } else {
+    const named = goIdentAt(text, i);
+    if (named === i) return null;
+    i = goSkipSpace(text, named);
+    if (text[i] === "[") i = goSkipSpace(text, (closeAt.get(i) ?? text.length) + 1);
+    if (text[i] !== "(") return null;
+  }
+  const close = closeAt.get(i);
+  if (close === undefined) return null;
+  // The results, to the body's `{` on the same line; an `interface{}` or `struct{...}` is a type.
+  for (let k = close + 1; k < text.length; k++) {
+    const c = text[k];
+    if (c === "(" || c === "[" || (c === "{" && /\b(?:interface|struct)\s*$/.test(text.slice(Math.max(0, k - 12), k)))) {
+      const e = closeAt.get(k);
+      if (e === undefined) return null;
+      k = e;
+    } else if (c === "{") return { open: i, close, body: k };
+    else if (c === "\n" || c === "," || c === ")" || c === ";" || c === "=" || c === "}" || c === "]") return { open: i, close, body: null };
+  }
+  return null;
+}
+// A value at `p` that is a `func` literal, not called where it is: where its parameters open.
+function goLiteralAt(text, p, closeAt) {
+  const s = goSkipBlank(text, p);
+  if (!text.startsWith("func", s) || /\w/.test(text[s + 4] ?? "")) return null;
+  const sig = goSignature(text, s, closeAt);
+  if (!sig || sig.body === null || sig.open !== goSkipSpace(text, s + 4)) return null;
+  const bodyEnd = closeAt.get(sig.body);
+  if (bodyEnd === undefined || text[goSkipSpace(text, bodyEnd + 1)] === "(") return null;
+  return sig.open;
+}
+// What a type at [from, to) says: a `func` type's parameters, or a named type.
+function goTypeKind(text, from, to) {
+  let s = goSkipBlank(text, from);
+  if (text.startsWith("...", s)) s = goSkipBlank(text, s + 3);
+  const type = text.slice(s, to).trim();
+  if (/^func\s*\(/.test(type)) return { end: text.indexOf("(", s) + 1 };
+  const named = /^\*?\s*([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)?)$/.exec(type);
+  return named ? { typeName: named[1].replace(/\s+/g, "") } : null;
+}
+// A parameter list's names, each with what its type says: `(a, b func(Config) http.Handler, c T)`.
+function goParams(text, open, close, closeAt) {
+  const out = [];
+  let waiting = [];
+  let start = open + 1;
+  const piece = (from, to) => {
+    const s = goSkipBlank(text, from);
+    const named = goIdentAt(text, s);
+    if (named === s) return void (waiting = []);
+    const t = goSkipBlank(text, named);
+    if (t >= to) return void waiting.push({ name: text.slice(s, named), at: s });
+    if (text[named] === "." || !/\s/.test(text[named])) return void (waiting = []);
+    const kind = goTypeKind(text, t, to);
+    for (const p of [...waiting, { name: text.slice(s, named), at: s }]) if (kind) out.push({ ...p, ...kind });
+    waiting = [];
+  };
+  for (let i = open + 1; i < close; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") {
+      const e = closeAt.get(i);
+      if (e === undefined || e > close) break;
+      i = e;
+    } else if (c === ",") {
+      piece(start, i);
+      start = i + 1;
+    }
+  }
+  piece(start, close);
+  return out;
+}
 const goLiterals = (files, view) =>
   goIndex(files, view, "literals", () => {
     const top = new Map();
     const scoped = new Map();
     for (const f of files) {
       const text = view ? view(f) : f.text;
+      const closeAt = goBrackets(text);
       const found = [];
-      for (const m of text.matchAll(GO_ASSIGNS_FUNC)) {
-        const end = m.index + m[0].length;
-        // `name =` or `name :=`, on the line: a name that is not a field (`s.name = func(`).
-        let k = m.index;
-        const defines = text[k - 1] === ":";
-        if (defines) k--;
-        while (k > 0 && (text[k - 1] === " " || text[k - 1] === "\t")) k--;
-        let start = k;
-        while (start > 0 && /\w/.test(text[start - 1])) start--;
-        if (start < k && !/\d/.test(text[start]) && text[start - 1] !== ".") {
-          found.push({ name: text.slice(start, k), file: f, at: start, end, declares: defines });
-        }
-        // `var name ... =`, back to the line's start or an `=` before it.
-        let from = m.index;
-        while (from > 0 && text[from - 1] !== "\n" && text[from - 1] !== "=") from--;
-        for (const v of text.slice(from, m.index).matchAll(GO_VAR_NAMED)) found.push({ name: v[1], file: f, at: from + v.index, end, declares: true });
+      // Each says what it is: `end` or `typeName`, or neither, a name declared from something else.
+      // `in` is where it is declared, when that is not where its name is: a parameter, in its body.
+      const declare = (name, at, kind, declares, inside = at) => found.push({ name, file: f, at, in: inside, declares, ...kind });
+      const value = (starts, k, end) => {
+        if (k >= starts.length) return null;
+        const open = goLiteralAt(text, starts[k], closeAt);
+        return open === null || open >= end ? null : { end: open + 1 };
+      };
+      const taken = new Set();
+      // `a, b := x, y`.
+      for (const m of text.matchAll(/:=/g)) {
+        taken.add(m.index + 1);
+        const names = goNamesBefore(text, m.index);
+        if (!names) continue;
+        const { starts, end } = goValuesAfter(text, m.index + 2, closeAt);
+        names.forEach((n, k) => declare(n.name, n.at, value(starts, k, end), true));
       }
-      if (!found.length) continue;
-      // A `var` with no `func` literal declares a name in its block too (`var authCallback func(...)`).
-      for (const v of text.matchAll(GO_VAR_NAMED)) found.push({ name: v[1], at: v.index, declares: true });
-      found.sort((a, b) => a.at - b.at);
-      // The braces each is inside, in one pass over the file; `named` holds the names each block
-      // has declared so far.
+      // `var a, b T = x, y`, alone or in a `var ( )` group.
+      const spec = (from, limit, at) => {
+        let i = goSkipBlank(text, from);
+        const names = [];
+        for (;;) {
+          const e = goIdentAt(text, i);
+          if (e === i) break;
+          names.push({ name: text.slice(i, e), at: at ?? i });
+          i = goSkipSpace(text, e);
+          if (text[i] !== ",") break;
+          i = goSkipBlank(text, i + 1);
+        }
+        const { end: typeEnd } = goValuesAfter(text, i, closeAt, limit);
+        const type = text.slice(i, typeEnd).trim() ? goTypeKind(text, i, typeEnd) : null;
+        let end = typeEnd;
+        let values = null;
+        if (text[typeEnd] === "=" && text[typeEnd + 1] !== "=") {
+          taken.add(typeEnd);
+          values = goValuesAfter(text, typeEnd + 1, closeAt, limit);
+          end = values.end;
+        }
+        names.forEach((n, k) => declare(n.name, n.at, type ?? (values && value(values.starts, k, values.end)), true));
+        return end;
+      };
+      for (const m of text.matchAll(/\bvar\b/g)) {
+        if (text[m.index - 1] === ".") continue;
+        const i = goSkipSpace(text, m.index + 3);
+        if (text[i] !== "(") {
+          spec(i, text.length, m.index);
+          continue;
+        }
+        const close = closeAt.get(i) ?? text.length;
+        for (let k = i + 1; k < close; ) {
+          k = goSkipBlank(text, k);
+          if (k >= close) break;
+          const end = spec(k, close);
+          k = Math.max(end, k) + 1;
+        }
+      }
+      // `a, b = func(...)`: the first name is given the literal; a field (`s.a = func(`) is not read.
+      for (const m of text.matchAll(/=\s*func\s*\(/g)) {
+        if (taken.has(m.index) || "=!<>:+-*/%&|^".includes(text[m.index - 1])) continue;
+        const names = goNamesBefore(text, m.index);
+        const open = goLiteralAt(text, m.index + 1, closeAt);
+        if (names && open !== null) declare(names[0].name, names[0].at, { end: open + 1 }, false);
+      }
+      // A function's parameters, declared at the start of its body.
+      for (const m of text.matchAll(/\bfunc\b/g)) {
+        if (text[m.index - 1] === ".") continue;
+        const sig = goSignature(text, m.index, closeAt);
+        if (!sig || sig.body === null) continue;
+        for (const { name, at, ...kind } of goParams(text, sig.open, sig.close, closeAt)) declare(name, at, kind, true, sig.body + 1);
+      }
+      found.sort((a, b) => a.in - b.in);
+      // The block each is in, in one pass over the file: braces, and a `case` or `default` clause,
+      // which runs to the next clause or its switch's end. `named` holds the names each has declared.
       const open = [];
       const named = new Map();
       const waiting = new Map();
+      const close = (o, i) => {
+        named.delete(o);
+        for (const d of waiting.get(o) ?? []) d.to = i;
+        waiting.delete(o);
+      };
+      const clause = (i) =>
+        open.length && text[i - 1] !== "." && !/\w/.test(text[i - 1] ?? "") &&
+        ((text.startsWith("case", i) && !/\w/.test(text[i + 4] ?? "")) || (text.startsWith("default", i) && !/\w/.test(text[i + 7] ?? "")));
       let next = 0;
       for (let i = 0; i <= text.length && (next < found.length || waiting.size); i++) {
-        for (; next < found.length && found[next].at === i; next++) {
+        for (; next < found.length && found[next].in === i; next++) {
           const d = found[next];
-          if (open.length && d.declares) named.get(open.at(-1)).add(d.name);
-          if (d.end === undefined) continue;
-          d.from = d.declares ? open.at(-1) : open.findLast((o) => named.get(o).has(d.name));
+          const o = open.at(-1)?.at;
+          if (o !== undefined && d.declares) named.get(o).add(d.name);
+          if (d.end === undefined && d.typeName === undefined) continue;
+          d.from = d.declares ? o : open.findLast((b) => named.get(b.at).has(d.name))?.at;
           if (d.from === undefined) {
             if (!top.has(d.name)) top.set(d.name, d);
             continue;
@@ -429,14 +632,17 @@ const goLiterals = (files, view) =>
           if (!waiting.has(d.from)) waiting.set(d.from, []);
           waiting.get(d.from).push(d);
         }
-        if (text[i] === "{") {
-          open.push(i);
+        const c = text[i];
+        if (c === "{") {
+          open.push({ at: i });
           named.set(i, new Set());
-        } else if (text[i] === "}" && open.length) {
-          const o = open.pop();
-          named.delete(o);
-          for (const d of waiting.get(o) ?? []) d.to = i;
-          waiting.delete(o);
+        } else if (c === "}" && open.length) {
+          if (open.at(-1).clause) close(open.pop().at, i);
+          if (open.length) close(open.pop().at, i);
+        } else if ((c === "c" || c === "d") && clause(i)) {
+          if (open.at(-1).clause) close(open.pop().at, i);
+          open.push({ at: i, clause: true });
+          named.set(i, new Set());
         }
       }
       for (const ds of waiting.values()) for (const d of ds) d.to = text.length;
@@ -448,8 +654,8 @@ const goLiterals = (files, view) =>
     }
     return { top, scoped };
   });
-// The variable given a `func` literal that `name`, at `at` in `file`, is: the one in the innermost
-// block around it, the first there; or null.
+// The variable that `name`, at `at` in `file`, is: the one in the innermost block around it, the
+// first there; or null.
 function goLocalLiteral(files, view, name, file, at) {
   let best = null;
   for (const d of goLiterals(files, view).scoped.get(name) ?? []) {
@@ -457,6 +663,20 @@ function goLocalLiteral(files, view, name, file, at) {
     if (!best || d.from > best.from) best = d;
   }
   return best;
+}
+// A variable's declaration as a function's: one of a named type is that type's `func`
+// (`type Middleware func(http.Handler) http.Handler`), in its package; null when that is not found.
+function goFunctionOf(d, file, project, view) {
+  if (!d?.typeName) return d ?? null;
+  const [a, b] = d.typeName.split(".");
+  let files = goPackage(posix.dirname(d.file.rel), project);
+  if (b) {
+    const imp = goImportsOf(d.file).get(a);
+    const dir = imp && goPackageDir(imp, project);
+    if (!dir) return null;
+    files = goPackage(dir, project);
+  }
+  return goFind(new RegExp(`\\btype\\s+${escapeRe(b ?? a)}\\s*=?\\s*func\\s*\\(`), files, view);
 }
 
 /** The package directory a Go type or function name `T` / `pkg.T`, read in `file`, is in. */
@@ -495,10 +715,10 @@ function goTypeOf(receiver, file, project) {
 export function goResolve(name, receiver, file, project, { view, literals = false, at } = {}) {
   const n = escapeRe(name);
   const method = new RegExp(`\\bfunc\\s*\\([^)]*\\)\\s*${n}\\s*\\(`);
-  const declared = (files) => goFuncs(files, view).get(name) || (literals ? goLiterals(files, view).top.get(name) : null) || null;
+  const declared = (files) => goFuncs(files, view).get(name) || (literals ? goFunctionOf(goLiterals(files, view).top.get(name), file, project, view) : null) || null;
   const own = goPackage(posix.dirname(file.rel), project);
   const imports = goImportsOf(file);
-  if (!receiver) return (literals && at !== undefined && goLocalLiteral(own, view, name, file, at)) || declared(own);
+  if (!receiver) return (literals && at !== undefined && goFunctionOf(goLocalLiteral(own, view, name, file, at), file, project, view)) || declared(own);
   if (imports.has(receiver)) {
     const dir = goPackageDir(imports.get(receiver), project);
     return dir ? declared(goPackage(dir, project)) : null;

@@ -218,6 +218,33 @@ test("a Go variable given a func literal in a block is declared only in that blo
   // Not in main, nor anywhere without a place: `other`'s is assigned to its own variable.
   assert.equal(resolve("authCallback", "// end"), null);
   assert.equal(resolve("authCallback"), null);
-  // A package variable assigned in a function is the package's.
-  assert.equal(resolve("requireAuth", "// end"), "requireAuth = func( next http.Handler");
+  // A package variable is read by its type, where it has one.
+  assert.equal(resolve("requireAuth", "// end"), "var requireAuth func( http.Handler");
+});
+
+test("a Go name's declaration is the one in its own block: a clause, a parameter, one of several names", () => {
+  const text =
+    'package main\n\nimport "net/http"\n\ntype Middleware func(next http.Handler) http.Handler\n\nvar cb, n = func(cfg Config) http.HandlerFunc { return nil }, 1\n\nvar pkgMw Middleware\n\n' +
+    "func init() {\n\tlater, m = func(next http.Handler) http.Handler { return next }, 1\n}\n\n" +
+    "func main() {\n\tswitch mode {\n\tcase 1:\n\t\tmw := func(next http.Handler) http.Handler { return next }\n\t\t_ = 1 // case\n\tdefault:\n\t\t_ = 2 // default\n\t}\n" +
+    "\ta, b := 1, func(cfg Config) http.HandlerFunc { return nil }\n\t_ = 3 // pair\n\tc := func() func(http.Handler) http.Handler { return nil }()\n\t_ = 4 // called\n}\n\n" +
+    "func (s *S) setup(x, mw func(Config) http.HandlerFunc, m Middleware) {\n\t_ = 5 // params\n}\n";
+  const f = { rel: "main.go", text };
+  const files = [f];
+  const resolve = (name, mark) => {
+    const found = goResolve(name, null, f, files, { literals: true, at: text.indexOf(mark) });
+    return found && text.slice(found.at, found.end).replace(/\s+/g, " ") + " " + text.slice(found.end, text.indexOf(")", found.end));
+  };
+  assert.equal(resolve("mw", "// case"), "mw := func( next http.Handler");
+  assert.equal(resolve("mw", "// default"), null);
+  assert.equal(resolve("b", "// pair"), "b := 1, func( cfg Config");
+  assert.equal(resolve("a", "// pair"), null);
+  assert.equal(resolve("c", "// called"), null);
+  assert.equal(resolve("cb", "// pair"), "var cb, n = func( cfg Config");
+  assert.equal(resolve("later", "// pair"), "later, m = func( next http.Handler");
+  assert.equal(resolve("m", "// pair"), null);
+  assert.equal(resolve("pkgMw", "// pair"), "type Middleware func( next http.Handler");
+  assert.equal(resolve("mw", "// params"), "mw func( Config");
+  assert.equal(resolve("x", "// params"), "x, mw func( Config");
+  assert.equal(resolve("m", "// params"), "type Middleware func( next http.Handler");
 });

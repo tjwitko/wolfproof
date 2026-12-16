@@ -2078,7 +2078,8 @@ call with arguments to a function declared in the project, with `func` or as a v
 `func` literal, `http.HandleFunc("/x", authCallback(cfg))`, is read as making the handler, not as
 middleware, unless one of that function's parameters is a handler; a name beginning `New` or `make`
 is read this way too where it is declared, so a declared `NewAuthMiddleware(next http.Handler)` still
-counts. One declared as a variable in another function's body is not that function, and a call to a
+counts. A variable declared in a function's body, or in a `case` of a switch, is declared there
+only, a parameter, `requireAuth func(Config) http.HandlerFunc`, is read by its type, and a call to a
 function from outside the project whose name begins `new` or `make`, `handlers.NewAuthHandler(db)` or
 `middleware.NewAuth(h)`, is read as making the handler, so those routes are now reported open. In Echo, chi and gorilla/mux, a `Use` that appears only in a
 string, `log.Print("r.Use(AuthMiddleware)")`, no longer counts either. Names in lower case now count:
