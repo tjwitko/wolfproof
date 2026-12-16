@@ -2103,6 +2103,16 @@ a signed-in caller is refused: `currentUser(h)`, `identity.Middleware()(h)`, `Wi
 `passport.Initialize()`, `Guard(h)`, `Protect(h)`, `csrf.Protect(key)(h)`, `APIKeyMiddleware(h)`,
 `BearerMiddleware(h)`, and a bare `apiKey(h)` or `accessToken(h)`. A gin or chi `Use` of
 `VerifyEmail()` or a bare `accessToken` no longer counts either.
+A Gin route's own middleware was credited by any authentication word in the call, and a `Use` by a
+capitalised `Auth` anywhere in it. Now the word counts in the name that runs: a package, value or
+field named for authentication counts only where the name after it checks, is middleware or
+`WithConfig`, or is `New`, `Handler`, `Handle`, `HandlerFunc` or `Wrap`. So `auth.RateLimit()` and
+`webAuth.AllowBasic` in a Gin route, and `s.AuthService.Logger` in a `Use`, are reported open; in
+gitea, four public routes given `webAuth.AllowBasic`, `GET /{username}`, `GET
+/{username}/{reponame}` and the branch RSS and Atom feeds, are reported open where they were
+credited. `auth.New(cfg)`, `auth.Handler` and `auth.Middleware()` now count in a gin or chi `Use`
+too. A wrapper around a Gin or Echo handler still counts, `r.GET("/x", requireAuth(handler))`,
+`e.DELETE("/x", authWrap(h))`.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
 `r.Use(gin.Logger(), AuthRequired())`; both were reported open. A group given authentication by a

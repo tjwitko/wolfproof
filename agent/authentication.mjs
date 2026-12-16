@@ -1944,9 +1944,13 @@ function goMiddleware(context, framework) {
   args.push(context.slice(start, k));
   const given = args.filter((a) => a.trim());
   if (!given.length) return { middleware: "" };
-  if (framework === "Gin") return { middleware: given.slice(0, -1).join(",") };
-  if (framework === "Echo") return { middleware: given.slice(1).join(",") };
-  const handler = given.at(-1);
+  // Gin's handler is the last argument and Echo's the first; a wrapper around it is read as in
+  // net/http (`r.GET("/x", requireAuth(handler))`, `e.DELETE("/x", authWrap(h))`). In Gin, a handler
+  // given before the last argument (`r.DELETE("/x", remove, AuthRequired(cfg))`) is the handler, and
+  // what follows it runs after it, so the last argument wraps nothing.
+  const handler = framework === "Echo" ? given[0] : given.at(-1);
+  const before = framework === "Echo" ? given.slice(1) : given.slice(0, -1);
+  if (framework === "Gin" && before.some((a) => !/\)\s*$/.test(a))) return { middleware: before.join(",") };
   const closes = new Map();
   const open = [];
   for (let i = 0; i < handler.length; i++) {
@@ -1970,7 +1974,7 @@ function goMiddleware(context, framework) {
     (GO_CONSTRUCTOR.test(v[0].replace(/^.*\./s, "")) ? madeWith : calledWith).push(v[0]);
     return false;
   });
-  return { middleware: [...given.slice(0, -1), ...wrappers.map((v) => v[0])].join(","), calledWith, madeWith };
+  return { middleware: [...before, ...wrappers.map((v) => v[0])].join(","), calledWith, madeWith };
 }
 
 // A call with arguments that is not called again (`requireAuth(h)`, `authCallback(cfg)`) wraps the
@@ -1984,7 +1988,7 @@ function goMiddleware(context, framework) {
 // makes the handler otherwise: the package's name is not read, so `auth.CallbackHandler(cfg)` does not
 // wrap.
 const GO_HANDLER_PARAM =
-  /\bhttp\s*\.\s*Handler(?:Func)?\b|\bfunc\s*\(\s*(?:\w+\s+)?http\s*\.\s*ResponseWriter\s*,\s*(?:\w+\s+)?\*\s*http\s*\.\s*Request\s*\)/;
+  /\b(?:http\s*\.\s*Handler|(?:gin|echo)\s*\.\s*HandlerFunc)(?:Func)?\b|\bfunc\s*\(\s*(?:\w+\s+)?http\s*\.\s*ResponseWriter\s*,\s*(?:\w+\s+)?\*\s*http\s*\.\s*Request\s*\)/;
 const goCodes = new WeakMap();
 const goCodeOf = (f) => {
   if (!goCodes.has(f)) goCodes.set(f, goCode(f.text));
@@ -2073,6 +2077,7 @@ const GO_JWT_PART = /jwt/i;
 const GO_JWT_NAME = /^JWT(?:WithConfig)?$/;
 const GO_JWT_PACKAGE = /^(?:jwt[a-z\d]*|[a-z\d]*jwt)$/;
 const goJwtMember = (name) => name === "WithConfig" || goWords(name).some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w));
+const GO_GENERIC_PART = /^(?:new|handler|handle|func|wrap)$/i;
 const goWords = (name) => name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
 function goNamesAuth(text) {
   let outer = "";
@@ -2096,9 +2101,15 @@ function goNamesAuth(text) {
   if (!depth) outer += text.slice(from);
   for (const [chain] of outer.matchAll(/[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/g)) {
     const words = goWords(chain);
-    if (words.some((w) => GO_AUTH_PART.test(w))) return true;
-    if (words.some((w) => GO_OTHER_TOKEN.test(w))) continue;
     const names = [...chain.matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]);
+    // The last name is what runs. A package or field before it counts only where that name checks,
+    // is middleware, or says nothing else (`auth.Required()`, `oauth.Middleware()`, `auth.New(cfg)`,
+    // `s.Auth.Handler`), not where it says what it does (`auth.RequestLogger()`, `authz.Audit()`).
+    const last = goWords(names.at(-1) ?? "");
+    const lastGeneric = last.length > 0 && last.every((w) => GO_GENERIC_PART.test(w));
+    if (last.some((w) => GO_AUTH_PART.test(w))) return true;
+    if ((lastGeneric || goJwtMember(names.at(-1) ?? "")) && words.some((w) => GO_AUTH_PART.test(w))) return true;
+    if (words.some((w) => GO_OTHER_TOKEN.test(w))) continue;
     // A package named for a JWT counts by the chain's last name: what the chain ends in is what runs.
     const endsChecked = goJwtMember(names.at(-1) ?? "");
     for (const name of names) {

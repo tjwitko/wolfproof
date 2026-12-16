@@ -221,12 +221,21 @@ the handler, so `auth.CallbackHandler(cfg)`, `oauth.Handler(cfg)`, `api.AuthHand
 imported, are reported open. A `ServeHTTP` taken from a call's result,
 `auth.Middleware(h).ServeHTTP`, is the handler the call returns, and the call is read as above.
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
+A wrapper around a Gin or Echo handler is read the same way, Gin's handler being the last argument
+and Echo's the first: `r.GET("/x", requireAuth(handler))`, `e.DELETE("/x", authWrap(h))`, where a
+declared wrapper takes a `gin.HandlerFunc` or an `echo.HandlerFunc`. In Gin, where a handler is
+given before the last argument, `r.DELETE("/x", remove, AuthRequired(cfg))`, the last runs after
+the handler and wraps nothing.
 
 A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,
 `authn`, `authz` or `authed`, or a word that begins `authenticat` or `authoriz` or ends in `auth`,
 in any case. So `AuthRequired()`, `gin.BasicAuth(...)`, `jwtauth.Verifier(...)`, `oauth.Middleware()`
 and `jwtMiddleware.MiddlewareFunc()` count, and `AuthorHeaders()`, `ListAuthors()` and
-`limiter.TokenBucket()` do not. A token or an identity counts only with a word that checks it, in the
+`limiter.TokenBucket()` do not. The word counts in the name that runs, the chain's last. A
+package, value or field before it counts only where that name checks, is middleware or
+`WithConfig`, or says nothing of its own (`New`, `Handler`, `Handle`, `HandlerFunc`, `Wrap`):
+`auth.Required()`, `oauth.Middleware()`, `auth.New(cfg)` and `s.Auth.Handler` count, and
+`auth.RequestLogger()`, `authz.Audit()`, `auth.RateLimit()` and `webAuth.AllowBasic` do not. A token or an identity counts only with a word that checks it, in the
 same name: `VerifyToken()`, `TokenRequired()`, `BearerToken`, `VerifyIdentity()`; not `CSRFToken()`
 or `IdentityHeaders()`, and not a CSRF or rate-limit token, whose name holds `csrf`, `xsrf`,
 `bucket`, `rate` or `limit` (`ValidateCSRFToken()`, `csrf.RequireToken()`, `CheckRateLimitToken()`).
