@@ -2094,8 +2094,11 @@ for one counts only where the chain ends in such a name, so `r.Use(jwtLogger())`
 A net/http, chi or gorilla/mux route's wrapper was credited by any name holding a word from a list
 (`currentUser`, `identity`, `principal`, `guard`, `protect`, `apiKey`, `bearer`, `passport` and
 others), and is now read by the same words as a `Use`. `requireUser(h)`, `ensureLoggedIn(h)` and
-`requireAPIKey(h)` still count, and now in a gin or chi `Use` too, with `LoginRequired()` and
-`RequireSignedIn()`. By intent, these are now reported open, since none says that a request without
+`requireAPIKey(h)` still count, and now in a gin or chi `Use` too, with `LoginRequired()`,
+`SignedInRequired()` and `RequireSignedIn()`; not `RequiredUser()` or `loadRequiredUser()`, and not
+a name that turns the requirement off, `NoLoginRequired()` or `SkipLoginRequired()`. So
+`SkipAPIKeyCheck(h)`, `NoAPIKeyCheck(h)`, `BypassRequireUser(h)` and `DisableRequireUser(h)`, which
+were credited by the list, are now reported open. By intent, these are now reported open, since none says that a request without
 a signed-in caller is refused: `currentUser(h)`, `identity.Middleware()(h)`, `WithPrincipal(h)`,
 `passport.Initialize()`, `Guard(h)`, `Protect(h)`, `csrf.Protect(key)(h)`, `APIKeyMiddleware(h)`,
 `BearerMiddleware(h)`, and a bare `apiKey(h)` or `accessToken(h)`. A gin or chi `Use` of

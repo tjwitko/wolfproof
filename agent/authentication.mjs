@@ -2052,15 +2052,19 @@ const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;
 const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth)$/i;
 const GO_CHECKED_PART = /^(?:token|identity)$/i;
 const GO_CHECK_PART = /^(?:verify|verifier|validate|validator|check|checker|require|required|ensure|bearer)$/i;
-// A name that requires a signed-in user ends in a requirement and who is required, either way round:
-// `requireUser`, `ensureLoggedIn`, `LoginRequired`, `RequireSignedIn`, `requireBearer`; not
-// `RequireUserAgent`, and not `MustLoadUser`, Go's `Must` being a panic, not a check.
-const GO_REQUIRE_PART = /^(?:require|required|ensure)$/i;
+// A name that requires a signed-in user ends in the verb and who is required, or in who and
+// `Required`, an `In` aside: `requireUser`, `ensureLoggedIn`, `LoginRequired`, `SignedInRequired`,
+// `requireBearer`; not `RequiredUser` or `loadRequiredUser`, where `Required` describes who, not
+// `RequireUserAgent`, and not `MustLoadUser`, Go's `Must` being a panic, not a check. A word that
+// turns it off anywhere in the name, `NoLoginRequired`, `SkipAPIKeyCheck`, drops this and the API
+// key's credit.
+const GO_REQUIRE_VERB = /^(?:require|ensure)$/i;
 const GO_SIGNED_IN_PART = /^(?:user|login|logged|signed|principal|bearer)$/i;
+const GO_NEGATION_PART = /^(?:no|not|skip|allow|optional|without|bypass|disable|except)$/i;
 const goRequiresSignIn = (parts) => {
-  const words = parts.length > 2 && /^in$/i.test(parts.at(-1)) ? parts.slice(0, -1) : parts;
+  const words = parts.filter((w) => !/^in$/i.test(w));
   const [a, b] = words.slice(-2);
-  return words.length >= 2 && ((GO_REQUIRE_PART.test(a) && GO_SIGNED_IN_PART.test(b)) || (GO_SIGNED_IN_PART.test(a) && GO_REQUIRE_PART.test(b)));
+  return words.length >= 2 && ((GO_REQUIRE_VERB.test(a) && GO_SIGNED_IN_PART.test(b)) || (GO_SIGNED_IN_PART.test(a) && /^required$/i.test(b)));
 };
 // An API key is read as a token is: `requireAPIKey`, `ValidateAPIKey`.
 const goApiKey = (parts) => parts.some((w, i) => /^api$/i.test(w) && /^keys?$/i.test(parts[i + 1] ?? ""));
@@ -2099,8 +2103,8 @@ function goNamesAuth(text) {
     const endsChecked = goJwtMember(names.at(-1) ?? "");
     for (const name of names) {
       const parts = goWords(name);
-      if ((parts.some((w) => GO_CHECKED_PART.test(w)) || goApiKey(parts)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
-      if (goRequiresSignIn(parts)) return true;
+      if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
+      if (!parts.some((w) => GO_NEGATION_PART.test(w)) && ((goApiKey(parts) && parts.some((w) => GO_CHECK_PART.test(w))) || goRequiresSignIn(parts))) return true;
       if (GO_JWT_NAME.test(name)) return true;
       if (GO_JWT_PACKAGE.test(name) && endsChecked) return true;
       if (parts.some((w) => GO_JWT_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w))) return true;

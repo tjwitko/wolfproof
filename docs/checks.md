@@ -237,11 +237,15 @@ ending with `jwt` counts only where the chain's last name checks, is middleware 
 (`echojwt.WithConfig(cfg)`, `appjwt.Verify()`); not `jwtutil.Verifier(key).Logger()`, nor `jwtLogger()`, `RedactJWT()`,
 `middleware.StripJWT()`, `jwtutil.LogClaims()` or `appjwt.Logger()`. An API key counts as a token
 does, with a word that checks it: `requireAPIKey(h)`, `ValidateAPIKey()`; not `APIKeyMiddleware()`
-or a bare `apiKey`. A name also counts where its last two words, a trailing `In` aside, are a
-requirement (`require`, `required` or `ensure`) and who it requires (`user`, `login`, `logged`,
-`signed`, `principal` or `bearer`), either way round: `requireUser(h)`, `ensureLoggedIn(h)`,
-`LoginRequired()`, `RequireSignedIn()`, `RequirePrincipal()`; not `RequireUserAgent()`, nor
-`MustLoadUser()` or `MustLogin()`, Go's `Must` being a panic rather than a check. A name that only
+or a bare `apiKey`. A name also counts where its last two words, an `In` aside, are `require` or
+`ensure` and who it requires (`user`, `login`, `logged`, `signed`, `principal` or `bearer`), or who
+and then `Required`: `requireUser(h)`, `ensureLoggedIn(h)`, `RequireSignedIn()`,
+`RequirePrincipal()`, `LoginRequired()`, `SignedInRequired()`. Not `RequiredUser()` or
+`loadRequiredUser(h)`, where `Required` describes who, not `RequireUserAgent()`, nor
+`MustLoadUser()` or `MustLogin()`, Go's `Must` being a panic rather than a check. A name holding
+`no`, `not`, `skip`, `allow`, `optional`, `without`, `bypass`, `disable` or `except` gets neither
+this credit nor the API key's: `NoLoginRequired()`, `SkipLoginRequired()`, `SkipAPIKeyCheck()`,
+`BypassRequireUser(h)`. A name that only
 loads or names the caller, `currentUser(h)`, `identity.Middleware()`, `WithPrincipal(h)` or
 `passport.Initialize()`, does not count, nor does one that guards or protects without saying from
 what, `Guard(h)` or `csrf.Protect(key)`, nor `BearerMiddleware()` or a bare `accessToken`.
