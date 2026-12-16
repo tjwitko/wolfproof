@@ -441,6 +441,11 @@ test("routes chained one after another, each with its own path, are each read", 
         "const A = '/a';\nconst R = { x: '/x' };\napp.get(/^\\/a(b)?$/, h).delete('/b', h);\napp.get(['/a', '/a2'], h).delete('/c', h);\napp.get(A , h).delete('/d', h);\napp.get(R.x, h).delete('/e', h);\napp.get('a', h).delete('/f', h);\n",
       { "DELETE /b": null, "DELETE /c": null, "DELETE /d": null, "DELETE /e": null, "DELETE /f": null },
     ],
+    "a route method handed a name or a string with no slash, on an object that is no router, heads no chain": [
+      EXPRESS +
+        "app.use(requireAuth);\napp.get('/a', list);\nfunction f(x, k, cb, done) { x.get(k, cb).delete('/k', done); }\nm.get(k, d).post('/y', cb);\nconfig.get('a.b', 1).put('/p', cb);\n",
+      { "GET /a": "authentication middleware registered before it (server.js:4)" },
+    ],
     "a route after a link with a path of another form": [EXPRESS + "const B = '/b';\napp.get('/a', list).delete(B, h).post('/c', create);\n", { "GET /a": null, "POST /c": null }],
     "a request chained after a route, with data": [EXPRESS + "app.get('/a', list).post('/b', { id: 1 });\n", { "GET /a": null }],
     "a test's requests": [EXPRESS + "app.get('/a', list);\nrequest(app).post('/a').send({}).expect(200);\nrequest(app).get('/b', done);\n", { "GET /a": null }],

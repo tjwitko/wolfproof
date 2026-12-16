@@ -511,8 +511,9 @@ const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patc
 
 // Where a chain can begin: a route call or a `.use` on a name, or a router being made (`new Hono()`,
 // `new Router()`, `express.Router()`, `Router()`, `express()`). A route method's call begins one only
-// when its first argument is followed by another (routeShaped): `cache.get(key)` and
-// `params.get('x')` begin none, for what they return is no router.
+// when its first argument is followed by another (routeShaped), and that argument is a path beginning
+// with `/` or the object is a router of the file: `cache.get(key)`, `params.get('x')` and
+// `m.get(k, d)` begin none, for what they return is no router.
 const CHAIN_HEAD_RE = new RegExp(
   `\\b(${IDENT})\\s*\\.\\s*(get|post|put|patch|delete|del|all|head|options|use)\\s*\\(|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
   "g"
@@ -520,7 +521,9 @@ const CHAIN_HEAD_RE = new RegExp(
 const CHAIN_ROUTE_LINK_RE = /^(?:get|post|put|patch|delete|del|all|head|options)$/;
 // A route's first argument, a path in whatever form, and the comma after it: a string, a template, a
 // regular expression, a name or a member of one, or an array (closed by `closes`). A call as the first
-// argument, `get(keyOf(x), cb)`, is no route's: no comma follows its name.
+// argument, `get(keyOf(x), cb)`, is no route's: no comma follows its name. 2 for a string or template
+// that begins with `/`, a route's on any object; 1 for any other form, a route's only on a router
+// (jsChainLinks): `config.get('a.b', 1)` and `m.get(k, d)` are not.
 const FIRST_ARG_RE = new RegExp(
   `\\s*(?:'(?:[^'\\\\\\n]|\\\\.)*'|"(?:[^"\\\\\\n]|\\\\.)*"|\`(?:[^\`\\\\]|\\\\.)*\`|\\/(?:[^/\\\\\\n[]|\\\\.|\\[(?:[^\\]\\\\\\n]|\\\\.)*\\])+\\/[a-z]*|${IDENT}(?:\\s*\\.\\s*${IDENT})*)`,
   "y"
@@ -528,18 +531,19 @@ const FIRST_ARG_RE = new RegExp(
 function routeShaped(text, from, closes) {
   let i = from;
   while (/\s/.test(text[i] ?? "")) i++;
+  const slash = /['"`]/.test(text[i] ?? "") && text[i + 1] === "/";
   if (text[i] === "[") {
     const close = closes.get(i);
-    if (close === undefined) return false;
+    if (close === undefined) return 0;
     i = close + 1;
   } else {
     FIRST_ARG_RE.lastIndex = i;
     const m = FIRST_ARG_RE.exec(text);
-    if (!m) return false;
+    if (!m) return 0;
     i = m.index + m[0].length;
   }
   while (/\s/.test(text[i] ?? "")) i++;
-  return text[i] === ",";
+  return text[i] !== "," ? 0 : slash ? 2 : 1;
 }
 const CHAIN_LINK_RE = new RegExp(`\\s*\\.\\s*(${IDENT})\\s*\\(`, "y");
 const NAME_AT_END_RE = new RegExp(`(?:^|[^\\w$.])(${IDENT})\\s*$`);
@@ -592,8 +596,20 @@ export function bracketCloses(text) {
 export function jsChainLinks(text) {
   const out = [];
   const closes = bracketCloses(text);
-  CHAIN_HEAD_RE.lastIndex = 0;
+  // The routers of the file: those it makes, by the name it gives them, and those it makes a route
+  // call or a `.use` on with a path that begins with `/`. One made with no name is always one (`chain$`).
+  const routers = new Set();
   let m;
+  for (CHAIN_HEAD_RE.lastIndex = 0; (m = CHAIN_HEAD_RE.exec(text)); ) {
+    if (!m[1]) routers.add(chainTarget(text, m.index));
+    else if (routeShaped(text, m.index + m[0].length, closes) === 2) routers.add(m[1]);
+  }
+  const router = (object) => object.startsWith("chain$") || routers.has(object);
+  const shaped = (object, from) => {
+    const s = routeShaped(text, from, closes);
+    return s === 2 || (s === 1 && router(object));
+  };
+  CHAIN_HEAD_RE.lastIndex = 0;
   while ((m = CHAIN_HEAD_RE.exec(text))) {
     let object = m[1] ?? null;
     let open = m.index + m[0].length - 1;
@@ -618,7 +634,7 @@ export function jsChainLinks(text) {
       // registers on it is found for its routes: `export default new Hono().use(auth).get(...)`.
       object = chainTarget(text, m.index) ?? `chain$${m.index}`;
     }
-    if (m[2] && m[2] !== "use" && !routeShaped(text, open + 1, closes)) continue;
+    if (m[2] && m[2] !== "use" && !shaped(object, open + 1)) continue;
     const close = closes.get(open);
     if (close === undefined) continue;
     let at = close + 1;
@@ -631,7 +647,7 @@ export function jsChainLinks(text) {
       const args = linkClose === undefined ? text.slice(linkOpen + 1, linkOpen + 301) : text.slice(linkOpen + 1, linkClose);
       out.push({ object, method: l[1], at: l.index + l[0].indexOf("."), open: linkOpen, args, head: m.index });
       // So does a route method handed one argument, `.get(key)`: what it returns is no router.
-      if (linkClose === undefined || (CHAIN_ROUTE_LINK_RE.test(l[1]) && !routeShaped(text, linkOpen + 1, closes))) break;
+      if (linkClose === undefined || (CHAIN_ROUTE_LINK_RE.test(l[1]) && !shaped(object, linkOpen + 1))) break;
       at = linkClose + 1;
     }
   }

@@ -351,9 +351,25 @@ test("jsChainLinks reads each link on the object its chain begins with", () => {
   assert.deepEqual(links("cache.get(key).delete('/k', done); params.get('x').post('/y', cb);"), []);
   assert.deepEqual(links("app.get('/a', h).get(key).delete('/k', d);"), [["app", "get", "key"]]);
   assert.deepEqual(links("app.use(auth).get('/a', h);"), [["app", "get", "'/a', h"]]);
-  // A route's first argument in any form, followed by another, begins and continues a chain.
-  for (const first of ["A", "R . x", "/^\\/a(b)?$/", "['/a', '/b']", "`/a/${v}`", "'a'"])
-    assert.deepEqual(links(`app.get(${first} , h).delete(B, h).post('/c', h);`), [["app", "delete", "B, h"], ["app", "post", "'/c', h"]], first);
+  // A route's first argument in any form, followed by another, begins and continues a chain on a
+  // router of the file: one it makes, or makes a route on with a path beginning with `/`. On another
+  // object only a path beginning with `/` does.
+  for (const first of ["A", "R . x", "/^\\/a(b)?$/", "['/a', '/b']", "'a'"]) {
+    const chain = `app.get(${first} , h).delete(B, h).post('/c', h);`;
+    const read = [["app", "delete", "B, h"], ["app", "post", "'/c', h"]];
+    assert.deepEqual(links("const app = express();\n" + chain), read, first);
+    assert.deepEqual(links("app.get('/z', h);\n" + chain), read, first);
+    assert.deepEqual(links(chain), [], first);
+    assert.deepEqual(links("x.get('/z', h);\n" + chain), [], first);
+  }
+  assert.deepEqual(links("x.use('/api', mw);\nx.get(A, h).delete('/b', h);"), [["x", "delete", "'/b', h"]]);
+  assert.deepEqual(links("export default new Hono().get(/^\\/a$/, h).delete('/b', h);"), [
+    ["chain$15", "get", "/^\\/a$/, h"],
+    ["chain$15", "delete", "'/b', h"],
+  ]);
+  // A route on a path beginning with `/` makes its object a router, so a link with a name follows.
+  for (const first of ["'/a'", "`/a/${v}`"])
+    assert.deepEqual(links(`x.get(${first}, h).delete(B, h).post('/c', h);`), [["x", "delete", "B, h"], ["x", "post", "'/c', h"]], first);
   assert.deepEqual(links("cache.get(keyOf(x), cb).delete('/k', d); cache.get(k (x), cb).delete('/k', d); p.get('a,b').post('/y', cb);"), []);
   assert.deepEqual([...bracketCloses("a(b[c], {d}); x = /(/; y = ')'; f()")], [[3, 5], [8, 10], [1, 11], [33, 34]]);
 });

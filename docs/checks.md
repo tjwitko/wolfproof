@@ -157,8 +157,12 @@ Hono's builder form, `export const api = new Hono().use('*', bearerAuth(...)).ge
 both on `api`, and a router made with no name is its own object. A route chained after a request,
 `api(getState).get('/x', {...})`, or after a call that is not a route, is not one: a route method
 handed one argument, `cache.get(key).delete('/k', done)`, begins no chain and ends one. A route
-method whose first argument, a path of any form (a string, a name, a regular expression, an array),
-is followed by another, begins and continues a chain, whether or not it is read as a route itself. Koa's router names
+method whose first argument is followed by another begins and continues a chain when that argument
+is a string or template beginning with `/`, and, on a router of the file (one it makes, or makes a
+route or a `.use` on with such a path), when it is a path of another form: a name, a regular
+expression, an array. The route it makes is read itself only with a string path. So
+`app.get(PATHS.list, list).delete('/u/:id', remove)` reads the DELETE route where the file makes
+`app`, and `config.get('a.b', 1).put('/p', cb)` reads none. Koa's router names
 DELETE `del` too: `router.del('/u/:id', h)` is a DELETE route in a file that imports Koa, and in a
 file that imports no framework in a project where one imports Koa, as the route files a Koa project
 hands its router to do. There a `.del` is a route only when it hands a Koa handler written in place
