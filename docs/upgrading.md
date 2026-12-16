@@ -2136,8 +2136,9 @@ through and checks nothing. No calibration project uses gin.
 is Koa's `router.del`.** A route call returns its app or router in Express, Koa and Hono, but only
 the first route of `app.get('/a', h).delete('/u/:id', h2)` was read, and none of Hono's builder form,
 `const app = new Hono().get('/a', h).delete('/u/:id', h2)`, which Hono's typed client needs; Koa's
-`router.del(path, h)` was not read as a route. It is now, in a file that imports Koa and in a file
-that imports no framework in a project where one does. These routes are now reported, open where nothing
+`router.del(path, h)` was not read as a route. It is now, in a file that imports Koa, and in a file
+that imports no framework in a project where one does when it hands a handler taking `ctx` or its
+object makes another route or a `.use` there. These routes are now reported, open where nothing
 covers them, so a project can find routes, and open ones, it was not told of before. A `.use`
 chained among them covers the routes chained after it, on the same object, and a router made as a
 chain is placed where it is mounted, as one built a call at a time is. On the calibration projects

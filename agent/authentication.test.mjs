@@ -374,6 +374,22 @@ test("Koa's del is a route in a file that imports Koa, or no framework in a proj
   const routeFile = "module.exports = (router) => {\n  router.del('/b', async (ctx) => {});\n  router.get('/i', async (ctx) => {}).del('/c', async (ctx) => {});\n};\n";
   const got = (files) => routesOf(run(files, checkAuthentication));
   assert.deepEqual(got({ "server.js": server, "routes/items.js": routeFile }), { "DELETE /b": null, "GET /i": null, "DELETE /c": null });
+  // Where only the project imports Koa, a `del` is a route with a Koa handler written in place, or on
+  // an object that makes another route or a `.use` in the file; a helper's `del` has neither.
+  const withServer = (rel, text) => got({ "server.js": server, [rel]: text });
+  assert.deepEqual(withServer("lib/cache.js", "const store = new Map();\nexports.drop = (cb) => store.del('/sessions/x', cb);\n"), {});
+  assert.deepEqual(withServer("lib/files.js", "module.exports = (store, done) => store.del('/tmp/f', done);\n"), {});
+  assert.deepEqual(withServer("lib/c.js", "const store = new Map();\nexports.f = (cb) => { store.get('/k'); store.del('/k', cb); };\n"), {});
+  assert.deepEqual(withServer("lib/c.js", "exports.f = (store, ctx) => store.del('/k', ctx.done);\n"), {});
+  assert.deepEqual(withServer("lib/c.js", "exports.f = (store, ctx) => store.del('/k', done(ctx));\n"), {});
+  for (const handler of ["async (ctx: Context) => {}", "async function remove(ctx, next) {}", "async ctx => {}", "function* (context) {}"])
+    assert.deepEqual(withServer("routes/items.ts", `export default (router) => {\n  router.del('/b', ${handler});\n};\n`), { "DELETE /b": null }, handler);
+  assert.deepEqual(withServer("routes/items.js", "module.exports = (router) => {\n  router.get('/i', c.list);\n  router.del('/i/:id', c.remove);\n};\n"), {
+    "GET /i": null,
+    "DELETE /i/:id": null,
+  });
+  assert.deepEqual(withServer("routes/items.js", "module.exports = (router) => {\n  router.use(c.load);\n  router.del('/i/:id', c.remove);\n};\n"), { "DELETE /i/:id": null });
+  assert.deepEqual(withServer("routes/items.js", "module.exports = (router, store) => {\n  router.get('/i', c.list);\n  store.del('/i', c.remove);\n};\n"), { "GET /i": null });
   // No file imports Koa: a cache's `del` is no route.
   assert.deepEqual(got({ "server.js": "const express = require('express');\nconst app = express();\napp.get('/a', list);\n", "lib/cache.js": "module.exports = (cache) => { cache.del('/k', done); };\n" }), {
     "GET /a": null,

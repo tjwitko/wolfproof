@@ -725,17 +725,22 @@ function secondParameterIsNextIn(texts) {
   if (!projectsWhereItIs.has(texts)) projectsWhereItIs.set(texts, texts.some((t) => JS_SECOND_PARAMETER_IS_NEXT.test(t)));
   return projectsWhereItIs.get(texts);
 }
-// Koa's router names DELETE `del` too (@koa/router, koa-router); elsewhere `.del(` is not a route. It
-// is read so in a file that imports Koa, and in one that imports no framework in a project where a
-// file imports Koa: the route files a Koa project hands its router to.
+// Koa's router names DELETE `del` too (@koa/router, koa-router); elsewhere `.del(` is not a route. A
+// file that imports Koa is "file"'s; one that imports no framework, in a project where a file imports
+// Koa, is "project"'s: the route files a Koa project hands its router to, and its helpers too, so
+// there a `del` is a route only with more to show for it (routes()).
 const JS_KOA_IMPORT = /(?:from\s*|require\s*\(\s*)(['"`])(?:koa|@koa\/[^'"`]+|koa-[\w-]+)\1/;
 const projectsWithKoa = new WeakMap();
 function koaIn(text, texts) {
-  if (JS_KOA_IMPORT.test(text)) return true;
-  if (JS_SECOND_PARAMETER_IS_NEXT.test(text) || JS_FRAMEWORKS.some(([, re]) => re.test(text))) return false;
+  if (JS_KOA_IMPORT.test(text)) return "file";
+  if (JS_SECOND_PARAMETER_IS_NEXT.test(text) || JS_FRAMEWORKS.some(([, re]) => re.test(text))) return null;
   if (!projectsWithKoa.has(texts)) projectsWithKoa.set(texts, texts.some((t) => JS_KOA_IMPORT.test(t)));
-  return projectsWithKoa.get(texts);
+  return projectsWithKoa.get(texts) ? "project" : null;
 }
+// A Koa handler written in place: a function whose first parameter is `ctx` or `context`.
+const JS_KOA_HANDLER =
+  /\bfunction\b[\s*\w$]*\(\s*(?:ctx|context)\b|\(\s*(?:ctx|context)\b[^()]*\)\s*(?::[^=()]+)?=>|(?:^|[^\w$.])(?:ctx|context)\s*=>/;
+const JS_USE_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\.\s*use\s*\(/g;
 const projectFrameworks = new WeakMap();
 function frameworkIn(text, texts, known) {
   const named = (t) => known.filter(([, re]) => re.test(t)).map(([name]) => name);
@@ -1619,6 +1624,9 @@ const jsAdapter = {
     const quoted = (index) => inSpans(spans, index);
 
     const koa = koaIn(text, texts);
+    // A `del` in a file Koa is the project's and not the file's: kept once all is read (below).
+    const held = [];
+    const vouched = new Set();
     // One route call: `m` matched from the call's name (or its link's `.`) to the comma after the path.
     const route = (m, object, verb, path) => {
       // Everything from the path to the end of the call is where route middleware lives. Bounded
@@ -1634,6 +1642,8 @@ const jsAdapter = {
         .split("\n")
         .slice(0, 4)
         .join("\n");
+      if (verb === "del" && koa === "project") held.push({ at: out.length, object, args: args ?? text.slice(open + 1, open + 301) });
+      else if (object) vouched.add(object);
       out.push({
         method: verb === "del" ? "DELETE" : verb.toUpperCase(),
         route: path,
@@ -1670,6 +1680,20 @@ const jsAdapter = {
       const lm = Object.assign([text.slice(link.at, l.index + l[0].length)], { index: link.at });
       if (isRequestNotRoute(text, lm)) continue;
       route(lm, link.object, l[1], l[3]);
+    }
+
+    // A `del` that only the project makes Koa's is a route when it hands a Koa handler written in
+    // place, or when its object makes another route or a `.use` in the file: a helper's
+    // `store.del('/sessions/x', cb)` does neither.
+    if (held.length) {
+      JS_USE_CALL_RE.lastIndex = 0;
+      while ((m = JS_USE_CALL_RE.exec(text))) if (!quoted(m.index)) vouched.add(m[1]);
+      const drop = new Set(held.filter((h) => !JS_KOA_HANDLER.test(h.args) && !vouched.has(h.object)).map((h) => h.at));
+      if (drop.size) {
+        const kept = out.filter((_, i) => !drop.has(i));
+        out.length = 0;
+        out.push(...kept);
+      }
     }
 
     out.push(...nodeHttpRoutes(text, lineAt, quoted));
