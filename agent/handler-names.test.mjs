@@ -222,13 +222,14 @@ test("a Go variable given a func literal in a block is declared only in that blo
   assert.equal(resolve("requireAuth", "// end"), "var requireAuth func( http.Handler");
 });
 
-test("a Go name's declaration is the one in its own block: a clause, a parameter, one of several names", () => {
+test("a Go name's declaration is the one in its own block: a clause, a parameter or named result, one of several names", () => {
   const text =
     'package main\n\nimport "net/http"\n\ntype Middleware func(next http.Handler) http.Handler\n\nvar cb, n = func(cfg Config) http.HandlerFunc { return nil }, 1\n\nvar pkgMw Middleware\n\n' +
     "func init() {\n\tlater, m = func(next http.Handler) http.Handler { return next }, 1\n}\n\n" +
     "func main() {\n\tswitch mode {\n\tcase 1:\n\t\tmw := func(next http.Handler) http.Handler { return next }\n\t\t_ = 1 // case\n\tdefault:\n\t\t_ = 2 // default\n\t}\n" +
     "\ta, b := 1, func(cfg Config) http.HandlerFunc { return nil }\n\t_ = 3 // pair\n\tc := func() func(http.Handler) http.Handler { return nil }()\n\t_ = 4 // called\n}\n\n" +
-    "func (s *S) setup(x, mw func(Config) http.HandlerFunc, m Middleware) {\n\t_ = 5 // params\n}\n";
+    "func (s *S) setup(x, mw func(Config) http.HandlerFunc, m Middleware) {\n\t_ = 5 // params\n}\n\n" +
+    "func build() (r, mw2 func(Config) http.HandlerFunc, err error) {\n\t_ = 6 // results\n\treturn\n}\n";
   const f = { rel: "main.go", text };
   const files = [f];
   const resolve = (name, mark) => {
@@ -247,4 +248,7 @@ test("a Go name's declaration is the one in its own block: a clause, a parameter
   assert.equal(resolve("mw", "// params"), "mw func( Config");
   assert.equal(resolve("x", "// params"), "x, mw func( Config");
   assert.equal(resolve("m", "// params"), "type Middleware func( next http.Handler");
+  assert.equal(resolve("mw2", "// results"), "mw2 func( Config");
+  assert.equal(resolve("r", "// results"), "r, mw2 func( Config");
+  assert.equal(resolve("mw2", "// params"), null);
 });

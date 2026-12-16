@@ -3333,6 +3333,12 @@ GO_CONTEXT_CASES.push(
   ["a parameter of a func literal typed as a constructor", GO_NET('func main() {\n\tsetup := func(requireAuth func(Config) http.HandlerFunc) {\n\t\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n\t}\n\t_ = setup\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
   ["a parameter of a named constructor type", GO_NET('type Ctor func(Config) http.HandlerFunc\n\nfunc setup(requireAuth Ctor) {\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
   ["a method's parameter typed as a constructor", GO_NET('type S struct{}\n\nfunc (s *S) setup(requireAuth func(Config) http.HandlerFunc) {\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
+  ["a named result typed as a constructor, beside declared middleware", GO_NET('func setup() (requireAuth func(Config) http.HandlerFunc) {\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n\treturn\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
+  ["the second of two named results typed as a constructor", GO_NET('func setup() (n, requireAuth func(Config) http.HandlerFunc) {\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n\treturn\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
+  ["a named result of a named constructor type", GO_NET('type Ctor func(Config) http.HandlerFunc\n\nfunc setup() (requireAuth Ctor) {\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n\treturn\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
+  ["a named result typed as a constructor, after a named error", GO_NET('func setup() (err error, requireAuth func(Config) http.HandlerFunc) {\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n\treturn\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
+  ["a method's named result typed as a constructor", GO_NET('type S struct{}\n\nfunc (s *S) setup() (requireAuth func(Config) http.HandlerFunc) {\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n\treturn\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
+  ["a func literal's named result typed as a constructor", GO_NET('func main() {\n\tsetup := func() (requireAuth func(Config) http.HandlerFunc) {\n\t\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n\t\treturn\n\t}\n\t_ = setup\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
   ["a variable declared as a constructor, beside declared middleware", GO_NET('func main() {\n\tvar requireAuth func(Config) http.HandlerFunc\n\trequireAuth = build()\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
   ["a constructor given to the first of two names", GO_NET('func main() {\n\trequireAuth, n := func(cfg Config) http.HandlerFunc { return nil }, 1\n\t_ = n\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
   ["a constructor given to the second of two names", GO_NET('func main() {\n\tn, requireAuth := 1, func(cfg Config) http.HandlerFunc { return nil }\n\t_ = n\n\thttp.HandleFunc(\"/x\", requireAuth(cfg))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": null }],
@@ -3344,6 +3350,10 @@ GO_CONTEXT_CASES.push(
   ["a parameter typed as middleware, beside a declared constructor", GO_NET('func setup(requireAuth func(http.Handler) http.Handler) {\n\thttp.Handle(\"/x\", requireAuth(h))\n}\n\nfunc requireAuth(cfg Config) http.HandlerFunc { return nil }\n'), { "ANY /x": "middleware in the route's chain" }],
   ["a parameter of a named middleware type, beside a declared constructor", GO_NET('type Middleware func(http.Handler) http.Handler\n\nfunc setup(requireAuth Middleware) {\n\thttp.Handle(\"/x\", requireAuth(h))\n}\n\nfunc requireAuth(cfg Config) http.HandlerFunc { return nil }\n'), { "ANY /x": "middleware in the route's chain" }],
   ["a parameter typed as a constructor in another function", GO_NET('func other(requireAuth func(Config) http.HandlerFunc) {\n\t_ = requireAuth\n}\n\nfunc main() {\n\thttp.Handle(\"/x\", requireAuth(h))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a named result typed as middleware, beside a declared constructor", GO_NET('func setup() (requireAuth func(http.Handler) http.Handler) {\n\thttp.Handle(\"/x\", requireAuth(h))\n\treturn\n}\n\nfunc requireAuth(cfg Config) http.HandlerFunc { return nil }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a named result of a named middleware type, beside a declared constructor", GO_NET('type Middleware func(http.Handler) http.Handler\n\nfunc setup() (requireAuth Middleware) {\n\thttp.Handle(\"/x\", requireAuth(h))\n\treturn\n}\n\nfunc requireAuth(cfg Config) http.HandlerFunc { return nil }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["results that are not named, beside declared middleware", GO_NET('func setup() (int, error) {\n\thttp.Handle(\"/x\", requireAuth(h))\n\treturn 0, nil\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": "middleware in the route's chain" }],
+  ["a named result typed as a constructor in another function", GO_NET('func other() (requireAuth func(Config) http.HandlerFunc) {\n\treturn\n}\n\nfunc main() {\n\thttp.Handle(\"/x\", requireAuth(h))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": "middleware in the route's chain" }],
   ["middleware given to the first of two names", GO_NET('func main() {\n\trequireAuth, n := func(next http.Handler) http.Handler { return next }, 1\n\t_ = n\n\thttp.Handle(\"/x\", requireAuth(h))\n}\n\nfunc requireAuth(cfg Config) http.HandlerFunc { return nil }\n'), { "ANY /x": "middleware in the route's chain" }],
   ["middleware given to the second of two names", GO_NET('func main() {\n\tn, requireAuth := 1, func(next http.Handler) http.Handler { return next }\n\t_ = n\n\thttp.Handle(\"/x\", requireAuth(h))\n}\n\nfunc requireAuth(cfg Config) http.HandlerFunc { return nil }\n'), { "ANY /x": "middleware in the route's chain" }],
   ["a literal called where it is given is not the function", GO_NET('func main() {\n\trequireAuth := func() func(Config) http.HandlerFunc { return nil }()\n\t_ = requireAuth\n\thttp.Handle(\"/x\", requireAuth(h))\n}\n\nfunc requireAuth(next http.Handler) http.Handler { return next }\n'), { "ANY /x": "middleware in the route's chain" }],
@@ -3695,6 +3705,8 @@ test("a Gin file's assignments, returns and literals are read in linear time", (
     GIN_MAIN('\tr.GET("/x", list)') + "func a[\n".repeat(55000),
     GIN_MAIN('\tr.GET("/x", list)') + "import (\n".repeat(50000),
     GIN_MAIN('\tr.GET("/x", list)') + "import (\n".repeat(50000) + ")\n",
+    // A chain of names, each a package named for a JWT, none after it checking.
+    GIN_MAIN('\tr.Use(' + "appjwt.".repeat(60000) + 'Logger())\n\tr.GET("/x", list)'),
   ];
   for (const src of shapes) {
     const started = Date.now();
@@ -3797,6 +3809,19 @@ test("a Go router's Use names authentication by the words of a name", () => {
     ["Echo Use middleware.JWT", GO_ECHO('\te.Use(middleware.JWT(key))\n\te.DELETE("/x", remove)'), "other"],
     ["Echo Use middleware.JWTWithConfig", GO_ECHO('\te.Use(middleware.JWTWithConfig(cfg))\n\te.DELETE("/x", remove)'), "other"],
     ["Echo Use echojwt.WithConfig", GO_ECHO('\te.Use(echojwt.WithConfig(cfg))\n\te.DELETE("/x", remove)'), "other"],
+    ["gin Use jwtutil.LogClaims", GO_GIN('\tr.Use(jwtutil.LogClaims())\n\tr.DELETE("/x", remove)'), null],
+    ["chi Use appjwt.Logger", GO_CHI('\tr.Use(appjwt.Logger())\n\tr.Delete("/x", remove)'), null],
+    ["Echo Use myjwt.Recorder", GO_ECHO('\te.Use(myjwt.Recorder())\n\te.DELETE("/x", remove)'), null],
+    ["chi Use jwtclaims.ToContext", GO_CHI('\tr.Use(jwtclaims.ToContext)\n\tr.Delete("/x", remove)'), null],
+    ["gin Use jwtlog.Trace(cfg).Handler", GO_GIN('\tr.Use(jwtlog.Trace(cfg).Handler())\n\tr.DELETE("/x", remove)'), null],
+    ["gin Use jwt.Logger", GO_GIN('\tr.Use(jwt.Logger())\n\tr.DELETE("/x", remove)'), null],
+    ["gin Use appjwt.New(key).Verify", GO_GIN('\tr.Use(appjwt.New(key).Verify())\n\tr.DELETE("/x", remove)'), "gin"],
+    ["gin Use middleware.jwtutil.LogClaims", GO_GIN('\tr.Use(middleware.jwtutil.LogClaims())\n\tr.DELETE("/x", remove)'), null],
+    ["gin Use LogJWT(cfg).Middleware", GO_GIN('\tr.Use(LogJWT(cfg).Middleware())\n\tr.DELETE("/x", remove)'), null],
+    ["gin Use jwtutil.Verify", GO_GIN('\tr.Use(jwtutil.Verify())\n\tr.DELETE("/x", remove)'), "gin"],
+    ["gin Use appjwt.Verify", GO_GIN('\tr.Use(appjwt.Verify())\n\tr.DELETE("/x", remove)'), "gin"],
+    ["gin Use appjwt.Middleware", GO_GIN('\tr.Use(appjwt.Middleware())\n\tr.DELETE("/x", remove)'), "gin"],
+    ["Echo Use ejwt.WithConfig", GO_ECHO('\te.Use(ejwt.WithConfig(cfg))\n\te.DELETE("/x", remove)'), "other"],
     ["chi Use jwtmiddleware.New", GO_CHI('\tr.Use(jwtmiddleware.New(cfg).CheckJWT)\n\tr.Delete("/x", remove)'), "other"],
   ]) {
     const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));

@@ -1968,10 +1968,10 @@ function goMiddleware(context, framework) {
 
 // A call with arguments that is not called again (`requireAuth(h)`, `authCallback(cfg)`) wraps the
 // handler when it is handed one. Where the function is declared in the project, with `func`, as a
-// variable given a `func` literal or declared with a `func` type, or as a parameter, its parameters
+// variable given a `func` literal or declared with a `func` type, or as a parameter or a named result, its parameters
 // say so: it is a wrapper when one of them is an `http.Handler`, an `http.HandlerFunc` or a `func(http.ResponseWriter, *http.Request)`, and
 // otherwise it makes the handler from what it is given. Comments are not read, in the parameters or
-// as a declaration, and a variable or parameter of a function's body, or of a `case` clause, is its
+// as a declaration, and a variable, parameter or named result of a function's body, or of a `case` clause, is its
 // declaration only for a call in that block. A function imported from outside the project, or not found, is `unfound`.
 const GO_HANDLER_PARAM =
   /\bhttp\s*\.\s*Handler(?:Func)?\b|\bfunc\s*\(\s*(?:\w+\s+)?http\s*\.\s*ResponseWriter\s*,\s*(?:\w+\s+)?\*\s*http\s*\.\s*Request\s*\)/;
@@ -2013,9 +2013,10 @@ const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;
 // `keyauth`). A token or an identity names it only when the name also checks it (`VerifyToken`,
 // `TokenRequired`), and not as a part of something else (`TokenBucket`), nor when the token is a CSRF
 // or rate-limit one (`ValidateCSRFToken`, `csrf.RequireToken`, `CheckRateLimitToken`). A JWT names
-// it when the name also checks it or is middleware (`VerifyJWT`, `jwtMiddleware`), or when the name
-// is `JWT` alone, Echo's `JWTWithConfig`, or a package's, beginning or ending `jwt`
-// (`middleware.JWT`, `echojwt`), and not otherwise (`jwtLogger`, `RedactJWT`). Only the middleware's own name is read: what is in its brackets is its
+// it when the name also checks it or is middleware (`VerifyJWT`, `jwtMiddleware`), or is `JWT` or
+// Echo's `JWTWithConfig` (`middleware.JWT`); a package named for one, beginning or ending `jwt`, only
+// for a name after it that checks, is middleware or is `WithConfig` (`echojwt.WithConfig`,
+// `appjwt.Verify`), and not otherwise (`jwtLogger`, `RedactJWT`, `jwtutil.LogClaims`). Only the middleware's own name is read: what is in its brackets is its
 // configuration, so `Logger(authLogger)` does not name authentication and `gin.BasicAuth(accounts)`
 // does.
 const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth)$/i;
@@ -2023,7 +2024,9 @@ const GO_CHECKED_PART = /^(?:token|identity)$/i;
 const GO_CHECK_PART = /^(?:verify|verifier|validate|validator|check|checker|require|required|ensure|bearer)$/i;
 const GO_OTHER_TOKEN = /^(?:csrf|xsrf|bucket\w*|rate(?:limit\w*)?|limit\w*)$/i;
 const GO_JWT_PART = /jwt/i;
-const GO_JWT_NAME = /^(?:JWT(?:WithConfig)?|jwt[a-z\d]*|[a-z\d]*jwt)$/;
+const GO_JWT_NAME = /^JWT(?:WithConfig)?$/;
+const GO_JWT_PACKAGE = /^(?:jwt[a-z\d]*|[a-z\d]*jwt)$/;
+const goJwtMember = (name) => name === "WithConfig" || goWords(name).some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w));
 const goWords = (name) => name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g) ?? [];
 function goNamesAuth(text) {
   let outer = "";
@@ -2049,10 +2052,18 @@ function goNamesAuth(text) {
     const words = goWords(chain);
     if (words.some((w) => GO_AUTH_PART.test(w))) return true;
     if (words.some((w) => GO_OTHER_TOKEN.test(w))) continue;
-    for (const [name] of chain.matchAll(/[A-Za-z_]\w*/g)) {
+    const names = [...chain.matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]);
+    // Whether a name after each checks, is middleware or is `WithConfig`, read from the end once.
+    const memberAfter = [];
+    for (let i = names.length - 1, seen = false; i >= 0; i--) {
+      memberAfter[i] = seen;
+      seen ||= goJwtMember(names[i]);
+    }
+    for (const [i, name] of names.entries()) {
       const parts = goWords(name);
       if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
       if (GO_JWT_NAME.test(name)) return true;
+      if (GO_JWT_PACKAGE.test(name) && memberAfter[i]) return true;
       if (parts.some((w) => GO_JWT_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w))) return true;
     }
   }

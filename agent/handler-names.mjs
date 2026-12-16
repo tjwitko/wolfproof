@@ -604,12 +604,17 @@ const goLiterals = (files, view) =>
         const open = goLiteralAt(text, m.index + 1, closeAt);
         if (names && open !== null) declare(names[0].name, names[0].at, { end: open + 1 }, false);
       }
-      // A function's parameters, declared at the start of its body.
+      // A function's parameters, and its results where they are named, declared at the start of its body.
       for (const m of text.matchAll(/\bfunc\b/g)) {
         if (text[m.index - 1] === ".") continue;
         const sig = goSignature(text, m.index, closeAt);
         if (!sig || sig.body === null) continue;
-        for (const { name, at, ...kind } of goParams(text, sig.open, sig.close, closeAt)) declare(name, at, kind, true, sig.body + 1);
+        const results = goSkipSpace(text, sig.close + 1);
+        const lists = [[sig.open, sig.close]];
+        if (text[results] === "(") lists.push([results, closeAt.get(results)]);
+        for (const [open, close] of lists) {
+          for (const { name, at, ...kind } of goParams(text, open, close, closeAt)) declare(name, at, kind, true, sig.body + 1);
+        }
       }
       found.sort((a, b) => a.in - b.in);
       // The block each is in, in one pass over the file: braces, and a `case` or `default` clause,

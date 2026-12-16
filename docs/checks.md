@@ -205,9 +205,9 @@ called function is declared in the project, with `func` or as a variable given a
 is called: `authCallback(cfg)`, declared `func authCallback(cfg Config) http.HandlerFunc`, makes the
 handler and is not read, and `NewAuthMiddleware(h)`, declared
 `func NewAuthMiddleware(next http.Handler) http.Handler`, counts. A variable declared in a function's
-body, with `:=` or `var`, or as one of its parameters, is that function's own: it is the declaration
+body, with `:=` or `var`, or as one of its parameters or named results, is that function's own: it is the declaration
 only for a call in the same block, and a `case` or `default` clause is a block of its own. A
-parameter or a variable declared with a type is read by it: `requireAuth func(http.Handler)
+parameter, a named result or a variable declared with a type is read by it: `requireAuth func(http.Handler)
 http.Handler`, or a named type declared in the project as one,
 `type Middleware func(http.Handler) http.Handler`. Of several names given values together,
 `authCallback, n := func(cfg Config) http.HandlerFunc {...}, 1`, each is given its own. A comment in the parameters, or a declaration in a comment, is not read. A call to a function
@@ -225,9 +225,11 @@ same name: `VerifyToken()`, `TokenRequired()`, `BearerToken`, `VerifyIdentity()`
 or `IdentityHeaders()`, and not a CSRF or rate-limit token, whose name holds `csrf`, `xsrf`,
 `bucket`, `rate` or `limit` (`ValidateCSRFToken()`, `csrf.RequireToken()`, `CheckRateLimitToken()`).
 A JWT counts with a word that checks it or `middleware`, in the same name (`VerifyJWT()`,
-`jwtMiddleware.MiddlewareFunc()`), or as a name that is `JWT` or a package's, in lower case, that
-begins or ends with `jwt` (`middleware.JWT(key)`, `middleware.JWTWithConfig(cfg)`, `echojwt.WithConfig(cfg)`); not `jwtLogger()`,
-`RedactJWT()` or `middleware.StripJWT()`.
+`jwtMiddleware.MiddlewareFunc()`), or as a name that is `JWT` or `JWTWithConfig`
+(`middleware.JWT(key)`, `middleware.JWTWithConfig(cfg)`). A package named in lower case beginning or
+ending with `jwt` counts only for a name after it that checks, is middleware or is `WithConfig`
+(`echojwt.WithConfig(cfg)`, `appjwt.Verify()`); not `jwtLogger()`, `RedactJWT()`,
+`middleware.StripJWT()`, `jwtutil.LogClaims()` or `appjwt.Logger()`.
 Only the middleware's own name is read, not what is in its brackets, which configures it:
 `Logger(authLogger)` and `cors.New(cors.Config{...})` do not count, whatever they are handed, and
 nor does `Wrap(authMiddleware)`. A `Use` in a comment or a string is not read.
