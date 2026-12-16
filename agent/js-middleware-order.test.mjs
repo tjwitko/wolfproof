@@ -351,6 +351,10 @@ test("jsChainLinks reads each link on the object its chain begins with", () => {
   assert.deepEqual(links("cache.get(key).delete('/k', done); params.get('x').post('/y', cb);"), []);
   assert.deepEqual(links("app.get('/a', h).get(key).delete('/k', d);"), [["app", "get", "key"]]);
   assert.deepEqual(links("app.use(auth).get('/a', h);"), [["app", "get", "'/a', h"]]);
+  // A route's first argument in any form, followed by another, begins and continues a chain.
+  for (const first of ["A", "R . x", "/^\\/a(b)?$/", "['/a', '/b']", "`/a/${v}`", "'a'"])
+    assert.deepEqual(links(`app.get(${first} , h).delete(B, h).post('/c', h);`), [["app", "delete", "B, h"], ["app", "post", "'/c', h"]], first);
+  assert.deepEqual(links("cache.get(keyOf(x), cb).delete('/k', d); cache.get(k (x), cb).delete('/k', d); p.get('a,b').post('/y', cb);"), []);
   assert.deepEqual([...bracketCloses("a(b[c], {d}); x = /(/; y = ')'; f()")], [[3, 5], [8, 10], [1, 11], [33, 34]]);
 });
 

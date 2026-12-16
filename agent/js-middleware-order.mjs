@@ -509,15 +509,38 @@ export function declarationsOf(text, name) {
 
 const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|del|all|head|options|route)\\s*\\(\\s*['"\`]\\/`, "g");
 
-// Where a chain can begin: a route call (a path, then another argument) or a `.use` on a name, or a
-// router being made (`new Hono()`, `new Router()`, `express.Router()`, `Router()`, `express()`). A
-// `cache.get(key)` or `params.get('x')` begins none: what it returns is no router.
+// Where a chain can begin: a route call or a `.use` on a name, or a router being made (`new Hono()`,
+// `new Router()`, `express.Router()`, `Router()`, `express()`). A route method's call begins one only
+// when its first argument is followed by another (routeShaped): `cache.get(key)` and
+// `params.get('x')` begin none, for what they return is no router.
 const CHAIN_HEAD_RE = new RegExp(
-  `\\b(${IDENT})\\s*\\.\\s*(?:use\\s*\\(|(?:get|post|put|patch|delete|del|all|head|options)\\s*\\((?=\\s*(['"\`])\\/[^'"\`\\n]*\\2\\s*,))|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
+  `\\b(${IDENT})\\s*\\.\\s*(get|post|put|patch|delete|del|all|head|options|use)\\s*\\(|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
   "g"
 );
 const CHAIN_ROUTE_LINK_RE = /^(?:get|post|put|patch|delete|del|all|head|options)$/;
-const ROUTE_ARGS_RE = /^\s*(['"`])\/[^'"`\n]*\1\s*,/;
+// A route's first argument, a path in whatever form, and the comma after it: a string, a template, a
+// regular expression, a name or a member of one, or an array (closed by `closes`). A call as the first
+// argument, `get(keyOf(x), cb)`, is no route's: no comma follows its name.
+const FIRST_ARG_RE = new RegExp(
+  `\\s*(?:'(?:[^'\\\\\\n]|\\\\.)*'|"(?:[^"\\\\\\n]|\\\\.)*"|\`(?:[^\`\\\\]|\\\\.)*\`|\\/(?:[^/\\\\\\n[]|\\\\.|\\[(?:[^\\]\\\\\\n]|\\\\.)*\\])+\\/[a-z]*|${IDENT}(?:\\s*\\.\\s*${IDENT})*)`,
+  "y"
+);
+function routeShaped(text, from, closes) {
+  let i = from;
+  while (/\s/.test(text[i] ?? "")) i++;
+  if (text[i] === "[") {
+    const close = closes.get(i);
+    if (close === undefined) return false;
+    i = close + 1;
+  } else {
+    FIRST_ARG_RE.lastIndex = i;
+    const m = FIRST_ARG_RE.exec(text);
+    if (!m) return false;
+    i = m.index + m[0].length;
+  }
+  while (/\s/.test(text[i] ?? "")) i++;
+  return text[i] === ",";
+}
 const CHAIN_LINK_RE = new RegExp(`\\s*\\.\\s*(${IDENT})\\s*\\(`, "y");
 const NAME_AT_END_RE = new RegExp(`(?:^|[^\\w$.])(${IDENT})\\s*$`);
 // The name a router being made at `at` is given: `const app = new Hono()`, `export const api: Hono =`.
@@ -595,6 +618,7 @@ export function jsChainLinks(text) {
       // registers on it is found for its routes: `export default new Hono().use(auth).get(...)`.
       object = chainTarget(text, m.index) ?? `chain$${m.index}`;
     }
+    if (m[2] && m[2] !== "use" && !routeShaped(text, open + 1, closes)) continue;
     const close = closes.get(open);
     if (close === undefined) continue;
     let at = close + 1;
@@ -606,8 +630,8 @@ export function jsChainLinks(text) {
       // ends the chain.
       const args = linkClose === undefined ? text.slice(linkOpen + 1, linkOpen + 301) : text.slice(linkOpen + 1, linkClose);
       out.push({ object, method: l[1], at: l.index + l[0].indexOf("."), open: linkOpen, args, head: m.index });
-      // So does a route method that is handed no path, `.get(key)`: what it returns is no router.
-      if (linkClose === undefined || (CHAIN_ROUTE_LINK_RE.test(l[1]) && !ROUTE_ARGS_RE.test(args))) break;
+      // So does a route method handed one argument, `.get(key)`: what it returns is no router.
+      if (linkClose === undefined || (CHAIN_ROUTE_LINK_RE.test(l[1]) && !routeShaped(text, linkOpen + 1, closes))) break;
       at = linkClose + 1;
     }
   }

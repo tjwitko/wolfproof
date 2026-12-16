@@ -434,6 +434,14 @@ test("routes chained one after another, each with its own path, are each read", 
       { "GET /a": null },
     ],
     "a route method handed no path ends a chain": [EXPRESS + "app.get('/a', list).get(key).delete('/k', done);\n", { "GET /a": null }],
+    "a route method handed a call and a callback heads no chain": [EXPRESS + "cache.get(keyOf(x), cb).delete('/k', done);\nparams.get('a,b').post('/y', cb);\n", {}],
+    // A route whose path is not a string literal is not read, but what is chained after it is.
+    "routes after a route with a path of another form": [
+      EXPRESS +
+        "const A = '/a';\nconst R = { x: '/x' };\napp.get(/^\\/a(b)?$/, h).delete('/b', h);\napp.get(['/a', '/a2'], h).delete('/c', h);\napp.get(A , h).delete('/d', h);\napp.get(R.x, h).delete('/e', h);\napp.get('a', h).delete('/f', h);\n",
+      { "DELETE /b": null, "DELETE /c": null, "DELETE /d": null, "DELETE /e": null, "DELETE /f": null },
+    ],
+    "a route after a link with a path of another form": [EXPRESS + "const B = '/b';\napp.get('/a', list).delete(B, h).post('/c', create);\n", { "GET /a": null, "POST /c": null }],
     "a request chained after a route, with data": [EXPRESS + "app.get('/a', list).post('/b', { id: 1 });\n", { "GET /a": null }],
     "a test's requests": [EXPRESS + "app.get('/a', list);\nrequest(app).post('/a').send({}).expect(200);\nrequest(app).get('/b', done);\n", { "GET /a": null }],
     "a call after a route that is not one": [EXPRESS + "app.get('/a', list).listen(3000);\n", { "GET /a": null }],

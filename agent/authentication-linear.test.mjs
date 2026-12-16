@@ -103,6 +103,7 @@ test("long runs are read in time that grows with their length", () => {
     // reading of the file's brackets, not by reading on from it.
     "uses nested in one another": `route("const express = require('express');\\nconst app = express();\\n" + "app.use(".repeat(10000) + "x" + ")".repeat(10000))`,
     "routers being made, none closed": `route("const express = require('express');\\n" + "Router(".repeat(12000))`,
+    "route calls with a name for a path, nested": `route("const express = require('express');\\nconst app = express();\\n" + "app.get(A, ".repeat(9000))`,
     "Hono apps being made, none closed": `route("import { Hono } from 'hono';\\n" + "new Hono(".repeat(9000))`,
   };
   const here = path.dirname(fileURLToPath(import.meta.url));
