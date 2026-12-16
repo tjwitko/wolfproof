@@ -446,6 +446,15 @@ test("routes chained one after another, each with its own path, are each read", 
         "app.use(requireAuth);\napp.get('/a', list);\nfunction f(x, k, cb, done) { x.get(k, cb).delete('/k', done); }\nm.get(k, d).post('/y', cb);\nconfig.get('a.b', 1).put('/p', cb);\n",
       { "GET /a": "authentication middleware registered before it (server.js:4)" },
     ],
+    "an object that only makes route calls is no router a name or a call heads a chain on": [
+      EXPRESS +
+        "const client = makeClient();\nclient.get('/health', cb);\nfunction f(k, cb) { client.get(k, cb).delete('/k', cb); }\nconst cache = makeCache();\ncache.use('/x', plugin);\nfunction g(k, d, cb) { cache.get(k, d).post('/y', cb); }\n",
+      {},
+    ],
+    "routes after a path of another form on an app made with require": [
+      "const app = require('express')();\nconst r = require('express').Router();\nconst A = '/a';\napp.get(A, h).delete('/b', h);\nr.get(/^\\/a$/, h).delete('/c', h);\n",
+      { "DELETE /b": null, "DELETE /c": null },
+    ],
     "a route after a link with a path of another form": [EXPRESS + "const B = '/b';\napp.get('/a', list).delete(B, h).post('/c', create);\n", { "GET /a": null, "POST /c": null }],
     "a request chained after a route, with data": [EXPRESS + "app.get('/a', list).post('/b', { id: 1 });\n", { "GET /a": null }],
     "a test's requests": [EXPRESS + "app.get('/a', list);\nrequest(app).post('/a').send({}).expect(200);\nrequest(app).get('/b', done);\n", { "GET /a": null }],

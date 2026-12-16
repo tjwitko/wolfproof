@@ -510,20 +510,20 @@ export function declarationsOf(text, name) {
 const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|del|all|head|options|route)\\s*\\(\\s*['"\`]\\/`, "g");
 
 // Where a chain can begin: a route call or a `.use` on a name, or a router being made (`new Hono()`,
-// `new Router()`, `express.Router()`, `Router()`, `express()`). A route method's call begins one only
-// when its first argument is followed by another (routeShaped), and that argument is a path beginning
-// with `/` or the object is a router of the file: `cache.get(key)`, `params.get('x')` and
+// `new Router()`, `express.Router()`, `Router()`, `express()`, `require('express')()`). A route method's
+// call begins one only when its first argument is followed by another (routeShaped), and that argument
+// is a path beginning with `/` or the object is a router the file makes: `cache.get(key)`, `params.get('x')` and
 // `m.get(k, d)` begin none, for what they return is no router.
 const CHAIN_HEAD_RE = new RegExp(
-  `\\b(${IDENT})\\s*\\.\\s*(get|post|put|patch|delete|del|all|head|options|use)\\s*\\(|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
+  `\\b(${IDENT})\\s*\\.\\s*(get|post|put|patch|delete|del|all|head|options|use)\\s*\\(|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|\\brequire\\s*\\(\\s*(['"])express\\3\\s*\\)\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
   "g"
 );
 const CHAIN_ROUTE_LINK_RE = /^(?:get|post|put|patch|delete|del|all|head|options)$/;
 // A route's first argument, a path in whatever form, and the comma after it: a string, a template, a
 // regular expression, a name or a member of one, or an array (closed by `closes`). A call as the first
 // argument, `get(keyOf(x), cb)`, is no route's: no comma follows its name. 2 for a string or template
-// that begins with `/`, a route's on any object; 1 for any other form, a route's only on a router
-// (jsChainLinks): `config.get('a.b', 1)` and `m.get(k, d)` are not.
+// that begins with `/`, a route's on any object; 1 for any other form, a route's only on a router the
+// file makes (jsChainLinks): `config.get('a.b', 1)` and `m.get(k, d)` are not.
 const FIRST_ARG_RE = new RegExp(
   `\\s*(?:'(?:[^'\\\\\\n]|\\\\.)*'|"(?:[^"\\\\\\n]|\\\\.)*"|\`(?:[^\`\\\\]|\\\\.)*\`|\\/(?:[^/\\\\\\n[]|\\\\.|\\[(?:[^\\]\\\\\\n]|\\\\.)*\\])+\\/[a-z]*|${IDENT}(?:\\s*\\.\\s*${IDENT})*)`,
   "y"
@@ -596,14 +596,11 @@ export function bracketCloses(text) {
 export function jsChainLinks(text) {
   const out = [];
   const closes = bracketCloses(text);
-  // The routers of the file: those it makes, by the name it gives them, and those it makes a route
-  // call or a `.use` on with a path that begins with `/`. One made with no name is always one (`chain$`).
+  // The routers the file makes, by the name it gives them; one made with no name is always one
+  // (`chain$`). A route call on another object does not make it one: `client.get('/health', cb)`.
   const routers = new Set();
   let m;
-  for (CHAIN_HEAD_RE.lastIndex = 0; (m = CHAIN_HEAD_RE.exec(text)); ) {
-    if (!m[1]) routers.add(chainTarget(text, m.index));
-    else if (routeShaped(text, m.index + m[0].length, closes) === 2) routers.add(m[1]);
-  }
+  for (CHAIN_HEAD_RE.lastIndex = 0; (m = CHAIN_HEAD_RE.exec(text)); ) if (!m[1]) routers.add(chainTarget(text, m.index));
   const router = (object) => object.startsWith("chain$") || routers.has(object);
   const shaped = (object, from) => {
     const s = routeShaped(text, from, closes);
