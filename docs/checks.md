@@ -211,9 +211,12 @@ parameter, a named result or a variable declared with a type is read by it: `req
 http.Handler`, or a named type declared in the project as one,
 `type Middleware func(http.Handler) http.Handler`. Of several names given values together,
 `authCallback, n := func(cfg Config) http.HandlerFunc {...}, 1`, each is given its own. A comment in the parameters, or a declaration in a comment, is not read. A call to a function
-not declared in the project counts, unless its name begins `new` or `make`
-(`handlers.NewAuthHandler(db)`): that is read as making the handler, so `middleware.NewAuth(h)`,
-imported, is reported open.
+not declared in the project counts only where its own name, not its package's, checks,
+authenticates or wraps (`auth.Required(h)`, `authmw.RequireAuth(h)`, `jwtauth.Authenticator(h)`,
+`auth.Middleware(h)`), and never where it begins `new` or `make` (`handlers.NewAuthHandler(db)`):
+otherwise it is read as making the handler, so `auth.CallbackHandler(cfg)`, `oauth.Handler(cfg)` and
+`middleware.NewAuth(h)`, imported, are reported open. A `ServeHTTP` taken from a call's result,
+`auth.Middleware(h).ServeHTTP`, is the handler the call returns, and the call is read as above.
 `http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
 
 A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,

@@ -2081,7 +2081,10 @@ is read this way too where it is declared, so a declared `NewAuthMiddleware(next
 counts. A variable declared in a function's body, or in a `case` of a switch, is declared there
 only, a parameter or a named result, `requireAuth func(Config) http.HandlerFunc`, is read by its type, and a call to a
 function from outside the project whose name begins `new` or `make`, `handlers.NewAuthHandler(db)` or
-`middleware.NewAuth(h)`, is read as making the handler, so those routes are now reported open. In Echo, chi and gorilla/mux, a `Use` that appears only in a
+`middleware.NewAuth(h)`, is read as making the handler, and so is one whose own name does not check,
+authenticate or wrap, whatever its package, `auth.CallbackHandler(cfg)` or `oauth.Handler(cfg)`, so
+those routes are now reported open; `auth.Middleware(h).ServeHTTP` now counts as `auth.Middleware(h)`
+does. In Echo, chi and gorilla/mux, a `Use` that appears only in a
 string, `log.Print("r.Use(AuthMiddleware)")`, no longer counts either. Names in lower case now count:
 `r.Use(jwtMiddleware.MiddlewareFunc())`, `r.Use(jwtauth.Verifier(ta))`, `r.Use(authMiddleware)`.
 A JWT counts like a token, with a word that checks it or `middleware`, or as `JWT`; a package named
