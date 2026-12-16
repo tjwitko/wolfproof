@@ -178,7 +178,8 @@ A middleware written in place as a conditional expression (`(req, res, next) => 
 ? next() : res.sendStatus(401)`) is not read as a check, and its route is reported open.
 
 In Go, a route's own middleware is read from its registration call: the arguments after its path, as
-far as the call's closing parenthesis, over as many lines as the call takes
+far as the call's closing parenthesis, over as many lines as the call takes; a call that is never
+closed is read to its line's end, or to the next route's call on that line
 (`http.Handle("/x", requireAuth(h))`, gin's `r.GET("/x", AuthRequired(), h)`, echo's
 `e.GET("/x", h, requireAuth)`). Nothing after the call is the route's: not the next route's
 middleware, not a handler declared below it. Comments and the contents of strings are not read, so
@@ -186,6 +187,111 @@ middleware, not a handler declared below it. Comments and the contents of string
 passed as the handler is judged by the [rule for checks inside the handler](#authentication-checked-inside-the-handler),
 not read for a name. A group's middleware written after the group's routes
 (`m.Group("/x", func() {...}, reqToken())`) is not read.
+
+The handler is not middleware, whatever its name: `http.HandleFunc("/x", deleteAuthTokens)` and
+gin's `r.GET("/x", authCallback)` name none. Gin runs a route's arguments in the order they are
+written, and the last is the handler, so only what is written before it counts: in
+`r.DELETE("/x", remove, AuthRequired())` the check runs after the work. Echo's handler is the first
+argument after the path, and the middleware after it wraps it. net/http, chi and gorilla/mux take one
+handler, which may be wrapped: in `requireAuth(h)` the wrapper counts and `h` does not. Only a name
+that is called on something counts there, `requireAuth(h)` or `requireAuth()(h)`. A name handed to
+a wrapper is a value, the handler or not (`opts` in `logging(authCallback, opts)`, and
+`Config{Wrap: requireAuth}`), and so is a call with no arguments, alone (`newAuthHandler()`) or
+handed on (`withLog(newAuthCallback())`, `chain(requireAuth(), h)`): none of them is read. A call
+whose result a method is taken from is that method's receiver (`authAPI(db).Delete`) and is not
+read, unless what the call returns is called on the handler (`newAuthMiddleware(cfg)(h)`). Where a
+called function is declared in the project, with `func` or as a variable given a `func` literal
+(`var authCallback = func(cfg Config) ...`), it counts only when one of its parameters is an
+`http.Handler`, an `http.HandlerFunc` or a `func(http.ResponseWriter, *http.Request)`, whatever it
+is called: `authCallback(cfg)`, declared `func authCallback(cfg Config) http.HandlerFunc`, makes the
+handler and is not read, and `NewAuthMiddleware(h)`, declared
+`func NewAuthMiddleware(next http.Handler) http.Handler`, counts. A variable declared in a function's
+body, with `:=` or `var`, or as one of its parameters or named results, is that function's own: it is the declaration
+only for a call in the same block, and a `case` or `default` clause is a block of its own. A
+parameter, a named result or a variable declared with a type is read by it: `requireAuth func(http.Handler)
+http.Handler`, or a named type declared in the project as one,
+`type Middleware func(http.Handler) http.Handler`. Of several names given values together,
+`authCallback, n := func(cfg Config) http.HandlerFunc {...}, 1`, each is given its own. A comment in the parameters, or a declaration in a comment, is not read. A call to a function
+not declared in the project counts only where its own name, not its package's, ends in an
+authentication word or holds one that checks, `middleware` or `wrap` (`middleware.BasicAuth(h)`,
+`authmw.RequireAuth(h)`, `jwtauth.Authenticator(h)`, `auth.Required(h)`, `auth.Middleware(h)`), and
+never where it begins `new` or `make` (`handlers.NewAuthHandler(db)`): otherwise it is read as making
+the handler, so `auth.CallbackHandler(cfg)`, `oauth.Handler(cfg)`, `api.AuthHandler(db)`,
+`handlers.OAuthCallback(cfg)`, an undeclared `authCallback(cfg)` and `middleware.NewAuth(h)`,
+imported, are reported open. A `ServeHTTP` taken from a call's result,
+`auth.Middleware(h).ServeHTTP`, is the handler the call returns, and the call is read as above.
+`http.Handle` and `http.HandleFunc` are read this way in a Gin or Echo file too.
+A wrapper around a Gin or Echo handler is read the same way, Gin's handler being the last argument
+and Echo's the first: `r.GET("/x", requireAuth(handler))`, `e.DELETE("/x", authWrap(h))`, where a
+declared wrapper takes a `gin.HandlerFunc` or an `echo.HandlerFunc`. In Gin, where a name comes
+before the last argument, that name may be the handler and the last argument run after it. So the
+last argument wraps the handler only where it is handed a function, or a variable given a `func`
+literal, declared in the project with a `*gin.Context` parameter: `r.GET("/x", logger,
+requireAuth(handler))` counts, and `r.DELETE("/x", remove, AuthRequired(cfg))` does not. Where
+nothing in the project declares what it is handed, it is read as running after the handler.
+
+A route's own middleware, a `Use`, or a gin `Group` names authentication by a word of a name: `auth`,
+`authn`, `authz` or `authed`, or a word that begins `authenticat` or `authoriz` or ends in `auth`,
+in any case. So `AuthRequired()`, `gin.BasicAuth(...)`, `jwtauth.Verifier(...)`, `oauth.Middleware()`
+and `jwtMiddleware.MiddlewareFunc()` count, and `AuthorHeaders()`, `ListAuthors()` and
+`limiter.TokenBucket()` do not. The word counts in the name that runs, the chain's last. A
+package, value or field before it counts only where that name checks, is middleware or
+`WithConfig`, or says nothing of its own (`New`, `Handler`, `Handle`, `HandlerFunc`, `Wrap`):
+`auth.Required()`, `oauth.Middleware()`, `auth.New(cfg)` and `s.Auth.Handler` count, and
+`auth.RequestLogger()`, `authz.Audit()`, `auth.RateLimit()` and `webAuth.AllowBasic` do not. A token or an identity counts only with a word that checks it, in the
+same name: `VerifyToken()`, `TokenRequired()`, `BearerToken`, `VerifyIdentity()`; not `CSRFToken()`
+or `IdentityHeaders()`, and not a CSRF or rate-limit token, whose name holds `csrf`, `xsrf`,
+`bucket`, `rate` or `limit` (`ValidateCSRFToken()`, `csrf.RequireToken()`, `CheckRateLimitToken()`).
+A JWT counts with a word that checks it or `middleware`, in the same name (`VerifyJWT()`,
+`jwtMiddleware.MiddlewareFunc()`), or as a name that is `JWT` or `JWTWithConfig`
+(`middleware.JWT(key)`, `middleware.JWTWithConfig(cfg)`). A package named in lower case beginning or
+ending with `jwt` counts only where the chain's last name checks, is middleware or is `WithConfig`
+(`echojwt.WithConfig(cfg)`, `appjwt.Verify()`); not `jwtutil.Verifier(key).Logger()`, nor `jwtLogger()`, `RedactJWT()`,
+`middleware.StripJWT()`, `jwtutil.LogClaims()` or `appjwt.Logger()`. An API key counts as a token
+does, with a word that checks it: `requireAPIKey(h)`, `ValidateAPIKey()`; not `APIKeyMiddleware()`
+or a bare `apiKey`. A name also counts where its last two words, an `In` aside, are `require` or
+`ensure` and who it requires (`user`, `login`, `logged`, `signed`, `principal` or `bearer`), or who
+and then `Required`: `requireUser(h)`, `ensureLoggedIn(h)`, `RequireSignedIn()`,
+`RequirePrincipal()`, `LoginRequired()`, `SignedInRequired()`. Not `RequiredUser()` or
+`loadRequiredUser(h)`, where `Required` describes who, not `RequireUserAgent()`, nor
+`MustLoadUser()` or `MustLogin()`, Go's `Must` being a panic rather than a check. A name holding
+`no`, `not`, `skip`, `allow`, `optional`, `without`, `bypass`, `disable` or `except` gets neither
+this credit nor the API key's: `NoLoginRequired()`, `SkipLoginRequired()`, `SkipAPIKeyCheck()`,
+`BypassRequireUser(h)`. A name that only
+loads or names the caller, `currentUser(h)`, `identity.Middleware()`, `WithPrincipal(h)` or
+`passport.Initialize()`, does not count, nor does one that guards or protects without saying from
+what, `Guard(h)` or `csrf.Protect(key)`, nor `BearerMiddleware()` or a bare `accessToken`.
+Only the middleware's own name is read, not what is in its brackets, which configures it:
+`Logger(authLogger)` and `cors.New(cors.Config{...})` do not count, whatever they are handed, and
+nor does `Wrap(authMiddleware)`. A `Use` in a comment or a string is not read.
+
+Gin copies a router's middleware into a route when the route is registered, and into a group when
+the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
+and for the routes of a group made from `r` after it (`api := r.Group("/api")`), and not for a route
+registered before it, a group made before it, or another router. A group made with authentication
+(`r.Group("/api", AuthRequired())`) covers its routes, and so does one given authentication by a
+`Use` as it is made (`api := r.Group("/api").Use(AuthRequired())`), which does not cover the routes on
+`r`. Each argument of a `Use` is read, so `r.Use(gin.Logger(), AuthRequired())` counts. Where the routes are registered in a function
+the router is passed to (`func Register(g *gin.RouterGroup)`, or a method of a server struct whose
+field holds the router), they count as covered when every call of that function that is found is
+made after the router's authentication; where the router is one a function returns
+(`r := setupRouter()`), when it is covered at each of that function's returns. A function the router
+is handed to before the route (`addAuth(r)`) covers it when it calls `Use` with authentication on
+that router, itself or through a function it hands the router on to, and a `func` literal given a
+name (`setup := func(e *gin.Engine) {...}`) is read as a function. A deferred call runs after the
+routes, so `defer r.Use(AuthRequired())` covers nothing. A `Use` counts only where it runs whenever
+the route is registered: one inside an `if`, a loop, a `case` of a `switch` or `select`, or a
+goroutine (`go r.Use(...)` too) that the route is outside covers nothing after that block, and nor
+does a helper that may return before its `Use`. A bare `{ }` block, or a `func` literal called where
+it is written, runs in line. A router declared inside one (`r := gin.New()`, `var r ...`), or the
+literal's own parameter, is another router, so its `Use` covers no route on the router outside; a
+parameter handed a router (`func(e *gin.Engine) {...}(r)`) is that router. A group made again inside such a block
+(`api = r.Group("/api", AuthRequired())`) may or may not have been, so only a `Use` after it counts.
+Names assigned together (`admin, api := r.Group(...), r.Group(...)`, `r, err := setupRouter()`) are
+each read with their own value or result, and a function that returns a router counts only when
+every `return` in it returns one that is covered. A route with no such call found is not
+covered, and nor is a route on a package-level router whose `Use` is in `init()`. The finding names the file and line of the middleware that covers each
+route.
 
 A Fastify route loaded by `@fastify/autoload` with `autoHooks: true` counts as protected by an
 `onRequest`, `preParsing`, `preValidation` or `preHandler` hook in the `autohooks` file of its

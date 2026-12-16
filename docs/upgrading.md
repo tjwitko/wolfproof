@@ -2045,6 +2045,93 @@ check, and a header read or a signature check only in a trailing comment
 (`if !isAdmin(r) { // was: r.Header.Get("Authorization")`) no longer counts either. No calibration
 route reads differently for any of these.
 
+### After v1.23.3
+
+**After v1.23.3: a Go route's handler is not read as its middleware, and gin's middleware counts only
+where gin runs it before the handler.** A handler whose name held an authentication word protected
+its own route: `http.HandleFunc("/x", deleteAuthTokens)`, gin's `r.GET("/x", authCallback)`. The
+handler argument is now left out of the route's middleware: gin's last argument, Echo's first after
+the path, and for net/http, chi and gorilla/mux every name in the handler argument that is not
+called on something, so `requireAuth(h)` still counts and `withLog(newAuthCallback())`,
+`logging(authCallback, opts)` and `chain(requireAuth(), h)` do not, in a gin or Echo file too. Nor
+does a handler a constructor makes, `http.Handle("/x", newAuthHandler(db))`, or a method of a call's
+result, chi's `r.Delete("/x", authAPI(db).Delete)`. Gin runs a route's arguments in order, so middleware written after its handler,
+`r.DELETE("/x", remove, AuthRequired())`, no longer counts. And gin's `r.Use(...)` counts only for the
+routes registered on that router after it, and the groups made from it after it, as gin applies it;
+a route registered before it, or on another router or group, is now reported open. A route in a
+function the router is passed to counts when every call of it found is made after the authentication,
+and a helper the router is handed to before the route counts when it applies authentication to it.
+A deferred `Use` covers nothing, since it runs after the routes are registered, and nor does a `Use`
+inside an `if`, a loop, a `switch` or `select` case, or a goroutine that the route is outside: such
+routes are now reported open. So is a route on a router a function returns when one of its returns
+gives a router without authentication, and one on a router whose `Use` is on another router of the
+same name, declared again in a `{ }` block or a `func` literal, or that literal's parameter.
+A Go `Use` names authentication by whole words of a name, so `r.Use(AuthorHeaders())`,
+`r.Use(ListAuthors())`, `r.Use(limiter.TokenBucket())` and `r.Use(IdentityHeaders())` no longer
+protect a router, in Echo, chi and gorilla/mux too, and a token or an identity counts only with a word
+that checks it (`VerifyToken()`, `TokenRequired()`) and is not a CSRF or rate-limit token
+(`ValidateCSRFToken()`, `CheckRateLimitToken()`). Only the middleware's own name is read, not its
+arguments, so `r.Use(Logger(authLogger))` and `r.Use(Wrap(authMiddleware))` do not count. A route's
+own middleware is read by the same words, so gin's `r.GET("/x", AuthorHeaders(), h)`,
+`r.GET("/x", rateLimitGuard, h)` and `r.GET("/x", protectFromCSRF(), h)` are now reported open. A
+call with arguments to a function declared in the project, with `func` or as a variable given a
+`func` literal, `http.HandleFunc("/x", authCallback(cfg))`, is read as making the handler, not as
+middleware, unless one of that function's parameters is a handler; a name beginning `New` or `make`
+is read this way too where it is declared, so a declared `NewAuthMiddleware(next http.Handler)` still
+counts. A variable declared in a function's body, or in a `case` of a switch, is declared there
+only, a parameter or a named result, `requireAuth func(Config) http.HandlerFunc`, is read by its type, and a call to a
+function from outside the project whose name begins `new` or `make`, `handlers.NewAuthHandler(db)` or
+`middleware.NewAuth(h)`, is read as making the handler, and so is one whose own name neither ends in
+an authentication word nor holds one that checks, `middleware` or `wrap`, whatever its package:
+`auth.CallbackHandler(cfg)`, `oauth.Handler(cfg)`, `api.AuthHandler(db)` or `authCallback(cfg)`, so
+those routes are now reported open; `auth.Middleware(h).ServeHTTP` now counts as `auth.Middleware(h)`
+does. In Echo, chi and gorilla/mux, a `Use` that appears only in a
+string, `log.Print("r.Use(AuthMiddleware)")`, no longer counts either. Names in lower case now count:
+`r.Use(jwtMiddleware.MiddlewareFunc())`, `r.Use(jwtauth.Verifier(ta))`, `r.Use(authMiddleware)`.
+A JWT counts like a token, with a word that checks it or `middleware`, or as `JWT`; a package named
+for one counts only where the chain ends in such a name, so `r.Use(jwtLogger())`, `r.Use(RedactJWT())` and
+`r.Use(jwtutil.LogClaims())` are reported open.
+A net/http, chi or gorilla/mux route's wrapper was credited by any name holding a word from a list
+(`currentUser`, `identity`, `principal`, `guard`, `protect`, `apiKey`, `bearer`, `passport` and
+others), and is now read by the same words as a `Use`. `requireUser(h)`, `ensureLoggedIn(h)` and
+`requireAPIKey(h)` still count, and now in a gin or chi `Use` too, with `LoginRequired()`,
+`SignedInRequired()` and `RequireSignedIn()`; not `RequiredUser()` or `loadRequiredUser()`, and not
+a name that turns the requirement off, `NoLoginRequired()` or `SkipLoginRequired()`. So
+`SkipAPIKeyCheck(h)`, `NoAPIKeyCheck(h)`, `BypassRequireUser(h)` and `DisableRequireUser(h)`, which
+were credited by the list, are now reported open. By intent, these are now reported open, since none says that a request without
+a signed-in caller is refused: `currentUser(h)`, `identity.Middleware()(h)`, `WithPrincipal(h)`,
+`passport.Initialize()`, `Guard(h)`, `Protect(h)`, `csrf.Protect(key)(h)`, `APIKeyMiddleware(h)`,
+`BearerMiddleware(h)`, and a bare `apiKey(h)` or `accessToken(h)`. A gin or chi `Use` of
+`VerifyEmail()` or a bare `accessToken` no longer counts either.
+A Gin route's own middleware was credited by any authentication word in the call, and a `Use` by a
+capitalised `Auth` anywhere in it. Now the word counts in the name that runs: a package, value or
+field named for authentication counts only where the name after it checks, is middleware or
+`WithConfig`, or is `New`, `Handler`, `Handle`, `HandlerFunc` or `Wrap`. So `auth.RateLimit()` and
+`webAuth.AllowBasic` in a Gin route, and `s.AuthService.Logger` in a `Use`, are reported open; in
+gitea, four public routes given `webAuth.AllowBasic`, `GET /{username}`, `GET
+/{username}/{reponame}` and the branch RSS and Atom feeds, are reported open where they were
+credited. `auth.New(cfg)`, `auth.Handler` and `auth.Middleware()` now count in a gin or chi `Use`
+too. A wrapper around a Gin or Echo handler still counts, `r.GET("/x", requireAuth(handler))`,
+`e.DELETE("/x", authWrap(h))`. After a name, `r.GET("/x", logger, requireAuth(handler))`, it
+counts only where what it is handed is declared in the project as a gin handler; where it is not,
+the call is read as middleware after the handler and the route is reported open, as is
+`r.DELETE("/x", remove, AuthRequired(cfg))`, both of which were credited.
+A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
+and so does a gin `Use` that names authentication after other middleware in the same call,
+`r.Use(gin.Logger(), AuthRequired())`; both were reported open. A group given authentication by a
+`Use` as it is made, `api := r.Group("/api").Use(AuthRequired())`, still counts for the routes on
+`api`, and no longer for those on `r`. A gin route covered this way names the
+file and line of that middleware. Echo, chi and gorilla/mux apply
+a router's `Use` to every route whenever it is called, and are read as before. A route call that
+is never closed is read to its line's end as before, but no further than the next route's call on
+that line, so `r.Delete("/x", r.Delete("/y", requireAuth(h)` credits `/y` and not `/x`. On the calibration
+projects only gitea moves: 741 to 799 of 823 routes open, still blocked as before. Of the 58, 40 were
+credited only by the name of their handler, such as `auth.SignIn`, `admin.DeleteAuthSource` and
+`repo.ActivityAuthors`; 14 by a word in what the route was handed that is not authentication,
+such as `crossOriginProtect`, scope constants from `auth_model` and form types such as
+`forms.TwoFactorScratchAuthForm`; and 4 by `webAuth.AllowBasic`, which lets Basic credentials
+through and checks nothing. No calibration project uses gin.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { jsImportFrom, jsMethods, jsOwnDefinitionPattern } from "./handler-names.mjs";
+import { goResolve, jsImportFrom, jsMethods, jsOwnDefinitionPattern } from "./handler-names.mjs";
 
 // How the import statements were read before, as it was written.
 function oldImportFrom(text) {
@@ -178,4 +178,77 @@ test("a handler's name is resolved in time that grows with the length of the tex
       rmSync(dir, { recursive: true });
     }
   }
+});
+
+// A Go function is found where a search of its package, file by file, first finds it, from one
+// index of the package's declarations a view of its files; and so is a variable given a func literal.
+test("a Go name resolves to its first declaration in the package, in the view asked for", () => {
+  const go = (rel, text) => ({ rel, text: `package main\n\nimport "net/http"\n\n${text}` });
+  const blank = (f) => f.text.replace(/\/\/[^\n]*/g, (c) => " ".repeat(c.length));
+  const at = (found) => found && `${found.file.rel}:${found.file.text.slice(found.at, found.end)}`;
+  // Two files of one package, for two build tags.
+  const tagged = [go("auth_linux.go", "func requireAuth(next http.Handler) http.Handler { return next }\n"), go("auth_other.go", "func requireAuth(cfg Config) http.Handler { return nil }\n")];
+  assert.equal(at(goResolve("requireAuth", null, tagged[1], tagged)), "auth_linux.go:func requireAuth(");
+  // A variable given a func literal, then given another.
+  const literals = [go("cb.go", "var authCallback = func(cfg Config) http.HandlerFunc { return nil }\n\nfunc init() {\n\tauthCallback = func(next http.Handler) http.HandlerFunc { return nil }\n}\n")];
+  assert.equal(at(goResolve("authCallback", null, literals[0], literals, { literals: true })), "cb.go:var authCallback = func(");
+  assert.equal(goResolve("authCallback", null, literals[0], literals), null);
+  // The same files read with their comments and without: each view has its own index.
+  const commented = [go("mw.go", "// func requireAuth(cfg Config) http.Handler\nfunc requireAuth(next http.Handler) http.Handler { return next }\n")];
+  const raw = goResolve("requireAuth", null, commented[0], commented);
+  const masked = goResolve("requireAuth", null, commented[0], commented, { view: blank });
+  assert.ok(masked.at > raw.at, `${raw.at} ${masked.at}`);
+  assert.equal(goResolve("requireAuth", null, commented[0], commented).at, raw.at);
+});
+
+test("a Go variable given a func literal in a block is declared only in that block", () => {
+  const text =
+    'package main\n\nimport "net/http"\n\nvar requireAuth func(http.Handler) http.Handler\n\n' +
+    "func init() {\n\trequireAuth = func(next http.Handler) http.Handler { return next }\n}\n\n" +
+    "func other() {\n\tvar authCallback func(http.Handler) http.Handler\n\tauthCallback = func(next http.Handler) http.Handler { return next }\n}\n\n" +
+    "func main() {\n\tauthCallback := func(cfg Config) http.HandlerFunc { return nil }\n\tif debug {\n\t\tauthCallback := func(next http.Handler) http.Handler { return next }\n\t\t_ = 1 // in\n\t}\n\t_ = 2 // out\n}\n// end\n";
+  const f = { rel: "main.go", text };
+  const files = [f];
+  const resolve = (name, mark) => {
+    const found = goResolve(name, null, f, files, { literals: true, at: mark === undefined ? undefined : text.indexOf(mark) });
+    return found && text.slice(found.at, found.end).replace(/\s+/g, " ") + " " + text.slice(found.end, text.indexOf(")", found.end));
+  };
+  assert.equal(resolve("authCallback", "// in"), "authCallback := func( next http.Handler");
+  assert.equal(resolve("authCallback", "// out"), "authCallback := func( cfg Config");
+  // Not in main, nor anywhere without a place: `other`'s is assigned to its own variable.
+  assert.equal(resolve("authCallback", "// end"), null);
+  assert.equal(resolve("authCallback"), null);
+  // A package variable is read by its type, where it has one.
+  assert.equal(resolve("requireAuth", "// end"), "var requireAuth func( http.Handler");
+});
+
+test("a Go name's declaration is the one in its own block: a clause, a parameter or named result, one of several names", () => {
+  const text =
+    'package main\n\nimport "net/http"\n\ntype Middleware func(next http.Handler) http.Handler\n\nvar cb, n = func(cfg Config) http.HandlerFunc { return nil }, 1\n\nvar pkgMw Middleware\n\n' +
+    "func init() {\n\tlater, m = func(next http.Handler) http.Handler { return next }, 1\n}\n\n" +
+    "func main() {\n\tswitch mode {\n\tcase 1:\n\t\tmw := func(next http.Handler) http.Handler { return next }\n\t\t_ = 1 // case\n\tdefault:\n\t\t_ = 2 // default\n\t}\n" +
+    "\ta, b := 1, func(cfg Config) http.HandlerFunc { return nil }\n\t_ = 3 // pair\n\tc := func() func(http.Handler) http.Handler { return nil }()\n\t_ = 4 // called\n}\n\n" +
+    "func (s *S) setup(x, mw func(Config) http.HandlerFunc, m Middleware) {\n\t_ = 5 // params\n}\n\n" +
+    "func build() (r, mw2 func(Config) http.HandlerFunc, err error) {\n\t_ = 6 // results\n\treturn\n}\n";
+  const f = { rel: "main.go", text };
+  const files = [f];
+  const resolve = (name, mark) => {
+    const found = goResolve(name, null, f, files, { literals: true, at: text.indexOf(mark) });
+    return found && text.slice(found.at, found.end).replace(/\s+/g, " ") + " " + text.slice(found.end, text.indexOf(")", found.end));
+  };
+  assert.equal(resolve("mw", "// case"), "mw := func( next http.Handler");
+  assert.equal(resolve("mw", "// default"), null);
+  assert.equal(resolve("b", "// pair"), "b := 1, func( cfg Config");
+  assert.equal(resolve("a", "// pair"), null);
+  assert.equal(resolve("c", "// called"), null);
+  assert.equal(resolve("cb", "// pair"), "var cb, n = func( cfg Config");
+  assert.equal(resolve("later", "// pair"), "later, m = func( next http.Handler");
+  assert.equal(resolve("m", "// pair"), null);
+  assert.equal(resolve("pkgMw", "// pair"), "type Middleware func( next http.Handler");
+  assert.equal(resolve("mw", "// params"), "mw func( Config");
+  assert.equal(resolve("x", "// params"), "x, mw func( Config");
+  assert.equal(resolve("m", "// params"), "type Middleware func( next http.Handler");
+  assert.equal(resolve("mw2", "// results"), "mw2 func( Config");
+  assert.equal(resolve("r", "// results"), "r, mw2 func( Config");
+  assert.equal(resolve("mw2", "// params"), null);
 });
