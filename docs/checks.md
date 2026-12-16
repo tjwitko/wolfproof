@@ -156,8 +156,9 @@ chained after a router being made, `new Hono()`, `new Router()`, `express.Router
 Hono's builder form, `export const api = new Hono().use('*', bearerAuth(...)).get('/a', h)`, registers
 both on `api`, and a router made with no name is its own object. A route chained after a request,
 `api(getState).get('/x', {...})`, or after a call that is not a route, is not one. Koa's router names
-DELETE `del` too: `router.del('/u/:id', h)` is a DELETE route in a file that imports Koa, and `.del`
-is no route elsewhere. A comment or a regular expression in a
+DELETE `del` too: `router.del('/u/:id', h)` is a DELETE route in a file that imports Koa, and in a
+file that imports no framework in a project where one imports Koa, as the route files a Koa project
+hands its router to do. `.del` is no route elsewhere. A comment or a regular expression in a
 route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing. In JavaScript and
 TypeScript a comment is not code wherever it starts on its line: `setupRoutes(); // app.use(requireAuth)`
 registers nothing, and nor does a `.use` in a block comment opened after code, while a `//` in a

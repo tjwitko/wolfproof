@@ -725,6 +725,17 @@ function secondParameterIsNextIn(texts) {
   if (!projectsWhereItIs.has(texts)) projectsWhereItIs.set(texts, texts.some((t) => JS_SECOND_PARAMETER_IS_NEXT.test(t)));
   return projectsWhereItIs.get(texts);
 }
+// Koa's router names DELETE `del` too (@koa/router, koa-router); elsewhere `.del(` is not a route. It
+// is read so in a file that imports Koa, and in one that imports no framework in a project where a
+// file imports Koa: the route files a Koa project hands its router to.
+const JS_KOA_IMPORT = /(?:from\s*|require\s*\(\s*)(['"`])(?:koa|@koa\/[^'"`]+|koa-[\w-]+)\1/;
+const projectsWithKoa = new WeakMap();
+function koaIn(text, texts) {
+  if (JS_KOA_IMPORT.test(text)) return true;
+  if (JS_SECOND_PARAMETER_IS_NEXT.test(text) || JS_FRAMEWORKS.some(([, re]) => re.test(text))) return false;
+  if (!projectsWithKoa.has(texts)) projectsWithKoa.set(texts, texts.some((t) => JS_KOA_IMPORT.test(t)));
+  return projectsWithKoa.get(texts);
+}
 const projectFrameworks = new WeakMap();
 function frameworkIn(text, texts, known) {
   const named = (t) => known.filter(([, re]) => re.test(t)).map(([name]) => name);
@@ -851,8 +862,6 @@ const JS_ROUTE_RE =
   /\b(\w+)\s*\.\s*(get|post|put|patch|delete|del|all|head|options)\s*\(\s*(['"`])(\/[^'"`\n]*)\3\s*,/g;
 // A link of a chain (jsChainLinks) that is a route: a method and a path, then another argument.
 const JS_LINK_ROUTE_RE = /\s*\.\s*(get|post|put|patch|delete|del|all|head|options)\s*\(\s*(['"`])(\/[^'"`\n]*)\2\s*,/y;
-// Koa's router names DELETE `del` too (@koa/router, koa-router); elsewhere `.del(` is not a route.
-const JS_KOA_IMPORT = /(?:from\s*|require\s*\(\s*)(['"`])(?:koa|@koa\/[^'"`]+|koa-[\w-]+)\1/;
 
 // Fastify's object form: `.route({ method: METHOD, url: PATH, preHandler: auth })`. Written with
 // identifiers rather than literals for the reason given on the jsAdapter idiom below.
@@ -1609,7 +1618,7 @@ const jsAdapter = {
     const spans = jsStringSpans(text);
     const quoted = (index) => inSpans(spans, index);
 
-    const koa = JS_KOA_IMPORT.test(text);
+    const koa = koaIn(text, texts);
     // One route call: `m` matched from the call's name (or its link's `.`) to the comma after the path.
     const route = (m, object, verb, path) => {
       // Everything from the path to the end of the call is where route middleware lives. Bounded

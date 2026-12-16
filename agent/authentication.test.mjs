@@ -368,6 +368,21 @@ test("express: every method of a chained route is read, whatever its call holds"
 // with a path of its own, is a route on the same object, as is one chained after a router being
 // made: Hono's builder form, which its typed client needs. Koa's router names DELETE `del` too.
 // A request chained after a call that makes a client, or after a request, is not a route.
+// A Koa project's route files are often handed the router and import nothing themselves.
+test("Koa's del is a route in a file that imports Koa, or no framework in a project that does", () => {
+  const server = "const Koa = require('koa');\nconst Router = require('@koa/router');\nconst app = new Koa();\nconst router = new Router();\nrequire('./routes/items')(router);\napp.use(router.routes());\n";
+  const routeFile = "module.exports = (router) => {\n  router.del('/b', async (ctx) => {});\n  router.get('/i', async (ctx) => {}).del('/c', async (ctx) => {});\n};\n";
+  const got = (files) => routesOf(run(files, checkAuthentication));
+  assert.deepEqual(got({ "server.js": server, "routes/items.js": routeFile }), { "DELETE /b": null, "GET /i": null, "DELETE /c": null });
+  // No file imports Koa: a cache's `del` is no route.
+  assert.deepEqual(got({ "server.js": "const express = require('express');\nconst app = express();\napp.get('/a', list);\n", "lib/cache.js": "module.exports = (cache) => { cache.del('/k', done); };\n" }), {
+    "GET /a": null,
+  });
+  // A file that imports another framework is that framework's, in a project with Koa as well.
+  for (const other of ["const express = require('express');", "import { Hono } from 'hono';"])
+    assert.deepEqual(got({ "server.js": server, "routes/items.js": "module.exports = (router) => { router.get('/i', list); };\n", "legacy.js": other + "\napp.del('/x', h);\n" }), { "GET /i": null });
+});
+
 test("routes chained one after another, each with its own path, are each read", () => {
   const EXPRESS = "const express = require('express');\nconst app = express();\n";
   const HONO = "import { Hono } from 'hono';\n";
