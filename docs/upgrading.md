@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.23.3
+wolfproof 1.24.0
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.23.3
-- uses: tjwitko/wolfproof@v1.23.3
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.24.0
+- uses: tjwitko/wolfproof@v1.24.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.23.3
+npm install --save-dev github:tjwitko/wolfproof#v1.24.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -2045,7 +2045,7 @@ check, and a header read or a signature check only in a trailing comment
 (`if !isAdmin(r) { // was: r.Header.Get("Authorization")`) no longer counts either. No calibration
 route reads differently for any of these.
 
-### After v1.23.3
+### In v1.24.0
 
 Go route authentication is read much more closely: what a route is handed, in what order gin runs
 it, and which names say a request without a signed-in caller is refused. Verdicts move both ways:
@@ -2058,7 +2058,7 @@ is not authentication, such as `crossOriginProtect`, scope constants from `auth_
 types such as `forms.TwoFactorScratchAuthForm`; and 4 by `webAuth.AllowBasic`, which lets Basic
 credentials through and checks nothing. No calibration project uses gin.
 
-**After v1.23.3: a Go route's handler is not read as its middleware.** A handler whose name held an
+**In v1.24.0: a Go route's handler is not read as its middleware.** A handler whose name held an
 authentication word protected its own route: `http.HandleFunc("/x", deleteAuthTokens)`, gin's
 `r.GET("/x", authCallback)`. The handler argument is now left out of the route's middleware: gin's
 last argument, Echo's first after the path, and for net/http, chi and gorilla/mux every name in the
@@ -2067,7 +2067,7 @@ handler argument that is not called on something, so `requireAuth(h)` still coun
 a gin or Echo file too. Nor does a handler a constructor makes, `http.Handle("/x",
 newAuthHandler(db))`, or a method of a call's result, chi's `r.Delete("/x", authAPI(db).Delete)`.
 
-**After v1.23.3: gin's middleware counts only where gin runs it before the handler.** Gin runs a
+**In v1.24.0: gin's middleware counts only where gin runs it before the handler.** Gin runs a
 route's arguments in order, so middleware written after its handler, `r.DELETE("/x", remove,
 AuthRequired())`, no longer counts. And gin's `r.Use(...)` counts only for the routes registered on
 that router after it, and the groups made from it after it, as gin applies it; a route registered
@@ -2086,7 +2086,7 @@ AuthRequired())`; both were reported open. A group given authentication by a `Us
 for those on `r`. A gin route covered this way names the file and line of that middleware. Echo, chi
 and gorilla/mux apply a router's `Use` to every route whenever it is called, and are read as before.
 
-**After v1.23.3: a Go `Use` and a route's own middleware are read by whole words of the name that
+**In v1.24.0: a Go `Use` and a route's own middleware are read by whole words of the name that
 runs.** A Go `Use` names authentication by whole words of a name, so `r.Use(AuthorHeaders())`,
 `r.Use(ListAuthors())`, `r.Use(limiter.TokenBucket())` and `r.Use(IdentityHeaders())` no longer
 protect a router, in Echo, chi and gorilla/mux too, and a token or an identity counts only with a
@@ -2102,7 +2102,7 @@ checks it or `middleware`, or as `JWT`; a package named for one counts only wher
 such a name, so `r.Use(jwtLogger())`, `r.Use(RedactJWT())` and `r.Use(jwtutil.LogClaims())` are
 reported open.
 
-**After v1.23.3: a call that makes the handler is not read as middleware.** A call with arguments to
+**In v1.24.0: a call that makes the handler is not read as middleware.** A call with arguments to
 a function declared in the project, with `func` or as a variable given a `func` literal,
 `http.HandleFunc("/x", authCallback(cfg))`, is read as making the handler, not as middleware, unless
 one of that function's parameters is a handler; a name beginning `New` or `make` is read this way
@@ -2116,7 +2116,7 @@ one whose own name neither ends in an authentication word nor holds one that che
 `api.AuthHandler(db)` or `authCallback(cfg)`, so those routes are now reported open;
 `auth.Middleware(h).ServeHTTP` now counts as `auth.Middleware(h)` does.
 
-**After v1.23.3: a Go wrapper is read by the same words as a `Use`.** A net/http, chi or gorilla/mux
+**In v1.24.0: a Go wrapper is read by the same words as a `Use`.** A net/http, chi or gorilla/mux
 route's wrapper was credited by any name holding a word from a list (`currentUser`, `identity`,
 `principal`, `guard`, `protect`, `apiKey`, `bearer`, `passport` and others), and is now read by the
 same words as a `Use`. `requireUser(h)`, `ensureLoggedIn(h)` and `requireAPIKey(h)` still count, and
@@ -2130,7 +2130,7 @@ signed-in caller is refused: `currentUser(h)`, `identity.Middleware()(h)`, `With
 `BearerMiddleware(h)`, and a bare `apiKey(h)` or `accessToken(h)`. A gin or chi `Use` of
 `VerifyEmail()` or a bare `accessToken` no longer counts either.
 
-**After v1.23.3: a name before the one that runs counts only with it, and a wrapper around a Gin or
+**In v1.24.0: a name before the one that runs counts only with it, and a wrapper around a Gin or
 Echo handler counts.** A Gin route's own middleware was credited by any authentication word in the
 call, and a `Use` by a capitalised `Auth` anywhere in it. Now the word counts in the name that runs:
 a package, value or field named for authentication counts only where the name after it checks, is
@@ -2145,7 +2145,7 @@ only where what it is handed is declared in the project as a gin handler; where 
 is read as middleware after the handler and the route is reported open, as is `r.DELETE("/x",
 remove, AuthRequired(cfg))`, both of which were credited.
 
-**After v1.23.3: an unclosed Go route call stops at the next route on its line.** A route call that
+**In v1.24.0: an unclosed Go route call stops at the next route on its line.** A route call that
 is never closed is read to its line's end as before, but no further than the next route's call on
 that line, so `r.Delete("/x", r.Delete("/y", requireAuth(h)` credits `/y` and not `/x`.
 

@@ -3350,7 +3350,7 @@ judged by what its body does, by the rule for checks inside a handler, in gin's 
 net/http's. Both reproductions read `/x` as open. On the calibration projects only gitea moves,
 706 to 741 of 823 routes open, blocked before and after; the upgrade note says why.
 
-### 58. A Go route's handler counted as its middleware, and gin middleware counted where gin does not run it first — fixed after v1.23.3
+### 58. A Go route's handler counted as its middleware, and gin middleware counted where gin does not run it first — fixed in v1.24.0
 
 A Go route's middleware was read from everything in the route call, the handler included, so a
 handler whose name held an authentication word protected its own route. Gin runs a route's
