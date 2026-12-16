@@ -148,7 +148,16 @@ and the end of its call, never from the line after it. In Express's chained form
 `router.route(path).get(...).post(...)`, each method's call is read to its own closing parenthesis,
 whatever its arguments hold, and each method is judged by what its own call names; `.head` and
 `.options` are methods there as `.get` is. A call that never closes is judged from its first lines
-and ends the chain. A comment or a regular expression in a
+and ends the chain. A route call, a `.use` and Hono's `.route(path, sub)` return their app or
+router in Express, Koa and Hono, so what is chained after one is registered on the same object:
+`app.get('/a', list).delete('/u/:id', remove)` is two routes on `app`, and
+`app.get('/a', list).use(requireAuth).delete('/b', remove)` covers `/b` and not `/a`. So is what is
+chained after a router being made, `new Hono()`, `new Router()`, `express.Router()` or `Router()`:
+Hono's builder form, `export const api = new Hono().use('*', bearerAuth(...)).get('/a', h)`, registers
+both on `api`, and a router made with no name is its own object. A route chained after a request,
+`api(getState).get('/x', {...})`, or after a call that is not a route, is not one. Koa's router names
+DELETE `del` too: `router.del('/u/:id', h)` is a DELETE route in a file that imports Koa, and `.del`
+is no route elsewhere. A comment or a regular expression in a
 route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing. In JavaScript and
 TypeScript a comment is not code wherever it starts on its line: `setupRoutes(); // app.use(requireAuth)`
 registers nothing, and nor does a `.use` in a block comment opened after code, while a `//` in a

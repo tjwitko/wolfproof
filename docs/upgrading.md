@@ -2132,6 +2132,17 @@ such as `crossOriginProtect`, scope constants from `auth_model` and form types s
 `forms.TwoFactorScratchAuthForm`; and 4 by `webAuth.AllowBasic`, which lets Basic credentials
 through and checks nothing. No calibration project uses gin.
 
+**After v1.23.3: a JavaScript route chained after another, each with its own path, is read, and so
+is Koa's `router.del`.** A route call returns its app or router in Express, Koa and Hono, but only
+the first route of `app.get('/a', h).delete('/u/:id', h2)` was read, and none of Hono's builder form,
+`const app = new Hono().get('/a', h).delete('/u/:id', h2)`, which Hono's typed client needs; Koa's
+`router.del(path, h)` was not read as a route. These routes are now reported, open where nothing
+covers them, so a project can find routes, and open ones, it was not told of before. A `.use`
+chained among them covers the routes chained after it, on the same object, and a router made as a
+chain is placed where it is mounted, as one built a call at a time is. On the calibration projects
+only hono-examples moves: 38 to 42 routes, the four of its Stytch example's API, each covered by its
+own `Consumer.authenticateSession...()` middleware, so 37 stay open and its verdict holds.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

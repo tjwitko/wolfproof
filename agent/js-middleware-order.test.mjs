@@ -9,7 +9,7 @@ import path from "path";
 import { spawnSync } from "child_process";
 
 import { checkAuthentication } from "./authentication.mjs";
-import { jsCodeOnly, middlewareIndex, normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
+import { bracketCloses, jsChainLinks, jsCodeOnly, middlewareIndex, normalPrefix, prefixCovers, splitArgs } from "./js-middleware-order.mjs";
 
 /** Each route as "METHOD /path" -> what protects it, or null. */
 function credits(files) {
@@ -328,6 +328,78 @@ test("Hono: a sub-app attached with app.route is placed where it is attached, un
   });
   assert.deepEqual(credits({ "index.ts": app(["app.use('/admin/*', bearerAuth({ token: process.env.T }));", "app.route('/books', books);"]), "books.ts": sub }), {
     "GET /list": null,
+  });
+});
+
+// Each link of a chain, on the object it is registered on: the name a router being made is given,
+// past a type; none where it is compared or handed on, and then where it is made.
+test("jsChainLinks reads each link on the object its chain begins with", () => {
+  const links = (text) => jsChainLinks(text).map((l) => [l.object, l.method, l.args]);
+  assert.deepEqual(links("app.get('/a', h).delete('/u', h2).listen(3);"), [["app", "delete", "'/u', h2"], ["app", "listen", "3"]]);
+  assert.deepEqual(links("export const api: Hono<Env> = new Hono<{ Bindings: Env }>()\n  .get('/t', a)"), [["api", "get", "'/t', a"]]);
+  assert.deepEqual(links("const { Router } = require('express');\nconst router = Router().get('/a', h);"), [["router", "get", "'/a', h"]]);
+  assert.deepEqual(links("let r = express.Router().get('/a', h);"), [["r", "get", "'/a', h"]]);
+  assert.deepEqual(links("if (x == new Hono().get('/a', h)) {}"), [["chain$9", "get", "'/a', h"]]);
+  assert.deepEqual(links("f(new Hono().get('/a', h));"), [["chain$2", "get", "'/a', h"]]);
+  // A bracket in a regular expression literal or a string does not close the call it is in.
+  assert.deepEqual(links("app.get('/a', (q) => /\\(/.test(q)).post('/b', h);"), [["app", "post", "'/b', h"]]);
+  assert.deepEqual(links("app.get('/a', ')').post('/b', h);"), [["app", "post", "'/b', h"]]);
+  // A link that never closes is the last; its first lines are its arguments.
+  assert.deepEqual(links("app.get('/a', h).delete('/b', x\n.post('/c', y)"), [["app", "delete", "'/b', x\n.post('/c', y)"]]);
+  assert.deepEqual(links("app.get('/a', h"), []);
+  assert.deepEqual([...bracketCloses("a(b[c], {d}); x = /(/; y = ')'; f()")], [[3, 5], [8, 10], [1, 11], [33, 34]]);
+});
+
+// A `.use` chained after a route, a `.use` or a router being made is registered on that object
+// where it is written, so it covers the routes chained after it and not those before.
+test("a use chained among routes covers the routes after it, on the same object", () => {
+  const ex = (line) => "const express = require('express');\nconst app = express();\n" + REQUIRE_AUTH + line + "\n";
+  assert.deepEqual(credits({ "server.js": ex("app.get('/a', list).use(requireAuth).delete('/b', remove);") }), { "GET /a": null, "DELETE /b": before("server.js:4") });
+  assert.deepEqual(credits({ "server.js": ex("app.delete('/b', remove).use(requireAuth);") }), { "DELETE /b": null });
+  assert.deepEqual(credits({ "server.js": ex("app.use(requireAuth).delete('/b', remove);") }), { "DELETE /b": before("server.js:4") });
+  const hono = (body) => "import { Hono } from 'hono';\nimport { bearerAuth } from 'hono/bearer-auth';\n" + body + "\n";
+  assert.deepEqual(
+    credits({ "index.ts": hono("const app = new Hono()\n  .use('*', bearerAuth({ token: process.env.T }))\n  .delete('/u/:id', (c) => c.text('ok'));\nexport default app;") }),
+    { "DELETE /u/:id": before("index.ts:4") }
+  );
+  assert.deepEqual(
+    credits({
+      "index.ts": hono(
+        "const app = new Hono()\n  .get('/a', (c) => c.text('ok'))\n  .use('/api/*', bearerAuth({ token: process.env.T }))\n  .delete('/api/x', (c) => c.text('ok'))\n  .delete('/b', (c) => c.text('ok'));\nexport default app;"
+      ),
+    }),
+    { "GET /a": null, "DELETE /api/x": before("index.ts:5"), "DELETE /b": null }
+  );
+  // A router made and never named: what its own chain registers still covers its routes.
+  assert.deepEqual(credits({ "index.ts": hono("export default new Hono()\n  .use('*', bearerAuth({ token: process.env.T }))\n  .delete('/u/:id', (c) => c.text('ok'));") }), {
+    "DELETE /u/:id": before("index.ts:4"),
+  });
+  // Another such router in the file is another object.
+  assert.deepEqual(
+    credits({ "index.ts": hono("export const a = new Hono().use('*', bearerAuth({ token: process.env.T })).get('/a', (c) => c.text('ok'));\nexport const b = new Hono().get('/b', (c) => c.text('ok'));") }),
+    { "GET /a": before("index.ts:3"), "GET /b": null }
+  );
+});
+
+test("Hono: a sub-app made as a chain is placed where app.route attaches it", () => {
+  const sub = "import { Hono } from 'hono';\nconst books = new Hono()\n  .get('/list', (c) => c.text('ok'))\n  .delete('/:id', (c) => c.text('ok'));\nexport default books;\n";
+  const app = (order) => "import { Hono } from 'hono';\nimport { bearerAuth } from 'hono/bearer-auth';\nimport books from './books';\nconst app = new Hono();\n" + order.join("\n") + "\nexport default app;\n";
+  assert.deepEqual(credits({ "index.ts": app(["app.route('/books', books);", "app.use('*', bearerAuth({ token: process.env.T }));"]), "books.ts": sub }), {
+    "GET /list": null,
+    "DELETE /:id": null,
+  });
+  assert.deepEqual(credits({ "index.ts": app(["app.use('/books/*', bearerAuth({ token: process.env.T }));", "app.route('/books', books);"]), "books.ts": sub }), {
+    "GET /list": before("index.ts:5"),
+    "DELETE /:id": before("index.ts:5"),
+  });
+  // Mounted through a router that only mounts it, itself made as a chain.
+  const through = "import { Hono } from 'hono';\nimport { bearerAuth } from 'hono/bearer-auth';\nimport books from './books';\nconst app = new Hono();\n" +
+    "const api = new Hono().route('/books', books);\napp.use('*', bearerAuth({ token: process.env.T }));\napp.route('/api', api);\nexport default app;\n";
+  assert.deepEqual(credits({ "index.ts": through, "books.ts": sub }), { "GET /list": before("index.ts:6"), "DELETE /:id": before("index.ts:6") });
+  // Chained onto the app as well.
+  assert.deepEqual(credits({ "index.ts": app(["app.use('/books/*', bearerAuth({ token: process.env.T })).route('/books', books);"]), "books.ts": sub }), {
+    "GET /list": before("index.ts:5"),
+    "DELETE /:id": before("index.ts:5"),
   });
 });
 

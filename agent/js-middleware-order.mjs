@@ -507,7 +507,109 @@ export function declarationsOf(text, name) {
   return out;
 }
 
-const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|all|head|options|route)\\s*\\(\\s*['"\`]\\/`, "g");
+const ROUTE_OBJECT_RE = new RegExp(`\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|del|all|head|options|route)\\s*\\(\\s*['"\`]\\/`, "g");
+
+// Where a chain can begin: a route call or a `.use` on a name, or a router being made (`new Hono()`,
+// `new Router()`, `express.Router()`, `Router()`, `express()`).
+const CHAIN_HEAD_RE = new RegExp(
+  `\\b(${IDENT})\\s*\\.\\s*(?:get|post|put|patch|delete|del|all|head|options|use)\\s*\\(|\\bnew\\s+(?:Hono|OpenAPIHono|Router|KoaRouter)\\b|\\bexpress\\s*(?:\\.\\s*Router\\s*)?\\(|(?<![\\w$.])Router\\s*\\(`,
+  "g"
+);
+const CHAIN_ROUTE_LINK_RE = /^(?:get|post|put|patch|delete|del|all|head|options)$/;
+const CHAIN_LINK_RE = new RegExp(`\\s*\\.\\s*(${IDENT})\\s*\\(`, "y");
+const NAME_AT_END_RE = new RegExp(`(?:^|[^\\w$.])(${IDENT})\\s*$`);
+// The name a router being made at `at` is given: `const app = new Hono()`, `export const api: Hono =`.
+// Read back from `at` over a short stretch, so each head costs the same however many there are.
+function chainTarget(text, at) {
+  let i = at - 1;
+  while (i >= 0 && /\s/.test(text[i])) i--;
+  // After `==`, `!=`, `<=` or `+=` no name ends the text before the `=`.
+  if (text[i] !== "=") return null;
+  // A type after a colon, `api: Hono<Env> =`, is dropped up to its colon.
+  const before = text.slice(Math.max(0, i - 120), i).replace(/\s*:\s*[\w$.<>[\], |&]+$/, "");
+  return NAME_AT_END_RE.exec(before)?.[1] ?? null;
+}
+
+/**
+ * Each bracket's match in `text`, `(`, `[` or `{` to its closing one at any depth, read in one pass
+ * with strings, comments and regular-expression literals stepped over as callArgs steps over them.
+ */
+export function bracketCloses(text) {
+  const comments = [];
+  const regexes = [];
+  const skip = [...jsStringSpans(text, comments, regexes), ...comments, ...regexes].sort((a, b) => a[0] - b[0]);
+  const close = new Map();
+  const open = [];
+  for (let i = 0, s = 0; i < text.length; i++) {
+    while (s < skip.length && skip[s][1] <= i) s++;
+    if (s < skip.length && skip[s][0] <= i) {
+      i = skip[s][1] - 1;
+      continue;
+    }
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") open.push(i);
+    else if ((c === ")" || c === "]" || c === "}") && open.length) close.set(open.pop(), i);
+  }
+  return close;
+}
+
+/**
+ * The calls chained after a route call, a `.use`, or a router being made, each on the same object: a
+ * route call and a `.use` return their app or router, in Express, Koa and Hono alike. So
+ * `app.get('/a', h).delete('/u/:id', h2)` registers both routes on `app`, Hono's
+ * `const app = new Hono().use(auth).get('/a', h)` registers the middleware and the route on `app`,
+ * and Koa's `new Router().get(...).del(...)` both routes on its router. Each link is
+ * `{ object, method, at, open, args, head }`: `at` is where its `.` is, `open` its `(`, `head` where
+ * the chain begins. A router made and never named is `chain$` and where it is made. A link that is not closed
+ * is the last, its `args` its first 300 characters. The head itself is not a link: a route call
+ * there is the route pattern's.
+ */
+export function jsChainLinks(text) {
+  const out = [];
+  const closes = bracketCloses(text);
+  CHAIN_HEAD_RE.lastIndex = 0;
+  let m;
+  while ((m = CHAIN_HEAD_RE.exec(text))) {
+    let object = m[1] ?? null;
+    let open = m.index + m[0].length - 1;
+    if (!m[1]) {
+      let i = m.index + m[0].length;
+      if (text[i - 1] !== "(") {
+        // `new Hono<{ Bindings: Env }>()`: its type arguments, then its own call.
+        while (i < text.length && /\s/.test(text[i])) i++;
+        if (text[i] === "<") {
+          const stop = Math.min(text.length, i + 500);
+          for (let depth = 0; i < stop; i++) {
+            if (text[i] === "<") depth++;
+            else if (text[i] === ">" && text[i - 1] !== "=" && --depth === 0) break;
+          }
+          i++;
+          while (i < text.length && /\s/.test(text[i])) i++;
+        }
+        if (text[i] !== "(") continue;
+        open = i;
+      }
+      // A router made and never named is named for where it is made, so that what its own chain
+      // registers on it is found for its routes: `export default new Hono().use(auth).get(...)`.
+      object = chainTarget(text, m.index) ?? `chain$${m.index}`;
+    }
+    const close = closes.get(open);
+    if (close === undefined) continue;
+    let at = close + 1;
+    let l;
+    for (CHAIN_LINK_RE.lastIndex = at; (l = CHAIN_LINK_RE.exec(text)); CHAIN_LINK_RE.lastIndex = at) {
+      const linkOpen = l.index + l[0].length - 1;
+      const linkClose = closes.get(linkOpen);
+      // A link that never closes is read from its first lines, as an unclosed `app.get(` is, and
+      // ends the chain.
+      const args = linkClose === undefined ? text.slice(linkOpen + 1, linkOpen + 301) : text.slice(linkOpen + 1, linkClose);
+      out.push({ object, method: l[1], at: l.index + l[0].indexOf("."), open: linkOpen, args, head: m.index });
+      if (linkClose === undefined) break;
+      at = linkClose + 1;
+    }
+  }
+  return out;
+}
 
 /**
  * The index for one project's JavaScript files: what each `.use` registers, on which object, where.
@@ -575,11 +677,14 @@ export function middlewareIndex(files) {
   };
   const scopedKeyOf = (rel, name, offset) => scope(rel, name, keyOf(rel, name), offset);
 
+  // The links of each file's chains (jsChainLinks), with a name to register them on.
+  const chainsOf = new Map(files.map((f) => [f.rel, jsChainLinks(f.text).filter((l) => l.object)]));
   const routeObjects = new Set();
   for (const f of files) {
     ROUTE_OBJECT_RE.lastIndex = 0;
     let m;
     while ((m = ROUTE_OBJECT_RE.exec(f.text))) if (!quoted(f, m.index)) routeObjects.add(keyOf(f.rel, m[1]));
+    for (const l of chainsOf.get(f.rel)) if (CHAIN_ROUTE_LINK_RE.test(l.method) && /^\s*['"`]\//.test(l.args)) routeObjects.add(keyOf(f.rel, l.object));
   }
 
   const uses = new Map(); // key -> [{ rel, offset, prefix, at }] authentication registered on key
@@ -597,6 +702,7 @@ export function middlewareIndex(files) {
     USE_RE.lastIndex = 0;
     let m;
     while ((m = USE_RE.exec(f.text))) if (!quoted(f, m.index)) registered.add(keyOf(f.rel, m[1]));
+    for (const l of chainsOf.get(f.rel)) if (l.method === "use" || l.method === "route") registered.add(keyOf(f.rel, l.object));
   }
 
   // The first parameter of the function a file defines as `name`, or null.
@@ -772,37 +878,39 @@ export function middlewareIndex(files) {
     return null;
   };
 
+  // A `.use` or a Hono `.route` on `object`, its `(` at `open`, the call at `offset`.
+  const register = (f, object, method, open, offset) => {
+    const body = callArgs(f.text, open);
+    if (body === null) return;
+    const args = splitArgs(body);
+    const parent = scopedKeyOf(f.rel, object, offset);
+    const at = `${f.rel}:${lineAt(f.text, offset)}`;
+    const paths = pathArg(f.rel, args[0], args.length);
+    const prefixes = paths || [""];
+    const handlers = paths ? args.slice(1) : args;
+    if (method === "route") {
+      // Hono: `app.route(path, sub)`. Express's `.route(path)` takes no second argument.
+      const target = paths && handlers[0] && routerArg(f.rel, handlers[0], offset);
+      if (target) for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: null, at });
+      return;
+    }
+    let authSoFar = null;
+    for (const h of handlers) {
+      const target = routerArg(f.rel, h, offset);
+      if (target) {
+        for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: authSoFar, at });
+      } else if (isAuthMiddleware(f.rel, h)) {
+        authSoFar = authSoFar || at;
+        for (const prefix of prefixes) if (prefix !== UNREAD) push(uses, parent, { rel: f.rel, offset, prefix, at });
+      }
+    }
+  };
   for (const f of files) {
     USE_RE.lastIndex = 0;
     let m;
-    while ((m = USE_RE.exec(f.text))) {
-      if (quoted(f, m.index)) continue;
-      const open = m.index + m[0].length - 1;
-      const body = callArgs(f.text, open);
-      if (body === null) continue;
-      const args = splitArgs(body);
-      const parent = scopedKeyOf(f.rel, m[1], m.index);
-      const at = `${f.rel}:${lineAt(f.text, m.index)}`;
-      const paths = pathArg(f.rel, args[0], args.length);
-      const prefixes = paths || [""];
-      const handlers = paths ? args.slice(1) : args;
-      if (m[2] === "route") {
-        // Hono: `app.route(path, sub)`. Express's `.route(path)` takes no second argument.
-        const target = paths && handlers[0] && routerArg(f.rel, handlers[0], m.index);
-        if (target) for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: null, at });
-        continue;
-      }
-      let authSoFar = null;
-      for (const h of handlers) {
-        const target = routerArg(f.rel, h, m.index);
-        if (target) {
-          for (const prefix of prefixes) push(mounts, target.key, { parent, rel: f.rel, offset: m.index, prefix: joinPath(prefix, target.prefix || ""), inlineAuth: authSoFar, at });
-        } else if (isAuthMiddleware(f.rel, h)) {
-          authSoFar = authSoFar || at;
-          for (const prefix of prefixes) if (prefix !== UNREAD) push(uses, parent, { rel: f.rel, offset: m.index, prefix, at });
-        }
-      }
-    }
+    while ((m = USE_RE.exec(f.text))) if (!quoted(f, m.index)) register(f, m[1], m[2], m.index + m[0].length - 1, m.index);
+    // A `.use` or `.route` chained after a route, another `.use` or a router being made.
+    for (const l of chainsOf.get(f.rel)) if (l.method === "use" || l.method === "route") register(f, l.object, l.method, l.open, l.at);
   }
 
   // A function another file exports and this one calls with its app: what it registers on its
