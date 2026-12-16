@@ -2091,6 +2091,15 @@ string, `log.Print("r.Use(AuthMiddleware)")`, no longer counts either. Names in 
 A JWT counts like a token, with a word that checks it or `middleware`, or as `JWT`; a package named
 for one counts only where the chain ends in such a name, so `r.Use(jwtLogger())`, `r.Use(RedactJWT())` and
 `r.Use(jwtutil.LogClaims())` are reported open.
+A net/http, chi or gorilla/mux route's wrapper was credited by any name holding a word from a list
+(`currentUser`, `identity`, `principal`, `guard`, `protect`, `apiKey`, `bearer`, `passport` and
+others), and is now read by the same words as a `Use`. `requireUser(h)`, `ensureLoggedIn(h)` and
+`requireAPIKey(h)` still count, and now in a gin or chi `Use` too, with `LoginRequired()` and
+`RequireSignedIn()`. By intent, these are now reported open, since none says that a request without
+a signed-in caller is refused: `currentUser(h)`, `identity.Middleware()(h)`, `WithPrincipal(h)`,
+`passport.Initialize()`, `Guard(h)`, `Protect(h)`, `csrf.Protect(key)(h)`, `APIKeyMiddleware(h)`,
+`BearerMiddleware(h)`, and a bare `apiKey(h)` or `accessToken(h)`. A gin or chi `Use` of
+`VerifyEmail()` or a bare `accessToken` no longer counts either.
 A gin group made with authentication, `r.Group("/api", AuthRequired())`, now counts for its routes,
 and so does a gin `Use` that names authentication after other middleware in the same call,
 `r.Use(gin.Logger(), AuthRequired())`; both were reported open. A group given authentication by a

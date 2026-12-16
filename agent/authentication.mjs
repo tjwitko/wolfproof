@@ -2002,11 +2002,24 @@ function goWrapsHandler(chain, home, at, unfound = true) {
   const name = parts.at(-1);
   if (!home?.go) return unfound && goNamesWrapper(name);
   const receiver = parts.length > 1 ? parts.at(-2) : null;
+  // A name with a receiver is found wherever it is called from, so its answer is kept for the file:
+  // routes nested in one another each hand on every call inside them.
+  let kept;
+  if (receiver) {
+    if (!goWrapsKept.has(home.file)) goWrapsKept.set(home.file, new Map());
+    kept = goWrapsKept.get(home.file);
+    const known = kept.get(`${unfound}\0${chain}`);
+    if (known !== undefined) return known;
+  }
   const found = goResolve(name, receiver, home.file, home.project, { view: goMaskedView, literals: true, at });
-  if (!found) return unfound && goNamesWrapper(name);
-  const params = goParamsAt(goCodeOf(found.file), found.end - 1);
-  return params === null || GO_HANDLER_PARAM.test(params);
+  const wraps = found ? (() => {
+    const params = goParamsAt(goCodeOf(found.file), found.end - 1);
+    return params === null || GO_HANDLER_PARAM.test(params);
+  })() : unfound && goNamesWrapper(name);
+  kept?.set(`${unfound}\0${chain}`, wraps);
+  return wraps;
 }
+const goWrapsKept = new WeakMap();
 // The parameter list whose `(`, or type parameters' `[`, is at `at`, comments blanked; or null when
 // it is not closed.
 function goParamsAt({ masked, closeAt }, at) {
@@ -2039,6 +2052,18 @@ const GO_CONSTRUCTOR = /^(?:new|New|make|Make)(?![a-z])/;
 const GO_AUTH_PART = /^(?:auth(?:n|z|ed)?|authenticat\w*|authoriz\w*|\w*auth)$/i;
 const GO_CHECKED_PART = /^(?:token|identity)$/i;
 const GO_CHECK_PART = /^(?:verify|verifier|validate|validator|check|checker|require|required|ensure|bearer)$/i;
+// A name that requires a signed-in user ends in a requirement and who is required, either way round:
+// `requireUser`, `ensureLoggedIn`, `LoginRequired`, `RequireSignedIn`, `requireBearer`; not
+// `RequireUserAgent`, and not `MustLoadUser`, Go's `Must` being a panic, not a check.
+const GO_REQUIRE_PART = /^(?:require|required|ensure)$/i;
+const GO_SIGNED_IN_PART = /^(?:user|login|logged|signed|principal|bearer)$/i;
+const goRequiresSignIn = (parts) => {
+  const words = parts.length > 2 && /^in$/i.test(parts.at(-1)) ? parts.slice(0, -1) : parts;
+  const [a, b] = words.slice(-2);
+  return words.length >= 2 && ((GO_REQUIRE_PART.test(a) && GO_SIGNED_IN_PART.test(b)) || (GO_SIGNED_IN_PART.test(a) && GO_REQUIRE_PART.test(b)));
+};
+// An API key is read as a token is: `requireAPIKey`, `ValidateAPIKey`.
+const goApiKey = (parts) => parts.some((w, i) => /^api$/i.test(w) && /^keys?$/i.test(parts[i + 1] ?? ""));
 const GO_OTHER_TOKEN = /^(?:csrf|xsrf|bucket\w*|rate(?:limit\w*)?|limit\w*)$/i;
 const GO_JWT_PART = /jwt/i;
 const GO_JWT_NAME = /^JWT(?:WithConfig)?$/;
@@ -2074,7 +2099,8 @@ function goNamesAuth(text) {
     const endsChecked = goJwtMember(names.at(-1) ?? "");
     for (const name of names) {
       const parts = goWords(name);
-      if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
+      if ((parts.some((w) => GO_CHECKED_PART.test(w)) || goApiKey(parts)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
+      if (goRequiresSignIn(parts)) return true;
       if (GO_JWT_NAME.test(name)) return true;
       if (GO_JWT_PACKAGE.test(name) && endsChecked) return true;
       if (parts.some((w) => GO_JWT_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w))) return true;
