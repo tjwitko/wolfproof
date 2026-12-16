@@ -40,7 +40,7 @@
       "from": "manifest",
       "expected": {
         "routes": 823,
-        "open": 795,
+        "open": 799,
         "exempt": 9,
         "unread": 0,
         "blocking": 2
