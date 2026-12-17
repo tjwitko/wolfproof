@@ -2172,6 +2172,14 @@ credential header and refuses in one of these ways was reported open, and is now
 credential checked in the handler. On the calibration projects nothing moves: gitea and the three Go
 webhook deliverables use neither.
 
+**After v1.24.0: a Go middleware named `req` and a token or a sign-in counts, as gitea writes its
+own.** `reqToken()` and `reqSignIn` in a route's call, or handed to a `Use`, are read as requiring
+authentication, as `requireToken()` and `requireLogin()` were; `req` counts so only in a name of two
+words, since it as often names the request. `Sign` and `In` now read as one word, so
+`requireSignIn()` and `SignInRequired()` count as `requireLogin()` does. On the calibration projects
+only gitea moves: 799 to 734 of its 823 routes open, the 65 whose own call names `reqToken()` (55)
+or `reqSignIn` (10). gitea stays blocked.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

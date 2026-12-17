@@ -2139,17 +2139,36 @@ const GO_CHECKED_PART = /^(?:token|identity)$/i;
 const GO_CHECK_PART = /^(?:verify|verifier|validate|validator|check|checker|require|required|ensure|bearer)$/i;
 // A name that requires a signed-in user ends in the verb and who is required, or in who and
 // `Required`, an `In` aside: `requireUser`, `ensureLoggedIn`, `LoginRequired`, `SignedInRequired`,
-// `requireBearer`; not `RequiredUser` or `loadRequiredUser`, where `Required` describes who, not
-// `RequireUserAgent`, and not `MustLoadUser`, Go's `Must` being a panic, not a check. A word that
-// turns it off anywhere in the name, `NoLoginRequired`, `SkipAPIKeyCheck`, drops this and the API
-// key's credit.
+// `requireBearer`, `requireSignIn`; not `RequiredUser` or `loadRequiredUser`, where `Required`
+// describes who, not `RequireUserAgent`, and not `MustLoadUser`, Go's `Must` being a panic, not a
+// check. A word that turns it off anywhere in the name, `NoLoginRequired`, `SkipAPIKeyCheck`, drops
+// this and the API key's credit.
 const GO_REQUIRE_VERB = /^(?:require|ensure)$/i;
-const GO_SIGNED_IN_PART = /^(?:user|login|logged|signed|principal|bearer)$/i;
+const GO_SIGNED_IN_PART = /^(?:user|login|logged|signed|signin|principal|bearer)$/i;
 const GO_NEGATION_PART = /^(?:no|not|skip|allow|optional|without|bypass|disable|except)$/i;
+// A name's words with `Sign` and the `In` after it read as one, `signin`, and any other `In` left out.
+const goSignInWords = (parts) => {
+  const words = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (/^sign$/i.test(parts[i]) && /^in$/i.test(parts[i + 1] ?? "")) {
+      words.push("signin");
+      i++;
+    } else if (!/^in$/i.test(parts[i])) words.push(parts[i]);
+  }
+  return words;
+};
 const goRequiresSignIn = (parts) => {
-  const words = parts.filter((w) => !/^in$/i.test(w));
+  const words = goSignInWords(parts);
   const [a, b] = words.slice(-2);
   return words.length >= 2 && ((GO_REQUIRE_VERB.test(a) && GO_SIGNED_IN_PART.test(b)) || (GO_SIGNED_IN_PART.test(a) && /^required$/i.test(b)));
+};
+// `req` for require, as gitea writes its own: only a name of two words, `req` and a token or a
+// sign-in, `reqToken`, `reqSignIn`, `reqLogin`. `req` is as often the request, so `reqUser` (the
+// request's user), `reqTokenLogger` and `reqExploreSignIn` do not count.
+const GO_REQ_TARGET = /^(?:token|signin|signed|login|logged)$/i;
+const goReqShorthand = (parts) => {
+  const words = goSignInWords(parts);
+  return words.length === 2 && /^req$/i.test(words[0]) && GO_REQ_TARGET.test(words[1]);
 };
 // An API key is read as a token is: `requireAPIKey`, `ValidateAPIKey`.
 const goApiKey = (parts) => parts.some((w, i) => /^api$/i.test(w) && /^keys?$/i.test(parts[i + 1] ?? ""));
@@ -2196,7 +2215,7 @@ function goNamesAuth(text) {
     for (const name of names) {
       const parts = goWords(name);
       if (parts.some((w) => GO_CHECKED_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w))) return true;
-      if (!parts.some((w) => GO_NEGATION_PART.test(w)) && ((goApiKey(parts) && parts.some((w) => GO_CHECK_PART.test(w))) || goRequiresSignIn(parts))) return true;
+      if (!parts.some((w) => GO_NEGATION_PART.test(w)) && ((goApiKey(parts) && parts.some((w) => GO_CHECK_PART.test(w))) || goRequiresSignIn(parts) || goReqShorthand(parts))) return true;
       if (GO_JWT_NAME.test(name)) return true;
       if (GO_JWT_PACKAGE.test(name) && endsChecked) return true;
       if (parts.some((w) => GO_JWT_PART.test(w)) && parts.some((w) => GO_CHECK_PART.test(w) || /^middleware$/i.test(w))) return true;
