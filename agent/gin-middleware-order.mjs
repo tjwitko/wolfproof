@@ -222,9 +222,8 @@ const push = (map, key, value) => {
 /**
  * @param files [{rel, text}] the project's Go files
  * @param code (text) => {masked, closeAt}: comments, strings and runes blanked; bracket pairs
- * @param middlewareText (text, code, from, to) => one argument of a call, as namesAuth reads it
- * @param namesAuth (argument) => whether the argument is authentication: a name that says so, or a
- *   `func` literal whose body checks a credential and refuses without one
+ * @param middlewareText (text, code, from, to) => the call's arguments with `func` literal bodies left out
+ * @param namesAuth (argText) => whether an argument names authentication
  */
 // Whether the `{` at `i` opens an `interface{...}` or `struct{...}` type: the word before it, read back
 // over the spaces between, not from wherever a scan began.

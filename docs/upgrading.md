@@ -2164,16 +2164,13 @@ chain is placed where it is mounted, as one built a call at a time is. On the ca
 only hono-examples moves: 38 to 42 routes, the four of its Stytch example's API, each covered by its
 own `Consumer.authenticateSession...()` middleware, so 37 stay open and its verdict holds.
 
-**After v1.24.0: three more Go refusals are read.** A `func` literal handed to a `Use`, in gin, chi,
-Echo or gorilla/mux, is judged as a handler is: it counts as authentication where its body reads a
-credential header, or verifies a signature, and refuses with a 401 or 403, and it covers the routes
-that `Use` covers. It was read only for a name, so the routes after it were reported open.
-`http.Error(w, msg, 401)` with the status written as a number now refuses, as
-`http.StatusUnauthorized` did. And values whose braces nest up to three deep,
-`gin.H{"error": gin.H{"code": 1}}`, may stand between gin's `c.JSON(401, ...)` and its `c.Abort()`,
-where one pair was allowed before. Routes these forms protect were reported open, and are now
-credited. On the calibration projects nothing moves: gitea and the three Go webhook deliverables use
-none of them.
+**After v1.24.0: two more ways a Go handler refuses are read.** `http.Error(w, msg, 401)` with the
+status written as a number now refuses, as `http.StatusUnauthorized` did. And values whose braces
+nest up to three deep, `gin.H{"error": gin.H{"code": 1}}`, may stand between gin's
+`c.JSON(401, ...)` and its `c.Abort()`, where one pair was allowed before. A handler that reads a
+credential header and refuses in one of these ways was reported open, and is now credited as a
+credential checked in the handler. On the calibration projects nothing moves: gitea and the three Go
+webhook deliverables use neither.
 
 ## Keeping current
 

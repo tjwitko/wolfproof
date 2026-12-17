@@ -286,10 +286,10 @@ what, `Guard(h)` or `csrf.Protect(key)`, nor `BearerMiddleware()` or a bare `acc
 Only the middleware's own name is read, not what is in its brackets, which configures it:
 `Logger(authLogger)` and `cors.New(cors.Config{...})` do not count, whatever they are handed, and
 nor does `Wrap(authMiddleware)`. A `Use` in a comment or a string is not read. A `func` literal
-handed to a `Use`, gin's `r.Use(func(c *gin.Context) {...})` or chi's
-`r.Use(func(next http.Handler) http.Handler {...})`, is judged by the
-[rule for checks inside the handler](#authentication-checked-inside-the-handler): it counts where its
-body reads a credential header, or verifies a signature, and refuses with a 401 or 403.
+handed to a `Use` or a gin `Group` is not read for a check, even one that refuses, so it covers
+nothing: a credential read and a refusal side by side in it would not show that the refusal stops
+what lacks the credential, and a `Use` covers every route after it. Name the middleware as a
+function instead (`r.Use(requireAuth)`).
 
 Gin copies a router's middleware into a route when the route is registered, and into a group when
 the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
@@ -548,7 +548,7 @@ not paired. `http.Error`'s arguments before the status are read through calls ne
 (`fmt.Sprintf("no %s", http.StatusText(code))`). A refusal is read as code: one named only in a
 string or a comment (`log.Print("http.StatusUnauthorized")`) refuses nothing, and a header read or a
 signature check only in a comment reads nothing. A `func` literal passed as a gin handler or
-middleware, or handed to a `Use`, is read this way too. A FastAPI `Header()` parameter is read by the same rule, and its
+middleware is read this way too. A FastAPI `Header()` parameter is read by the same rule, and its
 words are `authorization`, `api_key`, `token`, `secret` and `credential`.
 
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a

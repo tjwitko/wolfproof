@@ -1946,9 +1946,17 @@ const goAdapter = {
     // protected by a verified HMAC is the same defect as a near-miss suggestion naming the wrong
     // policy -- right verdict, wrong reason, and a reader who notices that learns to skim verdicts.
     for (const body of routeHandlerBodies(r, all)) {
-      const guard = goBodyGuard(body);
-      if (guard === "signature") return "a verified request signature";
-      if (guard === "credential") return "a credential checked in the handler";
+      // The refusal is code, so it is read with comments and string contents blanked: a status
+      // named in a log message or a comment refuses nothing. The header's name is a string, so the
+      // read, and a signature verified, are judged with only the comments blanked.
+      const { masked, uncommented } = goCode(body);
+      const refuses = GO_AUTH_REJECTION.test(masked);
+      if (GO_SIGNATURE_VERIFY.test(uncommented) && refuses) {
+        return "a verified request signature";
+      }
+      if (goReadsCredentialHeader(uncommented) && refuses) {
+        return "a credential checked in the handler";
+      }
     }
     // A Gin route whose last argument follows a name: that argument wraps the handler only where it
     // is handed a gin handler, and runs after the handler otherwise.
@@ -2210,8 +2218,8 @@ function goUseCredit(r, texts, ctx) {
       texts.map((text, i) => ({ rel: ctx.rels?.[i] ?? String(i), text })),
       {
         code: goCode,
-        middlewareText: (text, code, from, to) => goCallContext(text, code, from, to),
-        namesAuth: goUseAuth,
+        middlewareText: (text, code, from, to) => goCallContext(text, code, from, to).context,
+        namesAuth: goNamesAuth,
       }
     );
     const { rel, receiverEnd, at } = r.gin;
@@ -2223,16 +2231,14 @@ function goUseCredit(r, texts, ctx) {
     (t) =>
       !GIN_IMPORT.test(t) &&
       GO_USE_CALL.test(t) &&
-      goUseArgs(t, goCode(t)).some(goUseAuth)
+      goUseArgs(goCode(t)).some(goNamesAuth)
   );
   return cached.other ? "router-wide middleware" : null;
 }
 const GIN_IMPORT = GO_FRAMEWORKS[0][1];
 const GO_USE_CALL = /\.\s*Use\s*\(/;
-// The arguments of each `Use` call outside another one's, to its closing bracket or the line's end,
-// as goCallContext reads them: `func` literal bodies apart.
-function goUseArgs(text, code) {
-  const { masked, closeAt } = code;
+// The arguments of each `Use` call outside another one's, to its closing bracket or the line's end.
+function goUseArgs({ masked, closeAt }) {
   const args = [];
   let past = 0;
   for (const m of masked.matchAll(/\.\s*Use\s*\(/g)) {
@@ -2240,7 +2246,7 @@ function goUseArgs(text, code) {
     if (open < past) continue;
     let close = closeAt.get(open);
     if (close === undefined) close = masked.indexOf("\n", open) === -1 ? masked.length : masked.indexOf("\n", open);
-    args.push(goCallContext(text, code, open + 1, close));
+    args.push(masked.slice(open + 1, close));
     past = close;
   }
   return args;
@@ -2278,21 +2284,6 @@ const GO_AUTH_REJECTION = new RegExp(
     String.raw`\.\s*Abort\s*\(\s*\)${GO_CLOSED_BRACES}\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b`,
   ].join("|")
 );
-// What a Go function body checks before it goes on: "signature", "credential" or null. The refusal
-// is code, so it is read with comments and string contents blanked: a status named in a log message
-// or a comment refuses nothing. The header's name is a string, so the read, and a signature
-// verified, are judged with only the comments blanked. A handler is judged by it, and so is a
-// middleware written as a `func` literal in a `Use` call.
-function goBodyGuard(body) {
-  const { masked, uncommented } = goCode(body);
-  if (!GO_AUTH_REJECTION.test(masked)) return null;
-  if (GO_SIGNATURE_VERIFY.test(uncommented)) return "signature";
-  if (goReadsCredentialHeader(uncommented)) return "credential";
-  return null;
-}
-// A `Use` argument, its `func` literal bodies left out, names authentication, or one of those bodies
-// checks a credential or a signature and refuses without it.
-const goUseAuth = ({ context, inlineBodies }) => goNamesAuth(context) || inlineBodies.some((b) => goBodyGuard(b) !== null);
 
 // `.Verify(` included because the HMAC itself is usually a call or two deeper -- the deliverable
 // that exposed this wrote `s.signer.Verify(body, signature, signingTime, s.sharedKey)` in the
