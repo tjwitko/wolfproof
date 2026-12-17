@@ -272,9 +272,14 @@ ending with `jwt` counts only where the chain's last name checks, is middleware 
 `middleware.StripJWT()`, `jwtutil.LogClaims()` or `appjwt.Logger()`. An API key counts as a token
 does, with a word that checks it: `requireAPIKey(h)`, `ValidateAPIKey()`; not `APIKeyMiddleware()`
 or a bare `apiKey`. A name also counts where its last two words, an `In` aside, are `require` or
-`ensure` and who it requires (`user`, `login`, `logged`, `signed`, `principal` or `bearer`), or who
-and then `Required`: `requireUser(h)`, `ensureLoggedIn(h)`, `RequireSignedIn()`,
-`RequirePrincipal()`, `LoginRequired()`, `SignedInRequired()`. Not `RequiredUser()` or
+`ensure` and who it requires (`user`, `login`, `logged`, `signed`, `principal` or `bearer`, or
+`Sign` and `In` read as one word), or who and then `Required`: `requireUser(h)`, `ensureLoggedIn(h)`,
+`RequireSignedIn()`, `requireSignIn()`, `RequirePrincipal()`, `LoginRequired()`,
+`SignedInRequired()`, `SignInRequired()`. `req` counts as `require` only in a name of two words, `req`
+and then a token or a sign-in (`token`, `signin`, `signed`, `login` or `logged`), as gitea writes
+its own: `reqToken()`, `reqSignIn`, `reqLogin()`. Since `req` as often names the request, not
+`reqUser()`, `reqTokenLogger()`, `reqExploreSignIn()` or `optSignIn`, nor gitea's checks of what a
+signed-in caller may do, `reqRepoWriter()`, `reqAdmin()`, `reqOrgOwnership()`. Not `RequiredUser()` or
 `loadRequiredUser(h)`, where `Required` describes who, not `RequireUserAgent()`, nor
 `MustLoadUser()` or `MustLogin()`, Go's `Must` being a panic rather than a check. A name holding
 `no`, `not`, `skip`, `allow`, `optional`, `without`, `bypass`, `disable` or `except` gets neither
