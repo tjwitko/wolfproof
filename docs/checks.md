@@ -285,7 +285,11 @@ loads or names the caller, `currentUser(h)`, `identity.Middleware()`, `WithPrinc
 what, `Guard(h)` or `csrf.Protect(key)`, nor `BearerMiddleware()` or a bare `accessToken`.
 Only the middleware's own name is read, not what is in its brackets, which configures it:
 `Logger(authLogger)` and `cors.New(cors.Config{...})` do not count, whatever they are handed, and
-nor does `Wrap(authMiddleware)`. A `Use` in a comment or a string is not read.
+nor does `Wrap(authMiddleware)`. A `Use` in a comment or a string is not read. A `func` literal
+handed to a `Use`, gin's `r.Use(func(c *gin.Context) {...})` or chi's
+`r.Use(func(next http.Handler) http.Handler {...})`, is judged by the
+[rule for checks inside the handler](#authentication-checked-inside-the-handler): it counts where its
+body reads a credential header, or verifies a signature, and refuses with a 401 or 403.
 
 Gin copies a router's middleware into a route when the route is registered, and into a group when
 the group is made. So a gin `r.Use(AuthRequired())` counts for the routes registered on `r` after it,
@@ -535,13 +539,16 @@ place and one named by a constant, and a header read as a property counts when t
 the whole name (`req.headers.authorization`, `req.headers.apiKey`, not
 `req.headers.authorizationHint`). A Go handler's `r.Header.Get(...)`, or gin's `c.GetHeader(...)`,
 is read by the same rule, with `signature` as a credential word too, and the handler must refuse:
-`http.StatusUnauthorized` or `http.StatusForbidden`, `WriteHeader(401)`, gin's
-`c.AbortWithStatus(401)`, `AbortWithStatusJSON` or `AbortWithError`, or a 401 or 403 written with
-`c.JSON`, `c.String` or `c.Status` and `c.Abort()` in the same block, not one in a branch and the
-other in another. A refusal is read as code: one named only in a string or a comment
-(`log.Print("http.StatusUnauthorized")`) refuses nothing, and a header read or a signature check
-only in a comment reads nothing. A `func` literal passed as a gin handler or middleware is read
-this way too. A FastAPI `Header()` parameter is read by the same rule, and its
+`http.StatusUnauthorized` or `http.StatusForbidden`, `WriteHeader(401)`, `http.Error(w, msg, 401)`
+with the status written as a number, gin's `c.AbortWithStatus(401)`, `AbortWithStatusJSON` or
+`AbortWithError`, or a 401 or 403 written with `c.JSON`, `c.String` or `c.Status` and `c.Abort()` in
+the same block, not one in a branch and the other in another. Between them may stand values whose
+braces nest up to three deep (`c.JSON(401, gin.H{"error": gin.H{"code": 1}})`); deeper, the two are
+not paired. `http.Error`'s arguments before the status are read through calls nested up to two deep
+(`fmt.Sprintf("no %s", http.StatusText(code))`). A refusal is read as code: one named only in a
+string or a comment (`log.Print("http.StatusUnauthorized")`) refuses nothing, and a header read or a
+signature check only in a comment reads nothing. A `func` literal passed as a gin handler or
+middleware, or handed to a `Use`, is read this way too. A FastAPI `Header()` parameter is read by the same rule, and its
 words are `authorization`, `api_key`, `token`, `secret` and `credential`.
 
 Each route credited this way is listed in an advisory for a person to confirm, since crediting a
