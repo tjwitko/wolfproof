@@ -2254,17 +2254,37 @@ function goUseArgs({ masked, closeAt }) {
 
 // `r.Header.Get("Authorization")`, or Gin's `c.GetHeader("Authorization")`, and the ways a Go
 // handler refuses: the http.Status* constants, `WriteHeader(401)`, Gin's `c.AbortWithStatus(401)`
-// and its JSON and error forms, or a 401 or 403 written with `c.JSON`, `c.String` or `c.Status` and
-// `c.Abort()` in the same block, before or after it. Between them may stand a closed pair of
-// braces, a value such as `gin.H{"error": "no"}`, but no lone brace that ends one block or opens
+// and its JSON and error forms, `http.Error(w, msg, 401)` with the status written as a number, or a
+// 401 or 403 written with `c.JSON`, `c.String` or `c.Status` and `c.Abort()` in the same block,
+// before or after it. Between them may stand closed pairs of braces, nested up to three deep, a
+// value such as `gin.H{"error": gin.H{"code": 1}}`, but no lone brace that ends one block or opens
 // another, so a status in one branch and an abort in another do not pair. It is matched on the
-// masked body, where a brace in a string is blank. A value read is not a control until something acts on it, so both halves are
-// required -- the same rule the Python and JavaScript adapters already apply.
+// masked body, where a brace in a string is blank. A value read is not a control until something
+// acts on it, so both halves are required -- the same rule the Python and JavaScript adapters
+// already apply.
 const GO_HEADER_GET = /\b(?:Header\s*\.\s*Get|GetHeader)\s*\(\s*"([^"]*)"\s*\)/gi;
 const goReadsCredentialHeader = (body) =>
   [...body.matchAll(GO_HEADER_GET)].some((m) => namesACredential(m[1], `${JS_CREDENTIAL_HEADER_WORDS}|signature`));
-const GO_AUTH_REJECTION =
-  /\bhttp\.Status(?:Unauthorized|Forbidden)\b|\bWriteHeader\s*\(\s*(?:401|403)\s*\)|\bAbortWith(?:Status|StatusJSON|Error)\s*\(\s*(?:401|403)\b|\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b(?:[^{}]|\{[^{}]*\})*?\.\s*Abort\s*\(\s*\)|\.\s*Abort\s*\(\s*\)(?:[^{}]|\{[^{}]*\})*?\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b/;
+// Text with no lone brace: anything but a brace, or a closed pair nested up to three deep.
+const GO_CLOSED_BRACES = (() => {
+  let pair = String.raw`\{[^{}]*\}`;
+  for (let depth = 1; depth < 3; depth++) pair = String.raw`\{(?:[^{}]|${pair})*\}`;
+  return String.raw`(?:[^{}]|${pair})*?`;
+})();
+// A call's arguments up to its last: no parenthesis but in a closed pair, nested up to two deep, so
+// `http.Error(w, fmt.Sprintf("no %s", id), 401)` reads its last argument, the status.
+const GO_ARGUMENTS = String.raw`(?:[^()]|\((?:[^()]|\([^()]*\))*\))*`;
+const GO_AUTH_REJECTION = new RegExp(
+  [
+    String.raw`\bhttp\.Status(?:Unauthorized|Forbidden)\b`,
+    String.raw`\bWriteHeader\s*\(\s*(?:401|403)\s*\)`,
+    String.raw`\bAbortWith(?:Status|StatusJSON|Error)\s*\(\s*(?:401|403)\b`,
+    String.raw`\bhttp\s*\.\s*Error\s*\(${GO_ARGUMENTS},\s*(?:401|403)\s*,?\s*\)`,
+    String.raw`\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b${GO_CLOSED_BRACES}\.\s*Abort\s*\(\s*\)`,
+    String.raw`\.\s*Abort\s*\(\s*\)${GO_CLOSED_BRACES}\.\s*(?:JSON|String|Status)\s*\(\s*(?:401|403)\b`,
+  ].join("|")
+);
+
 // `.Verify(` included because the HMAC itself is usually a call or two deeper -- the deliverable
 // that exposed this wrote `s.signer.Verify(body, signature, signingTime, s.sharedKey)` in the
 // handler and did the hmac work in another file. In Go a `.Verify(` call is signature or

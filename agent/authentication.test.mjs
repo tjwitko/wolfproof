@@ -3605,6 +3605,28 @@ const GIN_IN_BODY_CASES = [
   ["a net/http handler whose signature check is only in a trailing comment", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif !ok { // hmac.Equal(sig, want)\n\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\treturn\n\t}\n}\n'), null],
   ["a net/http handler verifying a signature", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif !hmac.Equal(sig, want) {\n\t\thttp.Error(w, "no", http.StatusUnauthorized)\n\t\treturn\n\t}\n}\n'), "a verified request signature"],
   ["c.JSON(200) and then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(200, gin.H{})\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
+  // Values nested in braces, up to three deep, stand between a status and its c.Abort() as one pair
+  // does; a block ended or opened still parts them.
+  ["c.JSON(401) with a value nested in another, then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{"error": gin.H{}})\n\t\t\tc.Abort()\n\t\t\treturn\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.JSON(401) with values nested three deep, then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{"e": gin.H{"f": gin.H{"g": 1}}})\n\t\t\tc.Abort()\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.Abort(), a value nested three deep, then c.JSON(403)", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.Abort()\n\t\t\tbody := gin.H{"e": gin.H{"f": []int{1}}}\n\t\t\tc.JSON(403, body)\n\t\t}\n\t})'), "a credential checked in the handler"],
+  ["c.JSON(401) with values nested four deep, then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{"e": gin.H{"f": gin.H{"g": gin.H{}}}})\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
+  ["c.JSON(401) with a nested value in one branch, c.Abort() in the next", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(401, gin.H{"a": gin.H{}})\n\t\t} else {\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
+  ["c.Abort() in one branch, c.JSON(401) with a nested value in the next", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.Abort()\n\t\t} else {\n\t\t\tc.JSON(401, gin.H{"a": gin.H{}})\n\t\t}\n\t})'), null],
+  ["c.JSON(401) with a nested value in an inner block, c.Abort() after it", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tif debug {\n\t\t\t\tc.JSON(401, gin.H{"a": gin.H{}})\n\t\t\t}\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
+  ["c.JSON(200) with a nested value, then c.Abort()", GO_GIN('\tr.DELETE("/x", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.JSON(200, gin.H{"a": gin.H{}})\n\t\t\tc.Abort()\n\t\t}\n\t})'), null],
+  // http.Error's status, its third argument, written as a number as well as a constant.
+  ["http.Error with 401 written as a number", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(w, "Unauthorized", 401)\n\t\treturn\n\t}\n}\n'), "a credential checked in the handler"],
+  ["http.Error with 403 written as a number", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("X-API-Key") == "" {\n\t\thttp.Error(w, "Forbidden", 403)\n\t\treturn\n\t}\n}\n'), "a credential checked in the handler"],
+  ["http.Error with 401, its arguments over lines, calls two deep among them", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(\n\t\t\tw,\n\t\t\tfmt.Sprintf("no %s", http.StatusText(f, 2)),\n\t\t\t401,\n\t\t)\n\t\treturn\n\t}\n}\n'), "a credential checked in the handler"],
+  ["http.Error with 401 after calls three deep", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(w, fmt.Sprintf("no %s", http.StatusText(f(1, 2))), 401)\n\t\treturn\n\t}\n}\n'), null],
+  ["http.Error with 400", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(w, "bad", 400)\n\t\treturn\n\t}\n}\n'), null],
+  ["http.Error with 4010", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(w, "bad", 4010)\n\t\treturn\n\t}\n}\n'), null],
+  ["http.Error with 401 only in its message", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(w, "401", 500)\n\t\treturn\n\t}\n}\n'), null],
+  ["http.Error with 401 as its second argument", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(w, 401, 500)\n\t\treturn\n\t}\n}\n'), null],
+  ["http.Error with 401 inside a call in its message", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\thttp.Error(w, msg(a, 401), 500)\n\t\treturn\n\t}\n}\n'), null],
+  ["another package's Error with 401", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.Header.Get("Authorization") == "" {\n\t\tlogger.Error(w, "x", 401)\n\t\treturn\n\t}\n}\n'), null],
+  ["http.Error with 401, no credential read", GO_NET('func main() { http.HandleFunc("/x", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tif r.URL.Query().Get("id") == "" {\n\t\thttp.Error(w, "Unauthorized", 401)\n\t\treturn\n\t}\n}\n'), null],
 ];
 
 test("a Go handler or middleware is judged by the same in-body rule in gin as in net/http", () => {
@@ -3635,7 +3657,20 @@ const GIN_ORDER_CASES = [
   ["r.Use of logging and then authentication, in one call", { "main.go": GIN_MAIN('\tr.Use(gin.Logger(), AuthRequired())\n\tr.GET("/x", list)') }, { "GET /x": before("main.go:7") }],
   ["r.Use only in a comment", { "main.go": GIN_MAIN('\t// r.Use(AuthRequired())\n\tr.GET("/x", list)') }, { "GET /x": null }],
   ["r.Use only in a string", { "main.go": GIN_MAIN('\tlog.Print("r.Use(AuthRequired())")\n\tr.GET("/x", list)') }, { "GET /x": null }],
-  ["r.Use of a func literal, whose body is not read", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) { checkAuth(c) })\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  ["r.Use of a func literal whose body checks nothing it shows", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) { checkAuth(c) })\n\tr.GET("/x", list)') }, { "GET /x": null }],
+  // A func literal handed to Use, or to Group, is not read for a check, even one that refuses: a
+  // credential read and a refusal side by side do not show that the refusal stops what lacks the
+  // credential, and a Use covers every route after it.
+  ["r.Use of a func literal that reads a credential and aborts with 401", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.AbortWithStatus(401)\n\t\t\treturn\n\t\t}\n\t\tc.Next()\n\t})\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["a group's Use of a func literal that reads a credential and aborts with 401", { "main.go": GIN_MAIN('\tg := r.Group("/api")\n\tg.Use(func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "no"})\n\t\t\treturn\n\t\t}\n\t})\n\tg.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use of a func literal that verifies a signature", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) {\n\t\tif !hmac.Equal(mac(c), sig) {\n\t\t\tc.AbortWithStatus(403)\n\t\t}\n\t})\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use of logging and a func literal that refuses, in one call", { "main.go": GIN_MAIN('\tr.Use(gin.Logger(), func(c *gin.Context) {\n\t\tif c.GetHeader("X-API-Key") != key {\n\t\t\tc.JSON(401, gin.H{"error": gin.H{"code": 1}})\n\t\t\tc.Abort()\n\t\t}\n\t})\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use of a func literal that refuses, after the route", { "main.go": GIN_MAIN('\tr.DELETE("/x", remove)\n\tr.Use(func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.AbortWithStatus(401)\n\t\t}\n\t})') }, { "DELETE /x": null }],
+  ["another group's Use of a func literal that refuses", { "main.go": GIN_MAIN('\tadmin := r.Group("/admin")\n\tadmin.Use(func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.AbortWithStatus(401)\n\t\t}\n\t})\n\tpub := r.Group("/pub")\n\tpub.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use of a func literal that refuses but reads no credential", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) {\n\t\tif c.GetHeader("X-Request-Id") == "" {\n\t\t\tc.AbortWithStatus(401)\n\t\t}\n\t})\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use of a func literal that reads a credential and never refuses", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.Set("anonymous", true)\n\t\t}\n\t\tc.Next()\n\t})\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use of a func literal that reads a credential and refuses with 429", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.AbortWithStatus(429)\n\t\t}\n\t})\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["r.Use of a func literal whose refusal is only in a comment", { "main.go": GIN_MAIN('\tr.Use(func(c *gin.Context) {\n\t\t_ = c.GetHeader("Authorization") // c.AbortWithStatus(401)\n\t\tc.Next()\n\t})\n\tr.DELETE("/x", remove)') }, { "DELETE /x": null }],
   ["r.Use, then the router made again", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tr = gin.New()\n\tr.GET("/x", list)') }, { "GET /x": null }],
   ["a group made before r.Use", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tr.Use(AuthRequired())\n\tapi.GET("/x", list)') }, { "GET /x": null }],
   ["a group made after r.Use", { "main.go": GIN_MAIN('\tr.Use(AuthRequired())\n\tapi := r.Group("/api")\n\tapi.GET("/x", list)') }, { "GET /x": before("main.go:7") }],
@@ -3653,6 +3688,8 @@ const GIN_ORDER_CASES = [
   ["a group given logging and authentication by one Use", { "main.go": GIN_MAIN('\tapi := r.Group("/api").Use(Logger(), AuthRequired())\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": before("main.go:7") }],
   ["a group given logging and then authentication by two Uses", { "main.go": GIN_MAIN('\tapi := r.Group("/api").Use(Logger()).Use(AuthRequired())\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": before("main.go:7") }],
   ["a group given authentication by a Use over lines", { "main.go": GIN_MAIN('\tapi := r.\n\t\tGroup("/api").\n\t\tUse(AuthRequired())\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": before("main.go:9") }],
+  ["a group made with a func literal that reads a credential and refuses", { "main.go": GIN_MAIN('\tapi := r.Group("/api", func(c *gin.Context) {\n\t\tif c.GetHeader("Authorization") == "" {\n\t\t\tc.AbortWithStatus(401)\n\t\t}\n\t})\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": null }],
+  ["a group made with a func literal that refuses nothing", { "main.go": GIN_MAIN('\tapi := r.Group("/api", func(c *gin.Context) {\n\t\tc.Set("seen", c.GetHeader("Authorization"))\n\t})\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": null }],
   ["a group given a func literal by a Use as it is made", { "main.go": GIN_MAIN('\tapi := r.Group("/api").Use(func(c *gin.Context) { checkAuth(c) })\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": null }],
   ["a group given authentication by a Use, made again so in an if", { "main.go": GIN_MAIN('\tapi := r.Group("/api")\n\tif x {\n\t\tapi = r.Group("/api").Use(AuthRequired())\n\t}\n\tapi.DELETE("/x", remove)') }, { "DELETE /x": null }],
   ["a project function named Use, handed authentication, that makes a router", { "main.go": GIN_FILE("main", 'func main() {\n\tapi := Use(AuthRequired())\n\tapi.DELETE("/x", remove)\n}\n\nfunc Use(m gin.HandlerFunc) *gin.Engine {\n\treturn gin.New()\n}\n') }, { "DELETE /x": null }],
@@ -3945,6 +3982,29 @@ test("outside Gin, a router's Use counts for a route registered before it", () =
   ]) {
     const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));
     if (routes.length !== 1 || routes[0].protectedBy !== "router-wide middleware") wrong.push(`${name}: ${JSON.stringify(routes.map((r) => r.protectedBy))}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// Outside Gin too, a func literal handed to Use is not read for a check: there it would cover every
+// route in the project.
+test("outside Gin, a router's Use of a func literal is not read for a check", () => {
+  const refuses = (read, refusal) =>
+    `\tr.Use(func(next http.Handler) http.Handler {\n\t\treturn http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {\n\t\t\tif ${read} {\n\t\t\t\t${refusal}\n\t\t\t\treturn\n\t\t\t}\n\t\t\tnext.ServeHTTP(w, req)\n\t\t})\n\t})\n`;
+  const wrong = [];
+  for (const [name, src, want] of [
+    ["chi, http.Error with StatusUnauthorized", GO_CHI(refuses('req.Header.Get("Authorization") == ""', 'http.Error(w, "no", http.StatusUnauthorized)') + '\tr.Delete("/x", remove)'), null],
+    ["chi, http.Error with 401 written as a number", GO_CHI(refuses('req.Header.Get("Authorization") == ""', 'http.Error(w, "no", 401)') + '\tr.Delete("/x", remove)'), null],
+    ["gorilla/mux, WriteHeader(403)", GO_MUX(refuses('req.Header.Get("X-API-Key") != key', "w.WriteHeader(403)") + '\tr.HandleFunc("/x", remove)'), null],
+    ["Echo, a literal returning a literal", GO_ECHO('\te.Use(func(next echo.HandlerFunc) echo.HandlerFunc {\n\t\treturn func(c echo.Context) error {\n\t\t\tif c.Request().Header.Get("Authorization") == "" {\n\t\t\t\treturn c.NoContent(http.StatusUnauthorized)\n\t\t\t}\n\t\t\treturn next(c)\n\t\t}\n\t})\n\te.DELETE("/x", remove)'), null],
+    ["chi, a literal that only logs the credential", GO_CHI(refuses('req.Header.Get("Authorization") == ""', 'log.Print("401")') + '\tr.Delete("/x", remove)'), null],
+    ["chi, a literal that refuses with 400", GO_CHI(refuses('req.Header.Get("Authorization") == ""', 'http.Error(w, "no", 400)') + '\tr.Delete("/x", remove)'), null],
+    ["chi, a literal that refuses but reads no credential", GO_CHI(refuses('req.Header.Get("X-Request-Id") == ""', 'http.Error(w, "no", 401)') + '\tr.Delete("/x", remove)'), null],
+    ["chi, a literal that refuses, only in a comment", GO_CHI('\t// r.Use(func(next http.Handler) http.Handler { if req.Header.Get("Authorization") == "" { w.WriteHeader(401) } })\n\tr.Delete("/x", remove)'), null],
+  ]) {
+    const { routes } = run({ "main.go": src }, (d) => checkAuthentication(d));
+    const got = routes.length === 1 ? routes[0].protectedBy : `${routes.length} routes`;
+    if (got !== want) wrong.push(`${name}: ${JSON.stringify(got)}`);
   }
   assert.deepEqual(wrong, []);
 });

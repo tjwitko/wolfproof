@@ -2164,6 +2164,14 @@ chain is placed where it is mounted, as one built a call at a time is. On the ca
 only hono-examples moves: 38 to 42 routes, the four of its Stytch example's API, each covered by its
 own `Consumer.authenticateSession...()` middleware, so 37 stay open and its verdict holds.
 
+**After v1.24.0: two more ways a Go handler refuses are read.** `http.Error(w, msg, 401)` with the
+status written as a number now refuses, as `http.StatusUnauthorized` did. And values whose braces
+nest up to three deep, `gin.H{"error": gin.H{"code": 1}}`, may stand between gin's
+`c.JSON(401, ...)` and its `c.Abort()`, where one pair was allowed before. A handler that reads a
+credential header and refuses in one of these ways was reported open, and is now credited as a
+credential checked in the handler. On the calibration projects nothing moves: gitea and the three Go
+webhook deliverables use neither.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
