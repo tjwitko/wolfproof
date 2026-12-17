@@ -2149,7 +2149,9 @@ remove, AuthRequired(cfg))`, both of which were credited.
 is never closed is read to its line's end as before, but no further than the next route's call on
 that line, so `r.Delete("/x", r.Delete("/y", requireAuth(h)` credits `/y` and not `/x`.
 
-**After v1.23.3: a JavaScript route chained after another, each with its own path, is read, and so
+### After v1.24.0
+
+**After v1.24.0: a JavaScript route chained after another, each with its own path, is read, and so
 is Koa's `router.del`.** A route call returns its app or router in Express, Koa and Hono, but only
 the first route of `app.get('/a', h).delete('/u/:id', h2)` was read, and none of Hono's builder form,
 `const app = new Hono().get('/a', h).delete('/u/:id', h2)`, which Hono's typed client needs; Koa's
