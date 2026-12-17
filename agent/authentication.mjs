@@ -39,7 +39,7 @@
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
-import { callArgs, inSpans, jsCodeOnly, jsStringSpans, middlewareIndex } from "./js-middleware-order.mjs";
+import { callArgs, inSpans, jsChainLinks, jsCodeOnly, jsStringSpans, middlewareIndex } from "./js-middleware-order.mjs";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
@@ -725,6 +725,22 @@ function secondParameterIsNextIn(texts) {
   if (!projectsWhereItIs.has(texts)) projectsWhereItIs.set(texts, texts.some((t) => JS_SECOND_PARAMETER_IS_NEXT.test(t)));
   return projectsWhereItIs.get(texts);
 }
+// Koa's router names DELETE `del` too (@koa/router, koa-router); elsewhere `.del(` is not a route. A
+// file that imports Koa is "file"'s; one that imports no framework, in a project where a file imports
+// Koa, is "project"'s: the route files a Koa project hands its router to, and its helpers too, so
+// there a `del` is a route only with more to show for it (routes()).
+const JS_KOA_IMPORT = /(?:from\s*|require\s*\(\s*)(['"`])(?:koa|@koa\/[^'"`]+|koa-[\w-]+)\1/;
+const projectsWithKoa = new WeakMap();
+function koaIn(text, texts) {
+  if (JS_KOA_IMPORT.test(text)) return "file";
+  if (JS_SECOND_PARAMETER_IS_NEXT.test(text) || JS_FRAMEWORKS.some(([, re]) => re.test(text))) return null;
+  if (!projectsWithKoa.has(texts)) projectsWithKoa.set(texts, texts.some((t) => JS_KOA_IMPORT.test(t)));
+  return projectsWithKoa.get(texts) ? "project" : null;
+}
+// A Koa handler written in place: a function whose first parameter is `ctx` or `context`.
+const JS_KOA_HANDLER =
+  /\bfunction\b[\s*\w$]*\(\s*(?:ctx|context)\b|\(\s*(?:ctx|context)\b[^()]*\)\s*(?::[^=()]+)?=>|(?:^|[^\w$.])(?:ctx|context)\s*=>/;
+const JS_USE_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\.\s*use\s*\(/g;
 const projectFrameworks = new WeakMap();
 function frameworkIn(text, texts, known) {
   const named = (t) => known.filter(([, re]) => re.test(t)).map(([name]) => name);
@@ -848,7 +864,9 @@ const pythonAdapter = {
 // `app.get("port")`, which is Express's *settings getter* and appears in almost every Express app;
 // without the leading slash it matches `map.delete("key")` and `cache.get("user:1")`.
 const JS_ROUTE_RE =
-  /\b(\w+)\s*\.\s*(get|post|put|patch|delete|all|head|options)\s*\(\s*(['"`])(\/[^'"`\n]*)\3\s*,/g;
+  /\b(\w+)\s*\.\s*(get|post|put|patch|delete|del|all|head|options)\s*\(\s*(['"`])(\/[^'"`\n]*)\3\s*,/g;
+// A link of a chain (jsChainLinks) that is a route: a method and a path, then another argument.
+const JS_LINK_ROUTE_RE = /\s*\.\s*(get|post|put|patch|delete|del|all|head|options)\s*\(\s*(['"`])(\/[^'"`\n]*)\2\s*,/y;
 
 // Fastify's object form: `.route({ method: METHOD, url: PATH, preHandler: auth })`. Written with
 // identifiers rather than literals for the reason given on the jsAdapter idiom below.
@@ -1605,11 +1623,12 @@ const jsAdapter = {
     const spans = jsStringSpans(text);
     const quoted = (index) => inSpans(spans, index);
 
-    JS_ROUTE_RE.lastIndex = 0;
-    let m;
-    while ((m = JS_ROUTE_RE.exec(text))) {
-      if (quoted(m.index)) continue;
-      if (isRequestNotRoute(text, m)) continue;
+    const koa = koaIn(text, texts);
+    // A `del` in a file Koa is the project's and not the file's: kept once all is read (below).
+    const held = [];
+    const vouched = new Set();
+    // One route call: `m` matched from the call's name (or its link's `.`) to the comma after the path.
+    const route = (m, object, verb, path) => {
       // Everything from the path to the end of the call is where route middleware lives. Bounded
       // so a long handler body cannot drag an unrelated `auth` mention into the decision.
       // And bounded by the call's closing parenthesis: the line after the route is not its middleware,
@@ -1623,17 +1642,58 @@ const jsAdapter = {
         .split("\n")
         .slice(0, 4)
         .join("\n");
+      if (verb === "del" && koa === "project") held.push({ at: out.length, object, args: args ?? text.slice(open + 1, open + 301) });
+      else if (object) vouched.add(object);
       out.push({
-        method: m[2].toUpperCase(),
-        route: m[4],
-        declaration: m[0],
+        method: verb === "del" ? "DELETE" : verb.toUpperCase(),
+        route: path,
+        declaration: m[0].trim(),
         context: tail,
         inlineBodies: inlineHandlerBodies(text, m.index, express),
         line: lineAt(m.index),
         // Where it is registered, for the middleware registered before it (js-middleware-order.mjs).
-        ...placed(m[1], m.index),
-        ...(unplaced ? notPlaced(m[1], m.index) : {}),
+        ...placed(object, m.index),
+        ...(unplaced ? notPlaced(object, m.index) : {}),
       });
+    };
+
+    // A call that is not a route, and so begins no chain of routes: a request (`api.get('/x', {...})`).
+    const notRoutes = new Set();
+    JS_ROUTE_RE.lastIndex = 0;
+    let m;
+    while ((m = JS_ROUTE_RE.exec(text))) {
+      if (quoted(m.index) || (m[2] === "del" && !koa) || isRequestNotRoute(text, m)) {
+        notRoutes.add(m.index);
+        continue;
+      }
+      route(m, m[1], m[2], m[4]);
+    }
+
+    // The routes chained after a route, a `.use` or a router being made, each with its own path:
+    // `app.get('/a', h).delete('/u/:id', h2)`, Hono's `new Hono().get('/a', h).delete(...)`.
+    for (const link of jsChainLinks(text)) {
+      // A chain written in a string has no closed call (bracketCloses), and so no links.
+      if (notRoutes.has(link.head)) continue;
+      JS_LINK_ROUTE_RE.lastIndex = link.at;
+      const l = JS_LINK_ROUTE_RE.exec(text);
+      if (!l || (l[1] === "del" && !koa)) continue;
+      const lm = Object.assign([text.slice(link.at, l.index + l[0].length)], { index: link.at });
+      if (isRequestNotRoute(text, lm)) continue;
+      route(lm, link.object, l[1], l[3]);
+    }
+
+    // A `del` that only the project makes Koa's is a route when it hands a Koa handler written in
+    // place, or when its object makes another route or a `.use` in the file: a helper's
+    // `store.del('/sessions/x', cb)` does neither.
+    if (held.length) {
+      JS_USE_CALL_RE.lastIndex = 0;
+      while ((m = JS_USE_CALL_RE.exec(text))) if (!quoted(m.index)) vouched.add(m[1]);
+      const drop = new Set(held.filter((h) => !JS_KOA_HANDLER.test(h.args) && !vouched.has(h.object)).map((h) => h.at));
+      if (drop.size) {
+        const kept = out.filter((_, i) => !drop.has(i));
+        out.length = 0;
+        out.push(...kept);
+      }
     }
 
     out.push(...nodeHttpRoutes(text, lineAt, quoted));

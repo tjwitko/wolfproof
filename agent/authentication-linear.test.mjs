@@ -99,6 +99,12 @@ test("long runs are read in time that grows with their length", () => {
     // A route's call is read 20,000 characters in, so one long name costs a bounded amount: twelve do not.
     "long names among twelve routes' arguments": `route(("app.get('/x', " + "a".repeat(19000) + ")\\n").repeat(12))`,
     "space after function": `route("app.get('/x', function" + " ".repeat(${n}) + ")\\n")`,
+    // A chain begins at each `.use`, route call or router being made, and each is closed by one
+    // reading of the file's brackets, not by reading on from it.
+    "uses nested in one another": `route("const express = require('express');\\nconst app = express();\\n" + "app.use(".repeat(10000) + "x" + ")".repeat(10000))`,
+    "routers being made, none closed": `route("const express = require('express');\\n" + "Router(".repeat(12000))`,
+    "route calls with a name for a path, nested": `route("const express = require('express');\\nconst app = express();\\n" + "app.get(A, ".repeat(9000))`,
+    "Hono apps being made, none closed": `route("import { Hono } from 'hono';\\n" + "new Hono(".repeat(9000))`,
   };
   const here = path.dirname(fileURLToPath(import.meta.url));
   for (const [name, call] of Object.entries(shapes)) {

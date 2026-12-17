@@ -2149,6 +2149,21 @@ remove, AuthRequired(cfg))`, both of which were credited.
 is never closed is read to its line's end as before, but no further than the next route's call on
 that line, so `r.Delete("/x", r.Delete("/y", requireAuth(h)` credits `/y` and not `/x`.
 
+### After v1.24.0
+
+**After v1.24.0: a JavaScript route chained after another, each with its own path, is read, and so
+is Koa's `router.del`.** A route call returns its app or router in Express, Koa and Hono, but only
+the first route of `app.get('/a', h).delete('/u/:id', h2)` was read, and none of Hono's builder form,
+`const app = new Hono().get('/a', h).delete('/u/:id', h2)`, which Hono's typed client needs; Koa's
+`router.del(path, h)` was not read as a route. It is now, in a file that imports Koa, and in a file
+that imports no framework in a project where one does when it hands a handler taking `ctx` or its
+object makes another route or a `.use` there. These routes are now reported, open where nothing
+covers them, so a project can find routes, and open ones, it was not told of before. A `.use`
+chained among them covers the routes chained after it, on the same object, and a router made as a
+chain is placed where it is mounted, as one built a call at a time is. On the calibration projects
+only hono-examples moves: 38 to 42 routes, the four of its Stytch example's API, each covered by its
+own `Consumer.authenticateSession...()` middleware, so 37 stay open and its verdict holds.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

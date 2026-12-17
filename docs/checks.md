@@ -148,7 +148,29 @@ and the end of its call, never from the line after it. In Express's chained form
 `router.route(path).get(...).post(...)`, each method's call is read to its own closing parenthesis,
 whatever its arguments hold, and each method is judged by what its own call names; `.head` and
 `.options` are methods there as `.get` is. A call that never closes is judged from its first lines
-and ends the chain. A comment or a regular expression in a
+and ends the chain. A route call, a `.use` and Hono's `.route(path, sub)` return their app or
+router in Express, Koa and Hono, so what is chained after one is registered on the same object:
+`app.get('/a', list).delete('/u/:id', remove)` is two routes on `app`, and
+`app.get('/a', list).use(requireAuth).delete('/b', remove)` covers `/b` and not `/a`. So is what is
+chained after a router being made, `new Hono()`, `new Router()`, `express.Router()`, `Router()` or
+`require('express')()`:
+Hono's builder form, `export const api = new Hono().use('*', bearerAuth(...)).get('/a', h)`, registers
+both on `api`, and a router made with no name is its own object. A route chained after a request,
+`api(getState).get('/x', {...})`, or after a call that is not a route, is not one: a route method
+handed one argument, `cache.get(key).delete('/k', done)`, begins no chain and ends one. A route
+method whose first argument is followed by another begins and continues a chain when that argument
+is a string or template beginning with `/`, and, on a router the file makes (`express()`,
+`require('express')()`, `express.Router()`, `new Hono()`, `new Router()`, `Router()`, named or not),
+when it is a path of another form: a name, a regular expression, an array. A route call on another
+object, `client.get('/health', cb)`, does not make it a router. The route it makes is read itself only with a string path. So
+`app.get(PATHS.list, list).delete('/u/:id', remove)` reads the DELETE route where the file makes
+`app`, and `config.get('a.b', 1).put('/p', cb)` reads none. Koa's router names
+DELETE `del` too: `router.del('/u/:id', h)` is a DELETE route in a file that imports Koa, and in a
+file that imports no framework in a project where one imports Koa, as the route files a Koa project
+hands its router to do. There a `.del` is a route only when it hands a Koa handler written in place
+(a function whose first parameter is `ctx` or `context`), or when its object makes another route
+or a `.use` in the file, so a helper's `store.del('/sessions/x', cb)` is none. `.del` is no route
+elsewhere. A comment or a regular expression in a
 route's or a `.use`'s arguments is stepped over, so a quote in one opens nothing. In JavaScript and
 TypeScript a comment is not code wherever it starts on its line: `setupRoutes(); // app.use(requireAuth)`
 registers nothing, and nor does a `.use` in a block comment opened after code, while a `//` in a

@@ -364,6 +364,112 @@ test("express: every method of a chained route is read, whatever its call holds"
   }
 });
 
+// A route call returns its app or router in Express, Koa and Hono, so a route chained after it,
+// with a path of its own, is a route on the same object, as is one chained after a router being
+// made: Hono's builder form, which its typed client needs. Koa's router names DELETE `del` too.
+// A request chained after a call that makes a client, or after a request, is not a route.
+// A Koa project's route files are often handed the router and import nothing themselves.
+test("Koa's del is a route in a file that imports Koa, or no framework in a project that does", () => {
+  const server = "const Koa = require('koa');\nconst Router = require('@koa/router');\nconst app = new Koa();\nconst router = new Router();\nrequire('./routes/items')(router);\napp.use(router.routes());\n";
+  const routeFile = "module.exports = (router) => {\n  router.del('/b', async (ctx) => {});\n  router.get('/i', async (ctx) => {}).del('/c', async (ctx) => {});\n};\n";
+  const got = (files) => routesOf(run(files, checkAuthentication));
+  assert.deepEqual(got({ "server.js": server, "routes/items.js": routeFile }), { "DELETE /b": null, "GET /i": null, "DELETE /c": null });
+  // Where only the project imports Koa, a `del` is a route with a Koa handler written in place, or on
+  // an object that makes another route or a `.use` in the file; a helper's `del` has neither.
+  const withServer = (rel, text) => got({ "server.js": server, [rel]: text });
+  assert.deepEqual(withServer("lib/cache.js", "const store = new Map();\nexports.drop = (cb) => store.del('/sessions/x', cb);\n"), {});
+  assert.deepEqual(withServer("lib/files.js", "module.exports = (store, done) => store.del('/tmp/f', done);\n"), {});
+  assert.deepEqual(withServer("lib/c.js", "const store = new Map();\nexports.f = (cb) => { store.get('/k'); store.del('/k', cb); };\n"), {});
+  assert.deepEqual(withServer("lib/c.js", "exports.f = (store, ctx) => store.del('/k', ctx.done);\n"), {});
+  assert.deepEqual(withServer("lib/c.js", "exports.f = (store, ctx) => store.del('/k', done(ctx));\n"), {});
+  for (const handler of ["async (ctx: Context) => {}", "async function remove(ctx, next) {}", "async ctx => {}", "function* (context) {}"])
+    assert.deepEqual(withServer("routes/items.ts", `export default (router) => {\n  router.del('/b', ${handler});\n};\n`), { "DELETE /b": null }, handler);
+  assert.deepEqual(withServer("routes/items.js", "module.exports = (router) => {\n  router.get('/i', c.list);\n  router.del('/i/:id', c.remove);\n};\n"), {
+    "GET /i": null,
+    "DELETE /i/:id": null,
+  });
+  assert.deepEqual(withServer("routes/items.js", "module.exports = (router) => {\n  router.use(c.load);\n  router.del('/i/:id', c.remove);\n};\n"), { "DELETE /i/:id": null });
+  assert.deepEqual(withServer("routes/items.js", "module.exports = (router, store) => {\n  router.get('/i', c.list);\n  store.del('/i', c.remove);\n};\n"), { "GET /i": null });
+  // No file imports Koa: a cache's `del` is no route.
+  assert.deepEqual(got({ "server.js": "const express = require('express');\nconst app = express();\napp.get('/a', list);\n", "lib/cache.js": "module.exports = (cache) => { cache.del('/k', done); };\n" }), {
+    "GET /a": null,
+  });
+  // A file that imports another framework is that framework's, in a project with Koa as well.
+  for (const other of ["const express = require('express');", "import { Hono } from 'hono';"])
+    assert.deepEqual(got({ "server.js": server, "routes/items.js": "module.exports = (router) => { router.get('/i', list); };\n", "legacy.js": other + "\napp.del('/x', h);\n" }), { "GET /i": null });
+});
+
+test("routes chained one after another, each with its own path, are each read", () => {
+  const EXPRESS = "const express = require('express');\nconst app = express();\n";
+  const HONO = "import { Hono } from 'hono';\n";
+  const KOA = "const Router = require('@koa/router');\n";
+  const M = "route middleware";
+  const shapes = {
+    "an Express route after a route": [EXPRESS + "app.get('/a', list).delete('/u/:id', remove);\n", { "GET /a": null, "DELETE /u/:id": null }],
+    "an Express route after a route, with its own middleware": [EXPRESS + "app.get('/a', list).delete('/u/:id', requireAuth, remove);\n", { "GET /a": null, "DELETE /u/:id": M }],
+    "Express routes on lines of their own, a comment between": [
+      EXPRESS + "app\n  .get('/a', (req, res) => res.json([]))\n  // removes one\n  .delete('/u/:id', (req, res) => res.end());\n",
+      { "GET /a": null, "DELETE /u/:id": null },
+    ],
+    "an Express router being made": [
+      "const express = require('express');\nconst router = express.Router()\n  .get('/a', list)\n  .post('/b', requireAuth, create);\nmodule.exports = router;\n",
+      { "GET /a": null, "POST /b": M },
+    ],
+    "a route after a use": [EXPRESS + "app.use(express.json()).post('/b', create);\n", { "POST /b": null }],
+    "a Hono app being made": [HONO + "const app = new Hono()\n  .get('/a', (c) => c.text('ok'))\n  .delete('/u/:id', (c) => c.text('ok'));\nexport default app;\n", { "GET /a": null, "DELETE /u/:id": null }],
+    "a Hono app being made, with type arguments": [
+      HONO + "export const api = new Hono<{ Bindings: Env }>()\n  .get('/a', (c) => c.text('ok'))\n  .delete('/u/:id', requireAuth, (c) => c.text('ok'));\n",
+      { "GET /a": null, "DELETE /u/:id": M },
+    ],
+    "a Hono route after a route": [HONO + "const app = new Hono();\napp.get('/a', (c) => c.text('ok')).delete('/u/:id', (c) => c.text('ok'));\n", { "GET /a": null, "DELETE /u/:id": null }],
+    "a Koa route after a route, named del": [KOA + "const router = new Router();\nrouter.get('/a', list).del('/u/:id', remove);\n", { "GET /a": null, "DELETE /u/:id": null }],
+    "Koa's del": [KOA + "const router = new Router();\nrouter.del('/u/:id', requireAuth, remove);\n", { "DELETE /u/:id": M }],
+    "a Koa router being made": [KOA + "const router = new Router()\n  .get('/a', list)\n  .delete('/b', remove);\nmodule.exports = router;\n", { "GET /a": null, "DELETE /b": null }],
+    "a request after a call that makes a client": [EXPRESS + "api(getState).get('/api/v1/x', { params });\napp.get('/a', list);\n", { "GET /a": null }],
+    "a request after a client being made": [EXPRESS + "axios.create({ baseURL }).delete('/u/1', { headers });\nnew HttpClient().post('/x', body);\napp.get('/a', list);\n", { "GET /a": null }],
+    "a request after a request": [EXPRESS + "api.get('/x', { params }).delete('/y', { params });\napp.get('/a', list);\n", { "GET /a": null }],
+    "a request after an awaited request": [EXPRESS + "const r = await api.get('/x', cfg).delete('/y', cfg);\napp.get('/a', list);\n", { "GET /a": null }],
+    "a route method handed no path heads no chain": [
+      EXPRESS + "app.get('/a', list);\ncache.get(key).delete('/k', done);\nparams.get('x').post('/y', cb);\nmodule.exports = (store, id, cb) => store.get(id).put('/p', cb);\n",
+      { "GET /a": null },
+    ],
+    "a route method handed no path ends a chain": [EXPRESS + "app.get('/a', list).get(key).delete('/k', done);\n", { "GET /a": null }],
+    "a route method handed a call and a callback heads no chain": [EXPRESS + "cache.get(keyOf(x), cb).delete('/k', done);\nparams.get('a,b').post('/y', cb);\n", {}],
+    // A route whose path is not a string literal is not read, but what is chained after it is.
+    "routes after a route with a path of another form": [
+      EXPRESS +
+        "const A = '/a';\nconst R = { x: '/x' };\napp.get(/^\\/a(b)?$/, h).delete('/b', h);\napp.get(['/a', '/a2'], h).delete('/c', h);\napp.get(A , h).delete('/d', h);\napp.get(R.x, h).delete('/e', h);\napp.get('a', h).delete('/f', h);\n",
+      { "DELETE /b": null, "DELETE /c": null, "DELETE /d": null, "DELETE /e": null, "DELETE /f": null },
+    ],
+    "a route method handed a name or a string with no slash, on an object that is no router, heads no chain": [
+      EXPRESS +
+        "app.use(requireAuth);\napp.get('/a', list);\nfunction f(x, k, cb, done) { x.get(k, cb).delete('/k', done); }\nm.get(k, d).post('/y', cb);\nconfig.get('a.b', 1).put('/p', cb);\n",
+      { "GET /a": "authentication middleware registered before it (server.js:4)" },
+    ],
+    "an object that only makes route calls is no router a name or a call heads a chain on": [
+      EXPRESS +
+        "const client = makeClient();\nclient.get('/health', cb);\nfunction f(k, cb) { client.get(k, cb).delete('/k', cb); }\nconst cache = makeCache();\ncache.use('/x', plugin);\nfunction g(k, d, cb) { cache.get(k, d).post('/y', cb); }\n",
+      {},
+    ],
+    "routes after a path of another form on an app made with require": [
+      "const app = require('express')();\nconst r = require('express').Router();\nconst A = '/a';\napp.get(A, h).delete('/b', h);\nr.get(/^\\/a$/, h).delete('/c', h);\n",
+      { "DELETE /b": null, "DELETE /c": null },
+    ],
+    "a route after a link with a path of another form": [EXPRESS + "const B = '/b';\napp.get('/a', list).delete(B, h).post('/c', create);\n", { "GET /a": null, "POST /c": null }],
+    "a request chained after a route, with data": [EXPRESS + "app.get('/a', list).post('/b', { id: 1 });\n", { "GET /a": null }],
+    "a test's requests": [EXPRESS + "app.get('/a', list);\nrequest(app).post('/a').send({}).expect(200);\nrequest(app).get('/b', done);\n", { "GET /a": null }],
+    "a call after a route that is not one": [EXPRESS + "app.get('/a', list).listen(3000);\n", { "GET /a": null }],
+    "del outside Koa": [EXPRESS + "app.get('/a', list);\ncache.del('/k', done);\napp.get('/b', list).del('/c', done);\n", { "GET /a": null, "GET /b": null }],
+    "a chain in a string": [EXPRESS + "const doc = \"app.get('/a', h).delete('/b', h)\";\napp.get('/c', list);\n", { "GET /c": null }],
+    "a link that never closes": [EXPRESS + "app.get('/a', list).delete('/b', requireAuth, (req, res) => {\n  res.end();\n", { "GET /a": null, "DELETE /b": M }],
+    "a link that never closes, and what looks like a link inside it": [EXPRESS + "app.get('/a', list).delete('/b',\n  .post('/c', create)\n", { "GET /a": null, "DELETE /b": null }],
+  };
+  for (const [name, [src, expected]] of Object.entries(shapes)) {
+    const got = routesOf(run({ "server.js": "function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\n" + src }, checkAuthentication));
+    assert.deepEqual(got, expected, name);
+  }
+});
+
 // A chained method's arguments run in order, as app.delete's do. In Express a handler that takes
 // (req, res) cannot pass the request on, so middleware written after it never runs. In Koa the
 // second parameter is next, so the middleware after it does.

@@ -338,7 +338,7 @@
       "language": "JavaScript/TypeScript",
       "note": "Hono's examples",
       "expected": {
-        "routes": 38,
+        "routes": 42,
         "open": 37,
         "exempt": 1,
         "unread": 0,
