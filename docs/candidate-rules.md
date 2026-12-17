@@ -3350,6 +3350,33 @@ judged by what its body does, by the rule for checks inside a handler, in gin's 
 net/http's. Both reproductions read `/x` as open. On the calibration projects only gitea moves,
 706 to 741 of 823 routes open, blocked before and after; the upgrade note says why.
 
+### 58. A Go route's handler counted as its middleware, and gin middleware counted where gin does not run it first — fixed in v1.24.0
+
+A Go route's middleware was read from everything in the route call, the handler included, so a
+handler whose name held an authentication word protected its own route. Gin runs a route's
+arguments in order, yet middleware written after the handler was credited, and so was a gin
+`r.Use(...)` for routes registered before it. Separately, a `Use` or a route's own middleware was
+credited by an authentication word anywhere in a name (`AuthorHeaders`), or by a list of words
+(`currentUser`, `identity`, `guard`) that do not say a request without a signed-in caller is refused.
+
+**Measured** on v1.23.3, with the authentication check, each route reading as protected:
+`http.HandleFunc("/x", deleteAuthTokens)` and gin's `r.GET("/oauth/callback", authCallback)`
+("middleware in the route's chain"); gin's `r.DELETE("/x", remove, AuthRequired())`, where `remove`
+runs before the check; gin's `r.DELETE("/x", remove)` followed by `r.Use(AuthRequired())`, and
+`r.Use(AuthorHeaders())` before a route ("router-wide middleware").
+
+**Fixed:** the handler argument is left out of a route's middleware (gin's last argument, Echo's
+first after the path, and in net/http, chi and gorilla/mux every name in it that is not called on
+something), while a wrapper around it, `requireAuth(h)`, still counts. Gin middleware counts only
+before the handler, and a gin `Use` only for the routes and groups made from that router after it,
+in the same block. A `Use`, a group's middleware or a route's own middleware is judged by whole
+words of the name that runs, with the rules the upgrade note lists. All five reproductions read
+open, and `r.Use(AuthRequired())` before a route, a gin group made with it, and `requireAuth(h)`
+still read protected. On the calibration projects only gitea moves, 741 to 799 of 823 routes open,
+blocked before and after; the upgrade note says why. Large files are read in linear time: a 500 KB
+file of blank import lines, or of `func()` repeated on one line, is read in under a quarter of a
+second.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
