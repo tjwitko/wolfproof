@@ -11,9 +11,58 @@ const lines = (s) => s.split("\n").length;
 test("a data module over the limit is read as its code, with the literal's text replaced", () => {
   const js = `// generated\nexport const appsCsv64 = "${data(2 * 1024 * 1024)}";\nexport default appsCsv64;\n`;
   const r = withoutLiterals(js, "js", LIMIT);
-  assert.deepEqual(r, { text: '// generated\nexport const appsCsv64 = "literal";\nexport default appsCsv64;\n', literals: 1 });
+  assert.deepEqual(r, { text: '// generated\nexport const appsCsv64 = "literalx0";\nexport default appsCsv64;\n', literals: 1 });
   const py = `DATA = b'${data(2 * 1024 * 1024)}'\nRAW = r"${data(10)}"\n`;
-  assert.deepEqual(withoutLiterals(py, "py", LIMIT), { text: `DATA = b'literal'\nRAW = r"${data(10)}"\n`, literals: 1 });
+  assert.deepEqual(withoutLiterals(py, "py", LIMIT), { text: `DATA = b'literalx0'\nRAW = r"${data(10)}"\n`, literals: 1 });
+});
+
+// Checks compare strings: a route's path with the prefix an app.use guards. Two replaced literals must
+// not read as equal, nor one as starting the other, nor as equal to or starting what the file keeps;
+// and a path keeps its slash, or it is no route.
+test("each replaced literal has its own name, which no string the file keeps equals, starts or holds", async () => {
+  const big = (n) => `/${data(n)}`;
+  const kept = ["literal", "literalx", "l", "/a"];
+  const js =
+    `const app = require("express")();\nconst requireAuth = (req, res, next) => next();\n` +
+    kept.map((k) => `app.use("${k}", requireAuth);\n`).join("") +
+    `app.use("${big(300_000)}", requireAuth);\napp.delete("${big(300_001)}", (req, res) => res.sendStatus(204));\n` +
+    Array.from({ length: 11 }, (_, i) => `const d${i} = "${data(30_000 + i)}";\n`).join("") +
+    "app.listen(3000);\n";
+  const r = withoutLiterals(js, "js", LIMIT);
+  const names = [...r.text.matchAll(/"\/?([A-Za-z]iteral[^"]*)"/g)].map((m) => m[1]).filter((n) => !kept.includes(n));
+  // Only the two paths are needed to fit; the names are as wide as all the data literals need.
+  assert.deepEqual(names.sort(), ["biteralx00", "biteralx01"], r.text.slice(0, 600));
+  assert.equal(new Set(names).size, names.length, "each name is its own");
+  assert.equal(new Set(names.map((n) => n.length)).size, 1, "one width, so none starts another");
+  assert.ok(names.every((n) => n.startsWith("biteralx")), names.join(" "));
+  for (const n of names) {
+    for (const k of kept) assert.ok(!n.startsWith(k) && !`/${n}`.startsWith(k), `${k} starts ${n}`);
+    assert.equal(js.includes(n), false, `${n} is in the file`);
+  }
+  const [use, del] = r.text.split("\n").slice(6, 8).map((l) => l.match(/"([^"]*)"/)[1]);
+  assert.match(use, /^\/biteralx\d+$/);
+  assert.match(del, /^\/biteralx\d+$/);
+  assert.notEqual(use, del);
+
+  // A name already in the file, in a comment or inside a kept string, is not used.
+  const named = `// literalx0\nconst a = "${data(600_000)}";\nconst b = "x literalx1 y";\n`;
+  const t = withoutLiterals(named, "js", LIMIT).text;
+  assert.equal(t.split("\n")[1], 'const a = "aiteralx0";', t);
+
+  // Through the check: the DELETE route is read, and is open, as it is with two short paths.
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("fs");
+  const { tmpdir } = await import("os");
+  const path = (await import("path")).default;
+  const { checkAuthentication } = await import("./authentication.mjs");
+  const d = mkdtempSync(path.join(tmpdir(), "literals-"));
+  try {
+    mkdirSync(path.join(d, "src"));
+    writeFileSync(path.join(d, "package.json"), '{"dependencies":{"express":"^4.19.2"}}');
+    writeFileSync(path.join(d, "src/server.js"), js);
+    assert.deepEqual(checkAuthentication(d).routes.map((x) => [x.method, x.route, x.line, x.protectedBy]), [["DELETE", del, 8, null]]);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
 });
 
 test("a file under the limit is its own text", () => {
@@ -27,12 +76,12 @@ test("code between two huge literals is kept whole, on the lines it was on", () 
   const js = `const a = "${data(1024 * 1024)}";\n${code}const b = \`${data(500_000)}\n${data(500_000)}\n\`;\nmodule.exports = { a, b };\n`;
   const r = withoutLiterals(js, "js", LIMIT);
   assert.equal(r.literals, 2);
-  assert.equal(r.text, `const a = "literal";\n${code}const b = \`literal\n\n\`;\nmodule.exports = { a, b };\n`);
+  assert.equal(r.text, `const a = "literalx0";\n${code}const b = \`literalx1\n\n\`;\nmodule.exports = { a, b };\n`);
   assert.equal(lines(r.text), lines(js), "line numbers hold");
 
   const py = `A = """${data(600_000)}\n${data(600_000)}"""\ndef handler(request):\n    os.system("ping " + request.args["host"])\nB = '${data(600_000)}'\n`;
   const p = withoutLiterals(py, "py", LIMIT);
-  assert.equal(p.text, `A = """literal\n"""\ndef handler(request):\n    os.system("ping " + request.args["host"])\nB = 'literal'\n`);
+  assert.equal(p.text, `A = """literalx0\n"""\ndef handler(request):\n    os.system("ping " + request.args["host"])\nB = 'literalx1'\n`);
   assert.equal(lines(p.text), lines(py));
 });
 
@@ -41,14 +90,14 @@ test("only the longest literals go, until the file is under the limit: short one
   const js = `${routes}const big = "${data(700_000)}";\nconst small = "${data(100_000)}";\n`;
   const r = withoutLiterals(js, "js", LIMIT);
   assert.equal(r.literals, 1);
-  assert.equal(r.text, `${routes}const big = "literal";\nconst small = "${data(100_000)}";\n`);
+  assert.equal(r.text, `${routes}const big = "literalx0";\nconst small = "${data(100_000)}";\n`);
 });
 
 test("a template's substitutions are code, and are kept; an f-string's braces make it code-shaped", () => {
   const js = `const t = \`${data(600_000)}\${require("child_process").exec(cmd)}${data(10)}\`;\n`;
-  assert.equal(withoutLiterals(js, "js", LIMIT).text, `const t = \`literal\${require("child_process").exec(cmd)}${data(10)}\`;\n`);
+  assert.equal(withoutLiterals(js, "js", LIMIT).text, `const t = \`literalx0\${require("child_process").exec(cmd)}${data(10)}\`;\n`);
   const nested = `const t = \`${data(600_000)}\${ { a: \`\${x}\` }.a }\`;\n`;
-  assert.equal(withoutLiterals(nested, "js", LIMIT).text, "const t = `literal${ { a: `${x}` }.a }`;\n");
+  assert.equal(withoutLiterals(nested, "js", LIMIT).text, "const t = `literalx0${ { a: `${x}` }.a }`;\n");
   const fstring = `X = f"{os.system(cmd)}${data(600_000)}"\n`;
   assert.equal(withoutLiterals(fstring, "py", LIMIT), null, "an f-string is not replaced, so the file stays over");
   const plain = `X = f"{name}${data(600_000)}"\n`;
@@ -58,15 +107,15 @@ test("a template's substitutions are code, and are kept; an f-string's braces ma
 test("a quoted string continued over lines keeps its continuations", () => {
   const js = `const s = "${data(300_000)}\\\n${data(300_000)}";\nf();\n`;
   const r = withoutLiterals(js, "js", LIMIT);
-  assert.equal(r.text, 'const s = "literal\\\n";\nf();\n');
+  assert.equal(r.text, 'const s = "literalx0\\\n";\nf();\n');
   assert.equal(lines(r.text), lines(js));
 });
 
 test("comments, regular expressions and division are not strings", () => {
   const text = `// it's "quoted"\n/* don't */\nconst r = /"[/']"/g; const q = a / b / c;\nconst s = "${data(600_000)}"; # not a comment in JS\n`;
-  assert.equal(withoutLiterals(text, "js", LIMIT).text, `// it's "quoted"\n/* don't */\nconst r = /"[/']"/g; const q = a / b / c;\nconst s = "literal"; # not a comment in JS\n`);
+  assert.equal(withoutLiterals(text, "js", LIMIT).text, `// it's "quoted"\n/* don't */\nconst r = /"[/']"/g; const q = a / b / c;\nconst s = "literalx0"; # not a comment in JS\n`);
   const py = `# it's "quoted"\nx = a / b  # don't\ns = "${data(600_000)}"\n`;
-  assert.equal(withoutLiterals(py, "py", LIMIT).text, `# it's "quoted"\nx = a / b  # don't\ns = "literal"\n`);
+  assert.equal(withoutLiterals(py, "py", LIMIT).text, `# it's "quoted"\nx = a / b  # don't\ns = "literalx0"\n`);
 });
 
 // What the tokenizer cannot follow, it does not guess: the file stays skipped, as before.
@@ -126,7 +175,7 @@ test("the source checks read a file over the limit without its literals, and fin
     assert.deepEqual(auth.routes.map((r) => [r.file, r.method, r.route, r.line, r.protectedBy]), [["src/server.js", "DELETE", "/admin/users", 3, null]]);
     assert.deepEqual(checkSecretRotation(d, "The database secret rotates every 30 days.").findings.map((f) => [f.file, f.line]), [["src/creds.py", 6]]);
     assert.match(checkManifestContract(d).unknown, /requires 1 environment variable/);
-    assert.deepEqual(walk(d).map((f) => [f.rel, f.text.includes(big), f.text.includes('"literal"')]), [["src/creds.py", false, true], ["src/server.js", false, true]]);
+    assert.deepEqual(walk(d).map((f) => [f.rel, f.text.includes(big), /"literalx\d+"/.test(f.text)]), [["src/creds.py", false, true], ["src/server.js", false, true]]);
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

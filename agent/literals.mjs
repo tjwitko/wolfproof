@@ -26,8 +26,8 @@ export const LITERAL_LANGUAGES = {
   ".py": PY,
 };
 
-// The text a replaced literal holds. A word, so the code reads as it did: an empty string would turn
-// `token === "<data>"` into a comparison with nothing.
+// The text a replaced literal holds starts with this word, so the code reads as it did: an empty string
+// would turn `token === "<data>"` into a comparison with nothing. See placeholders().
 const PLACEHOLDER = "literal";
 
 // After these words a slash starts a regular expression, not a division.
@@ -225,12 +225,36 @@ export function literalSpans(text, lang) {
   return null;
 }
 
-// The placeholder for one literal: the word, and the literal's line breaks after it. A quoted
+// The placeholder for one literal: its leading slash, if it has one, its name, and its line breaks.
+// The slash keeps a route's path a path: a route whose path has none is not read as a route. A quoted
 // string's line breaks are continuations, so each keeps its backslash.
-function placeholderFor(content, block) {
+function placeholderFor(name, content, block) {
   let lines = 0;
   for (let k = content.indexOf("\n"); k >= 0; k = content.indexOf("\n", k + 1)) lines++;
-  return PLACEHOLDER + (block ? "\n" : "\\\n").repeat(lines);
+  return (content.startsWith("/") ? "/" : "") + name + (block ? "\n" : "\\\n").repeat(lines);
+}
+
+/**
+ * A name for each of `count` literals, or null. Checks compare strings: a route's path with the prefix
+ * an app.use guards, a header with a name. So no two names are equal, none starts another (one width),
+ * none occurs anywhere in `text`, so none equals, starts or holds a string kept in it; and no string
+ * kept (`kept`, each literal's text) starts one, with or without the slash placeholderFor keeps, but
+ * the slash itself, which started the literal too. A relation the literals had with each other or
+ * with the rest is lost, which can only leave a route less covered than it was.
+ */
+function placeholders(text, kept, count) {
+  const width = String(Math.max(count - 1, 0)).length;
+  const starts = kept.filter((k) => k.length);
+  // The word first; then other first letters, since a kept "l" starts every name the word begins.
+  const firsts = [PLACEHOLDER[0], ..."abcdefghijkmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+  for (let n = 0; n < 1000; n++) {
+    const tag = `${firsts[n % firsts.length]}${PLACEHOLDER.slice(1)}${n >= firsts.length ? Math.floor(n / firsts.length).toString(36) : ""}x`;
+    if (text.includes(tag)) continue;
+    // A kept string that starts a name is no longer than it, or it would hold the tag.
+    if (starts.some((k) => k.length <= tag.length + 1 && (tag.startsWith(k) || (k !== "/" && `/${tag}`.startsWith(k))))) continue;
+    return Array.from({ length: count }, (_, i) => tag + String(i).padStart(width, "0"));
+  }
+  return null;
 }
 
 // The characters of base64 (standard and URL-safe) and hex.
@@ -282,19 +306,23 @@ export function withoutLiterals(text, lang, limit) {
   if (bytes <= limit) return { text, literals: 0 };
   const spans = literalSpans(text, lang);
   if (!spans) return null;
-  const sized = spans
-    .filter((s) => s.end > s.start)
-    .map((s) => ({ ...s, content: text.slice(s.start, s.end) }))
-    .filter((s) => isData(s.content))
-    .map((s) => ({ ...s, size: Buffer.byteLength(s.content), placeholder: placeholderFor(s.content, s.block) }))
+  const all = spans.map((s) => ({ ...s, content: text.slice(s.start, s.end) }));
+  const data = all.filter((s) => s.end > s.start && isData(s.content));
+  // Names are fixed before choosing, so a literal's saving is known; which literals stay is not, so
+  // every literal's text counts as kept. One that is replaced only makes the test stricter.
+  const names = placeholders(text, all.map((s) => s.content), data.length);
+  if (!names) return null;
+  const sized = data
+    .map((s) => ({ ...s, size: Buffer.byteLength(s.content) }))
     .sort((a, b) => b.size - a.size);
   const chosen = [];
   for (const s of sized) {
     if (bytes <= limit) break;
-    const saved = s.size - s.placeholder.length;
+    const placeholder = placeholderFor(names[chosen.length], s.content, s.block);
+    const saved = s.size - placeholder.length;
     if (saved <= 0) continue;
     bytes -= saved;
-    chosen.push(s);
+    chosen.push({ ...s, placeholder });
   }
   if (bytes > limit) return null;
   chosen.sort((a, b) => a.start - b.start);
