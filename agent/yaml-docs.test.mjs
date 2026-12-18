@@ -87,3 +87,71 @@ test("a document with errors is not read, and the reason is the parser's first l
   assert.match(yamlDocs(bomb, { maxAliasCount: 100 }).unread, /^did not parse as YAML \(/);
   assert.equal(yamlDocs(bomb).unread, null);
 });
+
+// A Rails app's `config/database.yml`, with what ERB adds that YAML cannot read: a control line on
+// its own and a hash rendered as JSON. Both were "did not parse as YAML", with a parser message that
+// said nothing about ERB.
+const ERB = "an ERB template, which is not YAML until it is rendered";
+const RAILS_DATABASE = [
+  "default: &default",
+  "  adapter: postgresql",
+  '  pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>',
+  '<% if ENV["DB_SSL"] %>',
+  "  sslmode: require",
+  "<% end %>",
+  "",
+  "production:",
+  "  <<: *default",
+  "  variables: <%= { statement_timeout: 5000 }.to_json %>",
+  "",
+].join("\n");
+
+test("an ERB file that parses only without its tags is an ERB template, and is not read", () => {
+  assert.deepEqual(yamlDocs(RAILS_DATABASE), { docs: [], unread: ERB });
+  const erb = {
+    "a control line": "a:\n  x: 1\n<% if x %>\n  b: 2\n<% end %>\n",
+    "a hash as JSON": "production:\n  settings: <%= { a: 1 }.to_json %>\n",
+    "trimmed tags": "a:\n  x: 1\n<%- if x -%>\n  b: 2\n<%- end -%>\n",
+    "a comment tag": "a:\n  x: 1\n<%# a note: on its own line %>\n  b: 2\n",
+    "an output tag on a line of its own": "production:\n<%= render_settings %>\n",
+    "the same, with Windows line ends": "production:\r\n<%= render_settings %>\r\n",
+    "the same, after a tab": "production:\n\t<%= render_settings %>\n",
+    // Each tag a key of its own: as one word for both, or as nothing, they would be one key twice.
+    "keys written by tags": "a:\n  x: 1\n<% if c %>\n  <%= k1 %>: 1\n  <%= k2 %>: 2\n<% end %>\n",
+    "explicit keys written by tags": "a:\n  x: 1\n<% if c %>\n  ? <%= k1 %>\n  : 1\n  ? <%= k2 %>\n  : 2\n<% end %>\n",
+    "a loop that writes keys": "queues:\n<% %w[a b].each do |q| %>\n  <%= q %>:\n    workers: 1\n<% end %>\n",
+    "a tag across lines": "a:\n  x: 1\n<% if x &&\n   y %>\n  b: 2\n<% end %>\n",
+    "the second document": "a: 1\n---\nb:\n  x: 1\n<% if x %>\n  c: 2\n<% end %>\n",
+  };
+  for (const [name, text] of Object.entries(erb)) assert.deepEqual(yamlDocs(text), { docs: [], unread: ERB }, name);
+});
+
+test("ERB that parses as it stands is read; a file broken without its tags keeps the parser's message", () => {
+  // Rails' own default: every tag a value, which YAML reads as the text it is.
+  const r = yamlDocs('default: &default\n  pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>\n<%= Rails.env %>:\n  <<: *default\n');
+  assert.equal(r.unread, null);
+  assert.equal(r.docs[0].default.pool, '<%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>');
+  const broken = {
+    // A tag in a comment, and the file broken somewhere else.
+    "ERB in a comment": "# <%= hi %>\na: 1\n b: 2\n",
+    // Broken with its tags and without them.
+    "broken beside its tags": "a:\n  x: 1\n<% if x %>\n  b: 2\n<% end %>\nc: 1\n d: 2\n",
+    // `<%%` is a literal `<%`, not a tag.
+    "an escaped tag": "a:\n  x: 1\n<%% if x %>\n  b: 2\n",
+    // An opening with no close is not a tag.
+    "an unclosed tag": "a:\n  x: 1\n<% if x\n  b: 2\n",
+    "no ERB at all": "a: 1\n b: 2\n",
+  };
+  for (const [name, text] of Object.entries(broken)) assert.match(yamlDocs(text).unread, /^did not parse as YAML \(/, name);
+  // A Helm template is a Helm template, whatever else it holds.
+  assert.equal(yamlDocs("kind: Deployment\nspec:\n  replicas: {{ .Values.n }}\n<% if x %>\n  a: 1\n<% end %>\n").unread, TEMPLATE);
+});
+
+test("ERB is looked for in one pass: a file of openings with no close, or of tags, is quick", () => {
+  for (const text of ["a: 1\n b: 2\n" + "<% ".repeat(200_000), "a: 1\n b: 2\n" + "<%= x %> ".repeat(60_000)]) {
+    const start = process.hrtime.bigint();
+    assert.match(yamlDocs(text).unread, /^did not parse as YAML/);
+    const ms = Number(process.hrtime.bigint() - start) / 1e6;
+    assert.ok(ms < 2000, `${ms} ms`);
+  }
+});

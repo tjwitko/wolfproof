@@ -2195,6 +2195,16 @@ replaced, told by the bytes it starts with; a module of base64 or hex of anythin
 is skipped there and the run exits 3, as before, with the reason in the `source_files` entry. On the
 calibration projects nothing moves: no file in them is over 512 KB only for base64 or hex.
 
+**After v1.24.0: an ERB file that is YAML once rendered is named as an ERB template.** A Rails
+`config/database.yml` with `<% if %>` on a line of its own, or `<%= { a: 1 }.to_json %>` as a
+value, does not parse as YAML, and the three manifest checks named it with the parser's message
+("Implicit keys need to be on a single line"). When a file does not parse and does once its ERB
+tags are taken out, the reason is now "an ERB template, which is not YAML until it is rendered", and
+the line ends with how to render one (`erb`). The file is still not read, so nothing moves in the
+exit code, or in factory mode, where it still blocks as not checked. A file whose tags parse as they
+stand (`password: <%= ENV["DB_PASSWORD"] %>`) is read as before, and one that does not parse without
+its tags either keeps the parser's message.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

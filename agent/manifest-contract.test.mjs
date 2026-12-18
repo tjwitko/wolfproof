@@ -268,4 +268,5 @@ test("only a file that was not read makes a missing variable unknown", () => {
   const broken = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed, "k8s/broken.yaml": "kind: Deployment\n bad: b\n" }, checkManifestContract);
   assert.deepEqual(broken.missing, []);
   assert.match(broken.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(SUPPORT_API_KEY\), but 1 YAML file\(s\) were not read \(k8s\/broken\.yaml: did not parse as YAML/);
+  assert.match(broken.unknown, /Render templates \(`helm template`, or `erb` for an ERB template\) and run the gate over the output$/);
 });

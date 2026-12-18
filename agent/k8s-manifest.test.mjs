@@ -214,6 +214,16 @@ test("a Helm template and a YAML file that does not parse are not read as manife
   assert.match(advisories[0], /^kubernetes manifests: 1 YAML file\(s\) were not read — chart\/templates\/deployment\.yaml \(a Helm or Go template, which is not a manifest until it is rendered\)\. Nothing in them was checked.*helm template/);
 });
 
+// A Rails app's database.yml with a control line: named as an ERB template, with how to render one,
+// rather than with the parser's message.
+test("an ERB file that does not parse as it stands is named as an ERB template, with how to render it", () => {
+  const db = 'default: &default\n  adapter: postgresql\n<% if ENV["DB_SSL"] %>\n  sslmode: require\n<% end %>\nproduction:\n  <<: *default\n';
+  const { failures, advisories } = run({ "config/database.yml": db, "k8s/deployment.yaml": deployment({ probe: true }), "app/main.py": APP_WITH_HEALTH }, k8sManifestFailures);
+  assert.deepEqual(failures, []);
+  assert.equal(advisories.length, 1, advisories.join("\n"));
+  assert.match(advisories[0], /^kubernetes manifests: 1 YAML file\(s\) were not read — config\/database\.yml \(an ERB template, which is not YAML until it is rendered\)\. .*\(`helm template`, or `erb` for an ERB template\)/);
+});
+
 // Review of the first version, repro A. A Deployment whose image is `example.com/web:${TAG}` blocks.
 // With `# rendered from chart {{ .Chart.Name }}` on line 1 the text held two braces, the file became
 // "a Helm template", and the check said "not checked — no Kubernetes manifests read": one comment

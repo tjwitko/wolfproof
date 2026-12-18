@@ -183,7 +183,7 @@ export function checkManifestContract(projectDir) {
       missing: [],
       unknown:
         `the code requires ${required.size} environment variable(s) and no Kubernetes workload was found to supply them` +
-        (notRead ? `; ${notRead}, and a workload in one of them would supply what it supplies unseen. Render templates (\`helm template\`) and run the gate over the output` : ""),
+        (notRead ? `; ${notRead}, and a workload in one of them would supply what it supplies unseen. Render templates (\`helm template\`, or \`erb\` for an ERB template) and run the gate over the output` : ""),
     };
   }
   if (opaque) {
@@ -201,7 +201,7 @@ export function checkManifestContract(projectDir) {
     return {
       ran: true,
       missing: [],
-      unknown: `${missing.length} variable(s) the code requires are set by no manifest that was read (${missing.map((m) => m.name).join(", ")}), but ${notRead}, so whether they are supplied is not known. Render templates (\`helm template\`) and run the gate over the output`,
+      unknown: `${missing.length} variable(s) the code requires are set by no manifest that was read (${missing.map((m) => m.name).join(", ")}), but ${notRead}, so whether they are supplied is not known. Render templates (\`helm template\`, or \`erb\` for an ERB template) and run the gate over the output`,
     };
   }
   return { ran: true, missing, unknown: null };
