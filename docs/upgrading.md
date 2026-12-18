@@ -2190,7 +2190,10 @@ string contents"), `--json` lists it under `readWithoutLiterals`, and factory mo
 line and at least 4 KB long, is replaced. Any other string may be code, so a webpack development bundle, whose modules are
 `eval("...")` strings, stays skipped, and so does a module holding CSV, which cannot be told from
 code by its characters. So a project whose only could-not-run was a base64 module can now exit 0 or
-1. On the calibration projects nothing moves: no file in them is over 512 KB only for base64 or hex.
+1. In factory mode only base64 or hex that decodes to an image, a font, a PDF, audio or video is
+replaced, told by the bytes it starts with; a module of base64 or hex of anything else, a CSV say,
+is skipped there and the run exits 3, as before, with the reason in the `source_files` entry. On the
+calibration projects nothing moves: no file in them is over 512 KB only for base64 or hex.
 
 ## Keeping current
 

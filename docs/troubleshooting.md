@@ -180,6 +180,11 @@ its characters, so neither is: a file still over 512 KB without its base64 and h
 and load it at build or run time. `--json` lists these files under `readWithoutLiterals`; in factory
 mode the line is the `read-without-literals` advisory, information.
 
+In factory mode only base64 or hex that decodes to an image, a font, a PDF, audio or video is
+replaced. A module over 512 KB for base64 or hex of anything else, a CSV say, is the `source_files`
+entry there, exit 3, ending "factory mode reads a file without them only when they decode to images,
+fonts, PDF, audio or video". The same way out applies: keep the data in a file that is not code.
+
 **"source_files: N directory(ies) could not be listed, so no check read the files in it", exit 3**
 — the gate runs as a user who cannot list the directories named, or cannot enter their parent
 (`chmod 644` on a directory lets it be listed and not entered). Every check skips such a directory,

@@ -20,7 +20,10 @@ or hex is read instead: its longest such literals' text is replaced on the same 
 every check reads the code around them, and the run names the file above the verdict as read
 without its string contents. Only a literal of at least 4 KB is replaced, so a route's path or a
 variable's name never is. Any other string may be code, CSV and prose included, and is never
-replaced. So does a directory that cannot be listed, for lack of permission say: no
+replaced. In factory mode only a literal that decodes to an image, a font, a PDF, audio or video is
+replaced, told by the bytes it starts with (not WebAssembly, and not gzip, zip or zlib): a file over
+512 KB for base64 or hex of anything else, a CSV say, is skipped there and the run exits 3, as before,
+with the reason in the entry. So does a directory that cannot be listed, for lack of permission say: no
 check reads what is in it, and the run names it and exits 3. The secret scan reads every file, so a
 file of any kind it is not permitted to open is exit 3 as well, whether or not git ignores it. In a git repository, a directory git ignores (the
 directory itself, not only what is in it) and

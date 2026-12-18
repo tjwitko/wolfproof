@@ -16,7 +16,7 @@ import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { READ_EXT, TEST_EXT, MAX_FILE_BYTES, readSource } from "./source-files.mjs";
+import { READ_EXT, TEST_EXT, MAX_FILE_BYTES, readSource, readingMediaOnly, readsMediaOnly } from "./source-files.mjs";
 import { SAST_EXT, MAX_FILE_BYTES as SAST_MAX_BYTES } from "./sast.mjs";
 import { LOCKFILES } from "./lockfiles.mjs";
 
@@ -155,10 +155,14 @@ function skippedWhy(full, ext) {
     return { bytes: null, why: `not readable (${e?.code || e?.message})`, code, readBy: null };
   }
   const limit = limitFor(ext);
+  // A file default mode reads without its base64 or hex, and factory mode does not: said, so the
+  // reason is not taken for its size alone.
+  let mediaOnlySkipped = false;
   if (bytes > limit && limit === MAX_FILE_BYTES) {
     let read = null;
     try {
       read = readSource(full, limit);
+      mediaOnlySkipped = !read && readsMediaOnly() && Boolean(readingMediaOnly(false, () => readSource(full, limit)));
     } catch {
       /* not readable: said below, as for any file */
     }
@@ -166,7 +170,10 @@ function skippedWhy(full, ext) {
   }
   if (bytes > limit) {
     const readBy = limit < SAST_MAX_BYTES && SAST_EXT.has(ext) && bytes <= SAST_MAX_BYTES ? "injection" : null;
-    return { bytes, why: `over the ${limitName(limit)} limit`, code, readBy };
+    const why = mediaOnlySkipped
+      ? `over the ${limitName(limit)} limit with its base64 or hex strings; factory mode reads a file without them only when they decode to images, fonts, PDF, audio or video`
+      : `over the ${limitName(limit)} limit`;
+    return { bytes, why, code, readBy };
   }
   try {
     accessSync(full, constants.R_OK);

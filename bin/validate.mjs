@@ -47,6 +47,7 @@ const { resolveControls, readConfig, CONFIG_FILE } = await import("../lib/resolv
 const { toolchain } = await import("../lib/toolchain.mjs").catch(notLoaded);
 const { scanImage, SEVERITIES: TRIVY_SEVERITIES } = await import("../agent/trivy.mjs").catch(notLoaded);
 const { scanSource } = await import("../agent/codeql.mjs").catch(notLoaded);
+const { readingMediaOnly } = await import("../agent/source-files.mjs").catch(notLoaded);
 const { setting, legacySettingsInUse } = await import("../lib/settings.mjs").catch(notLoaded);
 const {
   resolveBase,
@@ -251,7 +252,13 @@ function readKnownFile(projectDir, file) {
 // `knownFile` is the pipeline's snapshot. `knownMode` is for `wolfproof known` alone: "every" sets
 // aside every blocking finding with an ID, and "file" reads the snapshot at `knownFile` in place of
 // the project's own (which may be that same file), so the command sees what each entry matches.
-export async function runGate(projectDirArg, taskFile, { env = process.env, preCommit = false, baselineFile = null, factory = null, reviewedFile = null, knownFile = null, knownMode = null, trivy = null, codeql = false } = {}) {
+export async function runGate(projectDirArg, taskFile, options = {}) {
+  // In factory mode a code file over the size limit is read without only those literals that decode
+  // to media; in default mode, without any base64 or hex literal (agent/literals.mjs).
+  return readingMediaOnly(Boolean(options.factory), () => gate(projectDirArg, taskFile, options));
+}
+
+async function gate(projectDirArg, taskFile, { env = process.env, preCommit = false, baselineFile = null, factory = null, reviewedFile = null, knownFile = null, knownMode = null, trivy = null, codeql = false } = {}) {
   const projectDir = path.resolve(projectDirArg);
   checkInputs(projectDir, taskFile, baselineFile);
   if (trivy && (!trivy.image || !TRIVY_SEVERITIES.includes(trivy.severity))) {

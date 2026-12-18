@@ -9,7 +9,8 @@
 // two of 1.5 and 3 MB; `new Function("return process.env.X")` needs no bracket at all -- and the
 // checks that match text read code in a string as code, so replacing one would read less than a
 // smaller file is read. Text that is code cannot be told from CSV or prose by its characters, so those
-// are not replaced either. No check decodes base64, so such a literal says the same at any length.
+// are not replaced either. Factory mode replaces fewer: only base64 or hex that decodes to media
+// (isMedia), so there a module of any other base64 is skipped as before.
 //
 // The literals are found by a tokenizer, not a pattern, because what it gets wrong decides what is
 // read. Anything it cannot follow -- a string or regular expression that runs past its line, one
@@ -299,19 +300,54 @@ export function isData(text) {
   return true;
 }
 
+// The media formats factory mode replaces (withoutLiterals' mediaOnly), by the bytes a file of each
+// starts with: images, fonts, PDF, audio and video. A module of them is the same bytes as a .png or
+// .woff2 beside it, which no check reads either. Not WebAssembly, which is code, and not gzip, zip or
+// zlib, which can hold anything. Base64 or hex of anything else, a CSV say, is replaced outside
+// factory mode only.
+const bytesAt = (b, i, sig) => (typeof sig === "string" ? [...sig].map((c) => c.charCodeAt(0)) : sig).every((x, k) => b[i + k] === x);
+const MEDIA = [
+  (b) => bytesAt(b, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), // PNG
+  (b) => bytesAt(b, 0, [0xff, 0xd8, 0xff]), // JPEG
+  (b) => bytesAt(b, 0, "GIF87a") || bytesAt(b, 0, "GIF89a"),
+  (b) => bytesAt(b, 0, "RIFF") && bytesAt(b, 8, "WEBP"),
+  (b) => bytesAt(b, 0, [0x00, 0x00, 0x01, 0x00]), // ICO
+  (b) => bytesAt(b, 0, "wOFF") || bytesAt(b, 0, "wOF2"),
+  (b) => bytesAt(b, 0, [0x00, 0x01, 0x00, 0x00]) || bytesAt(b, 0, "OTTO") || bytesAt(b, 0, "true"), // TTF, OTF
+  (b) => bytesAt(b, 0, "%PDF-"),
+  (b) => bytesAt(b, 0, "ID3") || (b[0] === 0xff && [0xfb, 0xfa, 0xf3, 0xf2, 0xe3, 0xe2].includes(b[1])), // MP3
+  (b) => bytesAt(b, 4, "ftyp"), // MP4 and its family
+  (b) => bytesAt(b, 0, "OggS"),
+  (b) => bytesAt(b, 0, [0x1a, 0x45, 0xdf, 0xa3]), // WebM
+];
+
+/**
+ * Whether a data literal's text (isData) decodes, as base64 or as hex, to a file that starts as one of
+ * the media formats above. Only its start is decoded, with the line breaks and escapes isData allows
+ * taken out first; the n of an escaped \n would otherwise read as base64. Node's base64 decoder reads
+ * base64url's - and _ too, and skips the backslash of JSON's \/.
+ */
+export function isMedia(text) {
+  const run = text.slice(0, 4096).replace(/\\(?:\r\n|[\r\nnr])|[\r\n \t]/g, "").slice(0, 64);
+  const decoded = [Buffer.from(run, "base64")];
+  if (/^[0-9a-fA-F]+$/.test(run)) decoded.push(Buffer.from(run, "hex"));
+  return decoded.some((b) => b.length >= 8 && MEDIA.some((is) => is(b)));
+}
+
 /**
  * `text` with its longest data literals' contents replaced, longest first, until it is no more than
  * `limit` bytes: { text, literals } with the number replaced. The text itself when it is under the
  * limit already, and null when it cannot be followed or is still over with every data literal
- * replaced. A literal whose text is not data (isData) is never replaced.
+ * replaced. A literal whose text is not data (isData) is never replaced, and with `mediaOnly`
+ * (factory mode) neither is one that does not decode to a media file (isMedia).
  */
-export function withoutLiterals(text, lang, limit) {
+export function withoutLiterals(text, lang, limit, { mediaOnly = false } = {}) {
   let bytes = Buffer.byteLength(text);
   if (bytes <= limit) return { text, literals: 0 };
   const spans = literalSpans(text, lang);
   if (!spans) return null;
   const all = spans.map((s) => ({ ...s, content: text.slice(s.start, s.end) }));
-  const data = all.filter((s) => s.content.length >= MIN_DATA_CHARS && isData(s.content));
+  const data = all.filter((s) => s.content.length >= MIN_DATA_CHARS && isData(s.content) && (!mediaOnly || isMedia(s.content)));
   // Names are fixed before choosing, so a literal's saving is known; which literals stay is not, so
   // every literal's text counts as kept. One that is replaced only makes the test stricter.
   const names = placeholders(text, all.map((s) => s.content), data.length);

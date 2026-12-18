@@ -5,6 +5,7 @@
 // other did not, and immutability.mjs briefly carried two answers to "what is a comment". A check
 // that reads a different set of files, or strips a different set of lines, from the check beside it
 // gives two verdicts about one project and no way to tell which is right.
+import { AsyncLocalStorage } from "async_hooks";
 import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 
@@ -34,10 +35,26 @@ export const MAX_LITERAL_FILE_BYTES = 16 * 1024 * 1024;
 // Each walker reads the same large file; it is tokenized once.
 const literalCache = new Map();
 
+// Factory mode replaces only literals that decode to media (literals.mjs isMedia), so a module of
+// base64 or hex text is skipped there as before. Set for one run of the gate (runGate), and read by
+// every check through readSource, so none can read a file another skipped.
+const mediaOnly = new AsyncLocalStorage();
+
+/** Runs fn with the literals readSource replaces limited to media when `on`, as factory mode does. */
+export function readingMediaOnly(on, fn) {
+  return mediaOnly.run(Boolean(on), fn);
+}
+
+/** Whether readSource replaces only literals that decode to media here: true in factory mode. */
+export function readsMediaOnly() {
+  return mediaOnly.getStore() === true;
+}
+
 /**
  * A source file as the checks read it: { text, literals }. Over `limit`, a JavaScript, TypeScript or
  * Python file is read with its longest string literals' text replaced (`literals` says how many),
- * when that brings it under; otherwise null, and the file is skipped. Throws when it cannot be read.
+ * when that brings it under; otherwise null, and the file is skipped. In factory mode only literals
+ * that decode to media are replaced (readingMediaOnly). Throws when it cannot be read.
  * Every walker that applies the limit reads through here, and agent/coverage.mjs asks the same
  * question, so no check reads a file another one skipped.
  */
@@ -46,9 +63,10 @@ export function readSource(full, limit = MAX_FILE_BYTES) {
   if (st.size <= limit) return { text: readFileSync(full, "utf8"), literals: 0 };
   const lang = LITERAL_LANGUAGES[path.extname(full)];
   if (!lang || st.size > MAX_LITERAL_FILE_BYTES) return null;
-  const key = `${full}\0${limit}\0${st.size}\0${st.mtimeMs}`;
+  const media = readsMediaOnly();
+  const key = `${full}\0${limit}\0${st.size}\0${st.mtimeMs}\0${media}`;
   if (literalCache.has(key)) return literalCache.get(key);
-  const r = withoutLiterals(readFileSync(full, "utf8"), lang, limit);
+  const r = withoutLiterals(readFileSync(full, "utf8"), lang, limit, { mediaOnly: media });
   if (literalCache.size >= 32) literalCache.clear();
   literalCache.set(key, r);
   return r;

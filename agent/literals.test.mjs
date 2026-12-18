@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { isData, literalSpans, withoutLiterals } from "./literals.mjs";
+import { isData, isMedia, literalSpans, withoutLiterals } from "./literals.mjs";
 
 const LIMIT = 512 * 1024;
 // Base64-shaped data, made here so no file holds it.
@@ -202,6 +202,41 @@ test("the source checks read a file over the limit without its literals, and fin
   }
 });
 
+// Factory mode is set for a run, not passed to each check: every check reads through readSource, so
+// none reads a file another skipped, and a file read one way is not served from the cache the other.
+test("in factory mode the checks skip a module of base64 text, and read one of media", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("fs");
+  const { tmpdir } = await import("os");
+  const path = (await import("path")).default;
+  const { checkAuthentication } = await import("./authentication.mjs");
+  const { walk, readingMediaOnly } = await import("./source-files.mjs");
+  const { sourceCoverage } = await import("./coverage.mjs");
+  const d = mkdtempSync(path.join(tmpdir(), "literals-"));
+  try {
+    const route = '\nconst app = require("express")();\napp.delete("/admin/users", (req, res) => res.sendStatus(204));\napp.listen(3000);\n';
+    writeFileSync(path.join(d, "server.js"), `const a = "${data(1200 * 1024)}";${route}`);
+    const routes = () => checkAuthentication(d).routes.map((r) => [r.file, r.line]);
+    const unread = () => sourceCoverage(d).skipped.map((s) => `${s.file}: ${s.why}`);
+    for (let round = 0; round < 2; round++) {
+      assert.deepEqual(routes(), [["server.js", 3]]);
+      assert.deepEqual(unread(), []);
+      await readingMediaOnly(true, async () => {
+        await null;
+        assert.deepEqual(routes(), []);
+        assert.deepEqual(walk(d), []);
+        assert.deepEqual(unread(), ["server.js: over the 512 KB limit with its base64 or hex strings; factory mode reads a file without them only when they decode to images, fonts, PDF, audio or video"]);
+      });
+    }
+    writeFileSync(path.join(d, "server.js"), `const a = "${data(700 * 1024)}";${route}${"// x\n".repeat(150_000)}`);
+    assert.deepEqual(readingMediaOnly(true, unread), ["server.js: over the 512 KB limit"]);
+    writeFileSync(path.join(d, "server.js"), `const a = "${Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(900 * 1024, 1)]).toString("base64")}";${route}`);
+    assert.deepEqual(readingMediaOnly(true, routes), [["server.js", 3]]);
+    assert.deepEqual(readingMediaOnly(true, unread), []);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
 // A webpack development bundle is its modules' source in eval("...") strings: CTFd commits two, of
 // 1.5 and 3 MB. The checks that match text read code in a string as code, so such a literal is never
 // replaced, and the file stays skipped.
@@ -232,4 +267,78 @@ test("isData: base64 or hex, one run to a line, wrapped or escaped; nothing else
   for (const no of ["return process", "a.b", "x[1]", "f(x)", "{}", "a;b", "a,b", "a:b", "QUJD RUZH", "\\x28", "\\u0028", "a\tb", "'", "\"", "`", "$"]) {
     assert.ok(!isData(no), JSON.stringify(no));
   }
+});
+
+// Factory mode replaces only a literal that decodes to media: the same bytes as an image or font file
+// beside the module, which no check reads either. Base64 or hex of anything else leaves the file
+// skipped there, as before.
+const starts = {
+  png: "89504e470d0a1a0a", jpeg: "ffd8ffe0", gif: Buffer.from("GIF89a").toString("hex"), webp: Buffer.from("RIFF\0\0\0\0WEBPVP8 ").toString("hex"),
+  ico: "00000100", woff: Buffer.from("wOFF").toString("hex"), woff2: Buffer.from("wOF2").toString("hex"), ttf: "00010000", otf: Buffer.from("OTTO").toString("hex"),
+  pdf: Buffer.from("%PDF-1.7").toString("hex"), mp3: Buffer.from("ID3").toString("hex"), mp3frame: "fffb9064", mp4: "00000018" + Buffer.from("ftypisom").toString("hex"),
+  ogg: Buffer.from("OggS").toString("hex"), webm: "1a45dfa3",
+};
+const media = (hex, n = 4096) => Buffer.concat([Buffer.from(hex, "hex"), Buffer.alloc(n, 0x37)]);
+
+test("isMedia: base64 or hex that decodes to an image, a font, a PDF, audio or video", () => {
+  for (const [name, hex] of Object.entries(starts)) {
+    const b = media(hex);
+    assert.ok(isMedia(b.toString("base64")), `${name} base64`);
+    assert.ok(isMedia(b.toString("base64url")), `${name} base64url`);
+    assert.ok(isMedia(b.toString("hex")), `${name} hex`);
+    assert.ok(isMedia(b.toString("hex").toUpperCase()), `${name} HEX`);
+  }
+  // Wrapped as isData allows: written or escaped line breaks, a continuation, JSON's \/, spaces around.
+  const jpeg = media(starts.jpeg).toString("base64");
+  assert.ok(jpeg.startsWith("/9j/"));
+  assert.ok(isMedia(`  ${jpeg.slice(0, 7)}\n${jpeg.slice(7)}`));
+  assert.ok(isMedia(`${jpeg.slice(0, 2)}\\n${jpeg.slice(2)}`));
+  assert.ok(isMedia(`${jpeg.slice(0, 5)}\\\n${jpeg.slice(5)}`));
+  assert.ok(isMedia(`${jpeg.slice(0, 5)}\\r\\n${jpeg.slice(5)}`));
+  assert.ok(isMedia(jpeg.replace(/\//g, "\\/")));
+  // Text, code, and what can hold anything are not media.
+  const no = {
+    csv: Buffer.from("name,count\nalpha,1\n".repeat(300)),
+    code: Buffer.from("require('child_process').execSync('ls ' + q);\n".repeat(100)),
+    python: Buffer.from("import os\nos.system(cmd)\n".repeat(200)),
+    wasm: media("0061736d01000000"),
+    gzip: media("1f8b0800"),
+    zip: media("504b0304"),
+    zlib: media("789c"),
+    bmp: media(Buffer.from("BM").toString("hex")),
+    riffWave: media(Buffer.from("RIFF\0\0\0\0WAVE").toString("hex")),
+    short: Buffer.from("00000100", "hex"),
+    ffNotMp3: media("ff41"),
+  };
+  for (const [name, b] of Object.entries(no)) {
+    assert.ok(!isMedia(b.toString("base64")), `${name} base64`);
+    assert.ok(!isMedia(b.toString("hex")), `${name} hex`);
+  }
+  assert.ok(!isMedia(data(8192)), "base64 of ABCDef");
+});
+
+test("mediaOnly: only literals that decode to media are replaced; any other module stays skipped", () => {
+  const big = (b) => b.toString("base64");
+  const png = big(media(starts.png, 900 * 1024));
+  const r = withoutLiterals(`export const logo = "${png}";\n`, "js", LIMIT, { mediaOnly: true });
+  assert.deepEqual(r, { text: 'export const logo = "literalx0";\n', literals: 1 });
+  // A CSV, which by default is read; and base64 and hex of code, in JavaScript and Python.
+  const csv = big(Buffer.from("name,count\nalpha,1\n".repeat(40_000)));
+  assert.equal(withoutLiterals(`export const appsCsv64 = "${csv}";\n`, "js", LIMIT).literals, 1);
+  assert.equal(withoutLiterals(`export const appsCsv64 = "${csv}";\n`, "js", LIMIT, { mediaOnly: true }), null);
+  const payload = Buffer.from(`/*${"x".repeat(450 * 1024)}*/\nrequire('child_process').execSync('ls ' + q);\n`);
+  for (const js of [
+    `app.get("/run", (req, res) => eval(Buffer.from("${payload.toString("base64")}", "base64").toString()));\n`,
+    `app.get("/run", (req, res) => eval(atob("${payload.toString("base64")}")));\n`,
+    `const run = globalThis["ev" + "al"];\nrun(Buffer.from("${payload.toString("hex")}", "hex").toString());\n`,
+  ]) {
+    assert.equal(withoutLiterals(js, "js", LIMIT, { mediaOnly: true }), null, js.slice(0, 40));
+  }
+  assert.equal(withoutLiterals(`exec(base64.b64decode("${payload.toString("base64")}"))\n`, "py", LIMIT, { mediaOnly: true }), null);
+  // An image and a CSV: the image goes, and the file is read only if that is enough.
+  const smallCsv = big(Buffer.from("a,1\n".repeat(30_000)));
+  const both = `export const logo = "${png}";\nexport const rows = "${smallCsv}";\n`;
+  assert.deepEqual(withoutLiterals(both, "js", LIMIT, { mediaOnly: true }), { text: `export const logo = "literalx0";\nexport const rows = "${smallCsv}";\n`, literals: 1 });
+  const bigCsv = big(Buffer.from("a,1\n".repeat(150_000)));
+  assert.equal(withoutLiterals(`export const logo = "${png}";\nexport const rows = "${bigCsv}";\n`, "js", LIMIT, { mediaOnly: true }), null);
 });

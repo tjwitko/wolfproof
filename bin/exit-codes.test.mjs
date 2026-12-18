@@ -285,18 +285,34 @@ test("a code file over the limit is could-not-run in both modes; a data file is 
       if (doc.factory) assert.ok(!doc.factory.advisories.classified.some((c) => c.id === "skipped-files"));
     }
 
-    // A data module, over the limit only for its string literal: read, and named above the verdict;
-    // information in factory mode. Not could-not-run in either mode.
+    // A data module, over the limit only for its string literal: read by default, and named above the
+    // verdict. In factory mode only one of media is read, information there; base64 of text -- a CSV,
+    // as the name says -- is skipped as any code file over the limit is.
     rmSync(path.join(proj, "server.js"));
     writeFileSync(path.join(proj, "appscsv64.ts"), `export const appsCsv64 = "${"QUJDRGVm".repeat(256 * 1024)}";\n`);
     git("add", "-A");
     git("commit", "-q", "-m", "data");
+    let read = run();
+    assert.deepEqual(read.doc.skippedFiles, []);
+    assert.deepEqual(sourceFiles(read.doc), []);
+    assert.deepEqual(read.doc.readWithoutLiterals, [{ file: "appscsv64.ts", bytes: 8 * 256 * 1024 + 29, literals: 1 }]);
+    assert.match(read.doc.coverage, /^1 code file\(s\) over 512 KB were read without their string contents: appscsv64\.ts \(2048 KB, 1 string literal\)\./);
+    read = run(["--factory", "--base=HEAD"]);
+    assert.equal(read.code, 3);
+    assert.deepEqual(read.doc.readWithoutLiterals, []);
+    assert.deepEqual(read.doc.skippedFiles.map((s) => [s.file, s.code]), [["appscsv64.ts", true]]);
+    assert.match(sourceFiles(read.doc).join("\n"), /^source_files: 1 code file\(s\) were not read by the checks that read their language: appscsv64\.ts \(2048 KB, over the 512 KB limit with its base64 or hex strings; factory mode reads a file without them only when they decode to images, fonts, PDF, audio or video\)\./);
+
+    rmSync(path.join(proj, "appscsv64.ts"));
+    const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(1536 * 1024, 7)]).toString("base64");
+    writeFileSync(path.join(proj, "logo.ts"), `export const logo = "${png}";\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", "image");
     for (const extra of [[], ["--factory", "--base=HEAD"]]) {
       const { doc } = run(extra);
       assert.deepEqual(doc.skippedFiles, [], extra.join(" "));
       assert.deepEqual(sourceFiles(doc), []);
-      assert.deepEqual(doc.readWithoutLiterals, [{ file: "appscsv64.ts", bytes: 8 * 256 * 1024 + 29, literals: 1 }]);
-      assert.match(doc.coverage, /^1 code file\(s\) over 512 KB were read without their string contents: appscsv64\.ts \(2048 KB, 1 string literal\)\./);
+      assert.deepEqual(doc.readWithoutLiterals, [{ file: "logo.ts", bytes: png.length + 24, literals: 1 }]);
       if (doc.factory) {
         assert.deepEqual(doc.factory.advisories.classified.filter((c) => c.id === "read-without-literals"), [{ id: "read-without-literals", class: "info", action: "drop" }]);
         assert.ok(!doc.couldNotRun.some((c) => /string contents/.test(c)), JSON.stringify(doc.couldNotRun));
