@@ -18,7 +18,8 @@ cannot be opened. The run names the file and exits 3; split it, or move a genera
 `dist/` or `build/`. A JavaScript, TypeScript or Python file over 512 KB only for strings of base64
 or hex is read instead: its longest such literals' text is replaced on the same lines until it fits,
 every check reads the code around them, and the run names the file above the verdict as read
-without its string contents. Any other string may be code, CSV and prose included, and is never
+without its string contents. Only a literal of at least 4 KB is replaced, so a route's path or a
+variable's name never is. Any other string may be code, CSV and prose included, and is never
 replaced. So does a directory that cannot be listed, for lack of permission say: no
 check reads what is in it, and the run names it and exits 3. The secret scan reads every file, so a
 file of any kind it is not permitted to open is exit 3 as well, whether or not git ignores it. In a git repository, a directory git ignores (the

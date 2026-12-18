@@ -172,7 +172,8 @@ JavaScript, TypeScript or Python file is over 512 KB because of strings of base6
 check read its code with the text of its longest such literals replaced, on the same lines, so
 findings name the right line; injection reads the same copy past its own 1 MB. What those strings
 hold was read only by the secret scan, which reads every file whole. Only a string of base64 or hex,
-one run of it to a line, is replaced. Any other string may be code, such as a development bundle's
+one run of it to a line and at least 4 KB long, is replaced, so a route's path or a variable's name
+never is. Any other string may be code, such as a development bundle's
 `eval("...")` modules or `new Function("return process.env.X")`, and CSV cannot be told from code by
 its characters, so neither is: a file still over 512 KB without its base64 and hex is the
 `source_files` entry above. To have the file read whole, keep the data in a file that is not code (`.b64`, `.txt`)

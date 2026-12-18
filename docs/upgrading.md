@@ -2187,7 +2187,7 @@ longest data literals replaced, on the same lines, until it is under 512 KB; inj
 copy when the file is over its 1 MB. The run names the file above the verdict ("read without their
 string contents"), `--json` lists it under `readWithoutLiterals`, and factory mode classes it as the
 `read-without-literals` advisory, information. Only a string of base64 or hex, one run of it to a
-line, is replaced. Any other string may be code, so a webpack development bundle, whose modules are
+line and at least 4 KB long, is replaced. Any other string may be code, so a webpack development bundle, whose modules are
 `eval("...")` strings, stays skipped, and so does a module holding CSV, which cannot be told from
 code by its characters. So a project whose only could-not-run was a base64 module can now exit 0 or
 1. On the calibration projects nothing moves: no file in them is over 512 KB only for base64 or hex.

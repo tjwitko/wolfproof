@@ -65,6 +65,27 @@ test("each replaced literal has its own name, which no string the file keeps equ
   }
 });
 
+// A route's path and a variable's name are base64-shaped too. Only bulk is replaced: a file over the
+// limit for its code is skipped, never read with its routes' and names' text gone.
+test("a short string is never replaced, however many there are", () => {
+  const code = "function f(a, b) { return a + b; }\n";
+  const routes = Array.from({ length: 2000 }, (_, i) => `app.get("/admin/users/${String(i).padStart(4, "0")}", h);\n`).join("");
+  const js = `const db = process.env["DATABASE_URL"];\n${routes}${code.repeat(Math.ceil((513 * 1024 - routes.length) / code.length))}`;
+  assert.equal(withoutLiterals(js, "js", LIMIT), null);
+  // With bulk to replace as well, the short strings stay as they were.
+  const both = `const blob = "${data(4096)}";\n${js}`;
+  assert.equal(withoutLiterals(both, "js", LIMIT), null, "4 KB is not enough here, and nothing shorter is taken");
+  const under = `const db = process.env["DATABASE_URL"];\n${routes}${code.repeat(Math.ceil((500 * 1024 - routes.length) / code.length))}`;
+  const r = withoutLiterals(`const blob = "${data(40_000)}";\n${under}`, "js", LIMIT);
+  assert.equal(r.literals, 1);
+  assert.equal(r.text.split("\n")[0], 'const blob = "literalx0";');
+  assert.equal(r.text.split("\n").slice(1, 3).join("\n"), `const db = process.env["DATABASE_URL"];\napp.get("/admin/users/0000", h);`);
+  // The shortest replaced is 4,096 characters.
+  const edge = (n) => withoutLiterals(`const a = "${data(n)}";\n${"x;\n".repeat(Math.ceil(LIMIT / 3))}`, "js", LIMIT + n - 10);
+  assert.equal(edge(4095), null);
+  assert.equal(edge(4096).literals, 1);
+});
+
 test("a file under the limit is its own text", () => {
   const text = `const x = "${data(1000)}";\n`;
   assert.deepEqual(withoutLiterals(text, "js", LIMIT), { text, literals: 0 });

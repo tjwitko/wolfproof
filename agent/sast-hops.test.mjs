@@ -227,3 +227,34 @@ def b():
     assert.doesNotMatch(r.failures[0], /app\.py:14/);
   });
 });
+
+// A file over semgrep's 1 MB is scanned as a copy without its longest literals (writeCopies). The
+// helper pass reads the same copy, so a helper defined after a replaced literal is where the result's
+// offsets say it is.
+scanner("a helper defined after a literal semgrep was given without its text is still followed", () => {
+  const app = (pre) =>
+    `${pre}import os\nfrom flask import Flask, request\napp = Flask(__name__)\ndef run_it(cmd):\n    os.system(cmd)\n` +
+    `@app.route("/ping")\ndef ping():\n    run_it("ping " + request.args["host"])\n    return "ok"\n`;
+  const blob = `BLOB = """${"QUJDRGVm".repeat(150 * 1024)}"""\n`;
+  for (const [pre, at] of [["", "app.py:8 (via run_it() at app.py:4)"], [blob, "app.py:9 (via run_it() at app.py:5)"]]) {
+    within({ "app.py": app(pre) }, (d) => {
+      const r = sastFailures(d);
+      assert.ok(r.failures.some((f) => f.includes(`through a call to a project helper: ${at}`)), JSON.stringify(r.failures));
+    });
+  }
+  // JavaScript, with the literal before the helper, and with the helper between two.
+  const big = (n) => `const BLOB${n} = "${"QUJDRGVm".repeat(n * 128)}";\n`;
+  const head = `const { exec } = require("child_process");\nconst express = require("express");\nconst app = express();\n`;
+  const helper = `function runIt(cmd) {\n  return exec(cmd);\n}\n`;
+  const route = `app.get("/ping", (req, res) => {\n  runIt("ping " + req.query.host);\n  res.send("ok");\n});\napp.listen(3000);\n`;
+  for (const [body, at] of [
+    [head + helper + route, "server.js:8 (via runIt() at server.js:4)"],
+    [head + big(1200) + helper + route, "server.js:9 (via runIt() at server.js:5)"],
+    [head + big(600) + helper + big(601) + route, "server.js:10 (via runIt() at server.js:5)"],
+  ]) {
+    within({ "server.js": body }, (d) => {
+      const r = sastFailures(d);
+      assert.ok(r.failures.some((f) => f.includes(`through a call to a project helper: ${at}`)), JSON.stringify(r.failures));
+    });
+  }
+});

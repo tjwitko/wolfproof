@@ -257,6 +257,10 @@ function placeholders(text, kept, count) {
   return null;
 }
 
+// The shortest literal replaced. A route's path, a header's or a variable's name is base64-shaped too,
+// and a check reads it; bulk data is longer than any of them.
+const MIN_DATA_CHARS = 4096;
+
 // The characters of base64 (standard and URL-safe) and hex.
 const DATA_CHAR = /[A-Za-z0-9+/=_-]/;
 
@@ -307,7 +311,7 @@ export function withoutLiterals(text, lang, limit) {
   const spans = literalSpans(text, lang);
   if (!spans) return null;
   const all = spans.map((s) => ({ ...s, content: text.slice(s.start, s.end) }));
-  const data = all.filter((s) => s.end > s.start && isData(s.content));
+  const data = all.filter((s) => s.content.length >= MIN_DATA_CHARS && isData(s.content));
   // Names are fixed before choosing, so a literal's saving is known; which literals stay is not, so
   // every literal's text counts as kept. One that is replaced only makes the test stricter.
   const names = placeholders(text, all.map((s) => s.content), data.length);

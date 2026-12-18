@@ -499,10 +499,12 @@ function identify(projectDir, findings) {
 function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies }) {
   const byId = new Map(taint.map((r) => [r.id, r]));
   const texts = new Map();
+  // The text semgrep scanned: a file's copy without its literals (writeCopies) when it has one, so
+  // that a result's offsets and the helpers' definitions are read from the same text.
   const readText = (f) => {
     if (!texts.has(f)) {
       try {
-        texts.set(f, readFileSync(f, "utf8"));
+        texts.set(f, readFileSync(copies?.get(f) || f, "utf8"));
       } catch {
         texts.set(f, null);
       }
