@@ -183,6 +183,82 @@ scanner("an inline nosemgrep comment does not silence a finding", () => {
   assert.match(r.failures.join("\n"), /command injection/);
 });
 
+// Runs fn with TMPDIR set to dir, so a test can list a directory no other test file writes to.
+const withTmpdir = (dir, fn) => {
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = dir;
+  try {
+    return fn();
+  } finally {
+    // Assigning undefined would set it to the string "undefined", which os.tmpdir() then returns.
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+  }
+};
+
+// A file over semgrep's 1 MB only for its string literals is scanned as a copy with them replaced,
+// the copy the other checks read; findings name the file itself, on its own lines.
+scanner("code between two huge string literals is scanned for injection, and named by its own path and line", () => {
+  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+  const py = `A = """${b64(800 * 1024)}"""\n${FLASK}B = '${b64(800 * 1024)}'\n`;
+  // Its own TMPDIR: test files run in parallel, and another's copies in the shared one are not this scan's.
+  const own = mkdtempSync(path.join(tmpdir(), "sast-own-"));
+  try {
+    withTmpdir(own, () => within({ "src/app.py": py, "small.py": "x = 1\n" }, (d) => {
+      assert.deepEqual(sastTargets(d).map((f) => path.relative(d, f)), ["small.py", "src/app.py"]);
+      const r = sastFailures(d);
+      assert.equal(r.failures.length, 2, r.failures.join("\n"));
+      assert.match(r.failures.join("\n"), /command injection — [^:]+: src\/app\.py:7\b/);
+      assert.match(r.failures.join("\n"), /SQL injection — [^:]+: src\/app\.py:10\b/);
+      assert.ok(!r.failures.join("\n").includes("wolfproof-literals-"), "no finding names the copy");
+    }));
+    assert.deepEqual(readdirSync(own).filter((f) => f.startsWith("wolfproof-literals-")), [], "the copies are removed");
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+});
+
+// A copy that cannot be written leaves that file out, named as not checked, scans the rest, and leaves
+// no temporary directory behind. TMPDIR is made so deep that the project's file is under this
+// system's PATH_MAX and its copy is not: getconf gives 1,024 on macOS and 4,096 on Linux, so a depth
+// that fails on one may not on the other.
+const PATH_MAX = Number(spawnSync("getconf", ["PATH_MAX", "/"], { encoding: "utf8" }).stdout);
+const notCopied = (r, why) => {
+  // small.py is scanned, and app.py, whose copy was not written, is not.
+  const failures = r.failures.join("\n");
+  assert.match(failures, /command injection — .*\bsmall\.py:6\b/, "the rest is scanned");
+  assert.doesNotMatch(failures, /app\.py/, "the file not copied is not scanned whole");
+  const line = (r.couldNotRun || []).find((c) => /could not be copied/.test(c));
+  assert.ok(line, JSON.stringify(r));
+  assert.match(line, new RegExp(`^1 file\\(s\\) over 1 MB could not be copied without their base64 and hex literals for semgrep \\(${why}\\), so injection in them was not checked: (a+/b+/)?app\\.py\\.$`));
+};
+const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+
+scanner("a copy that cannot be written is named as not checked, and nothing is left in TMPDIR", () => {
+  assert.ok(PATH_MAX >= 1024, `getconf PATH_MAX gave ${PATH_MAX}`);
+  const base = mkdtempSync(path.join(tmpdir(), "sast-deep-"));
+  try {
+    // TMPDIR 160 short of PATH_MAX: room for semgrep's own files, none for a 300-character path.
+    let deep = base;
+    for (let i = 0; deep.length < PATH_MAX - 160; i++) deep = path.join(deep, String.fromCharCode(116 + (i % 6)).repeat(Math.min(200, PATH_MAX - 160 - deep.length)));
+    mkdirSync(deep, { recursive: true });
+    const rel = path.join("a".repeat(150), "b".repeat(150), "app.py");
+    within({ [rel]: `A = """${b64(1100 * 1024)}"""\n${FLASK}`, "small.py": FLASK }, (d) => {
+      assert.ok(path.join(d, rel).length < PATH_MAX && path.join(deep, "wolfproof-literals-XXXXXX", rel).length > PATH_MAX);
+      notCopied(withTmpdir(deep, () => sastFailures(d)), "ENAMETOOLONG");
+      assert.deepEqual(readdirSync(deep).filter((f) => f.startsWith("wolfproof-literals-")), [], "nothing left behind");
+    });
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a file over 1 MB that is still over without its literals is not a target", () => {
+  within({ "big.py": `${"x = f(1)\n".repeat(120_000)}s = "${b64(1100 * 1024)}"\n`, "go.go": `package main\nvar s = "${b64(1100 * 1024)}"\n` }, (d) =>
+    assert.deepEqual(sastTargets(d), [])
+  );
+});
+
 test("installed dependencies and declared fixtures are not scanned", () => {
   within(
     {

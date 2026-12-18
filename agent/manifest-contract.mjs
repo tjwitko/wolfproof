@@ -16,14 +16,14 @@
 //      says so rather than reporting a clean result it has not earned.
 //   2. It reports names, not counts, because the fix is per variable.
 
-import { readdirSync, readFileSync, statSync } from "fs";
+import { readdirSync } from "fs";
 import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { yamlDocs } from "./yaml-docs.mjs";
+import { readSource } from "./source-files.mjs";
 
-const MAX_FILE_BYTES = 512 * 1024;
 
 // Read with no fallback: the code expects the environment to provide it. `os.getenv("X", "default")`
 // is excluded because a default means the variable is optional by construction.
@@ -68,9 +68,8 @@ function walk(dir, acc = [], root = dir) {
     const ext = path.extname(e.name);
     if (![".py", ".js", ".mjs", ".ts", ".yaml", ".yml", ".tf"].includes(ext)) continue;
     try {
-      if (statSync(full).size <= MAX_FILE_BYTES) {
-        acc.push({ rel: path.relative(root, full), ext, text: readFileSync(full, "utf8") });
-      }
+      const r = readSource(full);
+      if (r) acc.push({ rel: path.relative(root, full), ext, text: r.text });
     } catch {
       /* unreadable is not this check's problem to report */
     }

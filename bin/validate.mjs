@@ -39,7 +39,7 @@ const notLoaded = (err) => {
 };
 
 const { loadRequirements, checkBaselineInput } = await import("../lib/requirements.mjs").catch(notLoaded);
-const { coverageLine, unreadLanguagesLine, skippedFilesLine, ignoredDirsLine } = await import("../agent/coverage.mjs").catch(notLoaded);
+const { coverageLine, unreadLanguagesLine, skippedFilesLine, literalsLine, ignoredDirsLine } = await import("../agent/coverage.mjs").catch(notLoaded);
 const { splitSentences, unjudgedSentences, alwaysOnCoverage } = await import("../agent/requirement-sentences.mjs").catch(notLoaded);
 
 const { validateProject, localTools, McpClient } = await import("../lib/gate-core.mjs").catch(notLoaded);
@@ -47,6 +47,7 @@ const { resolveControls, readConfig, CONFIG_FILE } = await import("../lib/resolv
 const { toolchain } = await import("../lib/toolchain.mjs").catch(notLoaded);
 const { scanImage, SEVERITIES: TRIVY_SEVERITIES } = await import("../agent/trivy.mjs").catch(notLoaded);
 const { scanSource } = await import("../agent/codeql.mjs").catch(notLoaded);
+const { readingMediaOnly } = await import("../agent/source-files.mjs").catch(notLoaded);
 const { setting, legacySettingsInUse } = await import("../lib/settings.mjs").catch(notLoaded);
 const {
   resolveBase,
@@ -251,7 +252,13 @@ function readKnownFile(projectDir, file) {
 // `knownFile` is the pipeline's snapshot. `knownMode` is for `wolfproof known` alone: "every" sets
 // aside every blocking finding with an ID, and "file" reads the snapshot at `knownFile` in place of
 // the project's own (which may be that same file), so the command sees what each entry matches.
-export async function runGate(projectDirArg, taskFile, { env = process.env, preCommit = false, baselineFile = null, factory = null, reviewedFile = null, knownFile = null, knownMode = null, trivy = null, codeql = false } = {}) {
+export async function runGate(projectDirArg, taskFile, options = {}) {
+  // In factory mode a code file over the size limit is read without only those literals that decode
+  // to media; in default mode, without any base64 or hex literal (agent/literals.mjs).
+  return readingMediaOnly(Boolean(options.factory), () => gate(projectDirArg, taskFile, options));
+}
+
+async function gate(projectDirArg, taskFile, { env = process.env, preCommit = false, baselineFile = null, factory = null, reviewedFile = null, knownFile = null, knownMode = null, trivy = null, codeql = false } = {}) {
   const projectDir = path.resolve(projectDirArg);
   checkInputs(projectDir, taskFile, baselineFile);
   if (trivy && (!trivy.image || !TRIVY_SEVERITIES.includes(trivy.severity))) {
@@ -588,9 +595,13 @@ export async function runGate(projectDirArg, taskFile, { env = process.env, preC
       // change. Its own id, so a pipeline that wants such a directory to hold a run can say
       // "incomplete" or "block"; a rule for the could-not-run class does not reach it. One that only
       // this change's ignore rules ignore has already blocked, above (ignoredDirGrants).
+      //
+      // A code file over the size limit read without its longest string literals is information too:
+      // every check read its code. Its own id, so a pipeline can still hold such a file.
       for (const [id, cls, line] of [
         ["unread-code", COULD_NOT_RUN, unreadLanguagesLine(coverage)],
         ["skipped-files", COULD_NOT_RUN, skippedFilesLine(coverage)],
+        ["read-without-literals", INFO, literalsLine(coverage)],
         ["unread-ignored-dirs", INFO, ignoredDirsLine(coverage)],
       ]) {
         if (!line) continue;
@@ -886,6 +897,9 @@ function machine(result) {
       // Files a check that reads their kind skipped: over the size limit, or unreadable. `code`
       // marks the ones that are could-not-run; `coverage` below is the line for the rest.
       skippedFiles: result.coverage.skipped,
+      // Code files over the size limit the checks read without their longest string literals, with
+      // how many were left out. Read, so not in skippedFiles; named in the `coverage` line.
+      readWithoutLiterals: result.coverage.literals,
       // Directories no check could list, so nothing under them was read: could-not-run, or, with
       // `ignored`, ones git ignores and tracks nothing under, which are the `coverage` line.
       unreadDirectories: result.coverage.unreadDirs,

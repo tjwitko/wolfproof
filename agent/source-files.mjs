@@ -5,11 +5,13 @@
 // other did not, and immutability.mjs briefly carried two answers to "what is a comment". A check
 // that reads a different set of files, or strips a different set of lines, from the check beside it
 // gives two verdicts about one project and no way to tell which is right.
+import { AsyncLocalStorage } from "async_hooks";
 import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
+import { LITERAL_LANGUAGES, withoutLiterals } from "./literals.mjs";
 
 // .go, .rb and .java were absent once, so a check could not read a Go deliverable's source at all —
 // it reported a project that HAD its control as having none, and no amount of fixing the pattern
@@ -25,6 +27,50 @@ export const READ_EXT = new Set([
 // the verdict: skipped quietly, a 545 KB server.js with two open admin routes read as "no source
 // files in a language this check recognises", and the gate passed.
 export const MAX_FILE_BYTES = 512 * 1024;
+
+// The largest code file measured without its string literals (literals.mjs). Past it a file is
+// skipped as before; tokenizing 5 MB takes about 20 ms.
+export const MAX_LITERAL_FILE_BYTES = 16 * 1024 * 1024;
+
+// Each walker reads the same large file; it is tokenized once.
+const literalCache = new Map();
+
+// Factory mode replaces only literals that decode to media (literals.mjs isMedia), so a module of
+// base64 or hex text is skipped there as before. Set for one run of the gate (runGate), and read by
+// every check through readSource, so none can read a file another skipped.
+const mediaOnly = new AsyncLocalStorage();
+
+/** Runs fn with the literals readSource replaces limited to media when `on`, as factory mode does. */
+export function readingMediaOnly(on, fn) {
+  return mediaOnly.run(Boolean(on), fn);
+}
+
+/** Whether readSource replaces only literals that decode to media here: true in factory mode. */
+export function readsMediaOnly() {
+  return mediaOnly.getStore() === true;
+}
+
+/**
+ * A source file as the checks read it: { text, literals }. Over `limit`, a JavaScript, TypeScript or
+ * Python file is read with its longest string literals' text replaced (`literals` says how many),
+ * when that brings it under; otherwise null, and the file is skipped. In factory mode only literals
+ * that decode to media are replaced (readingMediaOnly). Throws when it cannot be read.
+ * Every walker that applies the limit reads through here, and agent/coverage.mjs asks the same
+ * question, so no check reads a file another one skipped.
+ */
+export function readSource(full, limit = MAX_FILE_BYTES) {
+  const st = statSync(full);
+  if (st.size <= limit) return { text: readFileSync(full, "utf8"), literals: 0 };
+  const lang = LITERAL_LANGUAGES[path.extname(full)];
+  if (!lang || st.size > MAX_LITERAL_FILE_BYTES) return null;
+  const media = readsMediaOnly();
+  const key = `${full}\0${limit}\0${st.size}\0${st.mtimeMs}\0${media}`;
+  if (literalCache.has(key)) return literalCache.get(key);
+  const r = withoutLiterals(readFileSync(full, "utf8"), lang, limit, { mediaOnly: media });
+  if (literalCache.size >= 32) literalCache.clear();
+  literalCache.set(key, r);
+  return r;
+}
 
 // Test files, defined once for the two checks that ask about them: code quality (are there tests that
 // assert something) and the tests check (are there tests to run). Each used to keep its own pattern,
@@ -74,9 +120,9 @@ export function walk(dir, acc = [], root = dir, exts = READ_EXT, unread = null) 
       if (!SKIP_DIRS.has(e.name) && !isDeclaredFixture(full)) walk(full, acc, root, exts, unread);
     } else if (exts.has(path.extname(e.name))) {
       try {
-        if (statSync(full).size <= MAX_FILE_BYTES) {
-          acc.push({ rel: path.relative(root, full), text: readFileSync(full, "utf8") });
-        } else unread?.push({ rel: path.relative(root, full), full });
+        const r = readSource(full);
+        if (r) acc.push({ rel: path.relative(root, full), text: r.text });
+        else unread?.push({ rel: path.relative(root, full), full });
       } catch {
         /* unreadable is not a check's problem to report, unless it asks */
         unread?.push({ rel: path.relative(root, full), full });

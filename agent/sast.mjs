@@ -25,13 +25,15 @@
 // project's .semgrepignore and a probe with `src/` in one scanned nothing; and `--disable-nosem`,
 // because an inline `# nosemgrep` is a suppression the code's author writes -- the .gitleaksignore
 // defect in another form.
-import { readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
+import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
+import { readSource } from "./source-files.mjs";
 import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
@@ -58,6 +60,10 @@ export const MAX_FILE_BYTES = 1024 * 1024;
 // to what the scan takes anyway.
 const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000 };
 
+// A code file over the limit that the other checks read without its longest string literals
+// (source-files.mjs readSource) is given to semgrep the same way, as a copy with them replaced: semgrep
+// skips a file over --max-target-bytes. The copy keeps every line where it was, and results on it are
+// named by the file's own path (run, below).
 export function sastTargets(projectDir) {
   return targetsOf(projectDir).files;
 }
@@ -70,6 +76,7 @@ export function sastTargets(projectDir) {
 function targetsOf(projectDir) {
   const out = new Set();
   const links = [];
+  const literals = new Map();
   let realRoot;
   const walk = (dir) => {
     let entries;
@@ -96,6 +103,13 @@ function targetsOf(projectDir) {
           }
           const st = statSync(target);
           if (st.isFile() && st.size <= MAX_FILE_BYTES) out.add(target);
+          else if (st.isFile()) {
+            const read = readSource(target, MAX_FILE_BYTES);
+            if (read) {
+              out.add(target);
+              literals.set(target, read.text);
+            }
+          }
         } catch {
           /* vanished mid-walk, or a link to nothing */
         }
@@ -103,18 +117,21 @@ function targetsOf(projectDir) {
     }
   };
   walk(projectDir);
-  return { files: [...out].sort(), links: links.sort() };
+  return { files: [...out].sort(), links: links.sort(), literals };
 }
 
 function semgrepEnv() {
   return { ...process.env, SEMGREP_SEND_METRICS: "off", SEMGREP_ENABLE_VERSION_CHECK: "0" };
 }
 
-function run(files, configs, timeoutMs) {
+// `copies` maps a file to the copy semgrep is given in its place (targetsOf, literals). The copy's
+// path is put back in every result and error, so nothing after this sees it.
+function run(files, configs, timeoutMs, copies = null) {
+  const given = copies?.size ? files.map((f) => copies.get(f) || f) : files;
   const r = spawnSync(
     "semgrep",
     ["scan", ...configs.flatMap((c) => ["--config", c]), "--json", "--quiet", "--metrics=off", "--disable-version-check",
-     "--disable-nosem", "--no-git-ignore", "--timeout", "30", "--max-target-bytes", String(MAX_FILE_BYTES), ...files],
+     "--disable-nosem", "--no-git-ignore", "--timeout", "30", "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
     // SIGKILL, not the default SIGTERM: spawnSync waits for the child to exit after signalling it, and
     // a wedged child that ignores SIGTERM made a timeout bound nothing once already (#5).
     { encoding: "utf8", env: semgrepEnv(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }
@@ -137,10 +154,15 @@ function run(files, configs, timeoutMs) {
   }
   // A fatal error (bad rules, a crash) reports results it never produced. Per-file problems are
   // level "warn" and are reported separately below.
+  if (given !== files) {
+    const back = new Map(files.map((f, i) => [given[i], f]));
+    for (const x of [...(doc.results || []), ...(doc.errors || [])]) if (x.path && back.has(x.path)) x.path = back.get(x.path);
+  }
   const fatal = (doc.errors || []).filter((e) => e.level === "error");
   // A target semgrep will not scan -- a file gone since the walk, a path it refuses -- fails the whole
   // call, and it names only the first. It is returned to be left out, and the rest run again.
-  const refused = r.status !== 0 && fatal.length ? refusedRoot(fatal[0].message || "", files) : null;
+  const named = r.status !== 0 && fatal.length ? refusedRoot(fatal[0].message || "", given) : null;
+  const refused = named && files[given.indexOf(named)];
   if (refused) return { refused };
   if (r.status !== 0 && fatal.length) return { error: `semgrep failed: ${fatal[0].message?.slice(0, 300)}` };
   return { doc };
@@ -301,7 +323,52 @@ function blocks(category, taskText) {
  *             findings: { rule: string, category: string, blocking: boolean, at: string }[], unparsed: string[] }}
  */
 export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
-  const { files, links } = targetsOf(projectDir);
+  const { files, links, literals } = targetsOf(projectDir);
+  const copies = { dir: null, map: new Map(), failed: [], size: 0, get: (f) => copies.map.get(f) };
+  try {
+    writeCopies(projectDir, literals, copies);
+    if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits });
+    // A file whose copy could not be written is not given to semgrep at all: whole, it is over
+    // --max-target-bytes and would be skipped without a word.
+    const failed = new Set(copies.failed.map((f) => f.file));
+    const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits });
+    const why = [...new Set(copies.failed.map((f) => f.why))].join(", ");
+    const named = copies.failed.map((f) => path.relative(projectDir, f.file));
+    const line =
+      `${named.length} file(s) over ${MAX_FILE_BYTES / (1024 * 1024)} MB could not be copied without their base64 and hex literals for semgrep (${why}), ` +
+      `so injection in them was not checked: ${named.slice(0, 10).join(", ")}${named.length > 10 ? `, +${named.length - 10} more` : ""}.`;
+    // could-not-run: sast-incomplete
+    return { ...r, couldNotRun: [...(r.couldNotRun || []), line] };
+  } finally {
+    if (copies.dir) rmSync(copies.dir, { recursive: true, force: true });
+  }
+}
+
+// Each file in `literals` written to a temporary directory under its own relative path, so a rule's
+// paths: filter sees the same name. A copy that cannot be written (a path too long under TMPDIR, a
+// full disk) is put in `copies.failed`, and the directory is left for the caller to remove.
+function writeCopies(projectDir, literals, copies) {
+  if (!literals.size) return;
+  try {
+    copies.dir = realpathSync(mkdtempSync(path.join(tmpdir(), "wolfproof-literals-")));
+  } catch (e) {
+    for (const file of literals.keys()) copies.failed.push({ file, why: e?.code || e?.message });
+    return;
+  }
+  for (const [file, text] of literals) {
+    try {
+      const copy = path.join(copies.dir, path.relative(projectDir, file));
+      mkdirSync(path.dirname(copy), { recursive: true });
+      writeFileSync(copy, text);
+      copies.map.set(file, copy);
+    } catch (e) {
+      copies.failed.push({ file, why: e?.code || e?.message });
+    }
+  }
+  copies.size = copies.map.size;
+}
+
+function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   const linkLines = links.length
     ? [
         `${links.length} file(s) are symbolic links to a file outside the project or not named as code, which semgrep cannot be given, ` +
@@ -336,7 +403,7 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   const spent = { ms: 0 };
   let first;
   try {
-    first = inBatches(files, (batch, timeoutMs) => run(batch, [RULES, summaryConfig.file], timeoutMs), limits, spent);
+    first = inBatches(files, (batch, timeoutMs) => run(batch, [RULES, summaryConfig.file], timeoutMs, copies), limits, spent);
   } finally {
     summaryConfig.done();
   }
@@ -355,7 +422,7 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached, ...first.refused]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
   // first pass's findings and what it left out are reported as they are.
-  const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned });
+  const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies });
   // could-not-run: sast-incomplete
   if (hops.error) couldNotRun.push(`${hops.error}; injection through project helpers was not checked.`);
   // could-not-run: sast-incomplete
@@ -429,13 +496,15 @@ function identify(projectDir, findings) {
  * files a pass could not scan (see inBatches) -- or { error } when a pass could not run at all. Both
  * are reported as could-not-run, never as a pass, like the first.
  */
-function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned }) {
+function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies }) {
   const byId = new Map(taint.map((r) => [r.id, r]));
   const texts = new Map();
+  // The text semgrep scanned: a file's copy without its literals (writeCopies) when it has one, so
+  // that a result's offsets and the helpers' definitions are read from the same text.
   const readText = (f) => {
     if (!texts.has(f)) {
       try {
-        texts.set(f, readFileSync(f, "utf8"));
+        texts.set(f, readFileSync(copies?.get(f) || f, "utf8"));
       } catch {
         texts.set(f, null);
       }
@@ -529,7 +598,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       pass = inBatches(
         targets,
         (batch, timeoutMs) => {
-          let r = run(batch, [config.file], timeoutMs);
+          let r = run(batch, [config.file], timeoutMs, copies);
           // A generated rule Semgrep cannot parse -- a helper named in a way no pattern can spell -- is
           // dropped and the pass re-run, rather than failing the whole check over one helper. Found on
           // NetBox, whose Django migration modules are named 0096_multi_protocol_services.
@@ -540,7 +609,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
             rules.splice(0, rules.length, ...kept);
             config.done();
             config = writeRules(rules);
-            r = run(batch, [config.file], timeoutMs);
+            r = run(batch, [config.file], timeoutMs, copies);
           }
           return r;
         },

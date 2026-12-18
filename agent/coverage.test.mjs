@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import path from "path";
 
-import { sourceCoverage, coverageLine, skippedCodeLine, skippedFilesLine, unreadDirsLine, ignoredDirsLine, ignoredByGit } from "./coverage.mjs";
+import { sourceCoverage, coverageLine, skippedCodeLine, skippedFilesLine, literalsLine, unreadDirsLine, ignoredDirsLine, ignoredByGit } from "./coverage.mjs";
 
 function cov(files) {
   const dir = mkdtempSync(path.join(tmpdir(), "coverage-"));
@@ -117,6 +117,47 @@ test("the sentence for a skipped file says build output goes in .gitignore, and 
 
 // Injection is the only check that reads C and C++, and it reads to 1 MB: a 700 KB C file was read
 // by everything that reads C. The first version of the list named it as skipped.
+// A data module: over 512 KB only for its string literal. Before, every source check skipped it and
+// the run exited 3, and no documented way out fitted.
+test("a code file over the limit only for its string literals is read, and named above the verdict", () => {
+  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+  const c = cov({
+    "src/appscsv64.ts": `export const appsCsv64 = "${b64(2 * 1024 * 1024)}";\n`,
+    "src/data.py": `DATA = """${b64(700 * 1024)}"""\n`,
+    "src/ok.js": "module.exports = 1;\n",
+  });
+  assert.deepEqual(c.skipped, []);
+  assert.deepEqual(c.literals, [
+    { file: "src/appscsv64.ts", bytes: 2 * 1024 * 1024 + 29, literals: 1 },
+    { file: "src/data.py", bytes: 700 * 1024 + 14, literals: 1 },
+  ]);
+  assert.equal(c.readFiles, 3);
+  assert.equal(skippedCodeLine(c), null);
+  const line = literalsLine(c);
+  assert.equal(
+    line,
+    "2 code file(s) over 512 KB were read without their string contents: src/appscsv64.ts (2048 KB, 1 string literal), src/data.py (700 KB, 1 string literal). " +
+      "The checks read their code, with the text of their longest base64 or hex literals replaced on the same lines, so line numbers hold; " +
+      "what those strings hold was not read, except by the secret scan, which reads every file whole."
+  );
+  assert.ok(coverageLine(c).includes(line));
+});
+
+// Read only when what is left fits: code over the limit is skipped code, as before, with or without a
+// literal, and so is a language whose strings are not read.
+test("a file still over the limit without its literals, or in a language whose strings are not read, is skipped code", () => {
+  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+  const c = cov({
+    "big.js": `${"x = f(1);\n".repeat(62_000)}const s = "${b64(1024 * 1024)}";\n`,
+    "main.go": `package main\nvar s = "${b64(600 * 1024)}"\n`,
+    "broken.ts": `const s = "${b64(600 * 1024)}\n`,
+  });
+  assert.deepEqual(c.literals, []);
+  assert.deepEqual(c.skipped.map((s) => [s.file, s.code]), [["big.js", true], ["broken.ts", true], ["main.go", true]]);
+  assert.match(skippedCodeLine(c), /^3 code file\(s\) were not read/);
+  assert.equal(literalsLine(c), null);
+});
+
 test("a C file is skipped only over injection's limit, the one limit that applies to it", () => {
   const c = cov({ "ok.c": Buffer.alloc(700 * 1024, 0x20), "ok.hpp": Buffer.alloc(900 * 1024, 0x20), "huge.c": Buffer.alloc(1100 * 1024, 0x20) });
   assert.deepEqual(c.skipped, [{ file: "huge.c", bytes: 1100 * 1024, why: "over the 1 MB limit", code: true, readBy: null }]);

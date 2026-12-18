@@ -16,7 +16,7 @@ import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { READ_EXT, TEST_EXT, MAX_FILE_BYTES } from "./source-files.mjs";
+import { READ_EXT, TEST_EXT, MAX_FILE_BYTES, readSource, readingMediaOnly, readsMediaOnly } from "./source-files.mjs";
 import { SAST_EXT, MAX_FILE_BYTES as SAST_MAX_BYTES } from "./sast.mjs";
 import { LOCKFILES } from "./lockfiles.mjs";
 
@@ -83,12 +83,17 @@ export const READ_LANGUAGES = {
  * A lockfile is not listed. `pnpm-lock.yaml` has an extension the manifest checks read and is
  * routinely over 512 KB, and the dependency scanner, whose file it is, reads it at any size: the
  * first version of this list called a 624 KB lockfile unread code, on every run.
- * @returns {{ unread: { language: string, files: number }[], unreadFiles: number, readFiles: number, mostlyUnread: boolean, languages: Record<string, number>, skipped: { file: string, bytes: number | null, why: string, code: boolean, readBy: string | null }[], unreadDirs: { dir: string, why: string, ignored: boolean }[] }}
+ *
+ * `literals` lists the code files over the limit that the checks read without the text of their
+ * longest string literals (readSource, agent/literals.mjs), with how many were left out. They are not
+ * in `skipped`: every check read their code. The gate names them above the verdict (`literalsLine`).
+ * @returns {{ literals: { file: string, bytes: number, literals: number }[], unread: { language: string, files: number }[], unreadFiles: number, readFiles: number, mostlyUnread: boolean, languages: Record<string, number>, skipped: { file: string, bytes: number | null, why: string, code: boolean, readBy: string | null }[], unreadDirs: { dir: string, why: string, ignored: boolean }[] }}
  */
 export function sourceCoverage(projectDir) {
   const unread = new Map();
   const languages = {};
   const skipped = [];
+  const literals = [];
   const unreadDirs = [];
   let readFiles = 0;
   const walk = (dir) => {
@@ -112,7 +117,8 @@ export function sourceCoverage(projectDir) {
       const ext = path.extname(e.name);
       if (READ_ANY.has(ext) && !LOCKFILES.includes(e.name)) {
         const skip = skippedWhy(full, ext);
-        if (skip) {
+        if (skip?.literals) literals.push({ file: path.relative(projectDir, full), bytes: skip.bytes, literals: skip.literals });
+        else if (skip) {
           skipped.push({ file: path.relative(projectDir, full), ...skip });
           continue;
         }
@@ -128,13 +134,15 @@ export function sourceCoverage(projectDir) {
   const list = [...unread].map(([language, files]) => ({ language, files })).sort((a, b) => b.files - a.files);
   const unreadFiles = list.reduce((n, l) => n + l.files, 0);
   skipped.sort((a, b) => a.file.localeCompare(b.file));
+  literals.sort((a, b) => a.file.localeCompare(b.file));
   unreadDirs.sort((a, b) => a.dir.localeCompare(b.dir));
-  return { unread: list, unreadFiles, readFiles, mostlyUnread: unreadFiles > readFiles, languages, skipped, unreadDirs };
+  return { unread: list, unreadFiles, readFiles, mostlyUnread: unreadFiles > readFiles, languages, skipped, literals, unreadDirs };
 }
 
 // Why a check that reads this kind of file did not read this one, or null. The same test every
-// source walker applies, without reading the file: its size against the limit, and whether it can
-// be opened at all.
+// source walker applies: its size against the limit, and whether it can be opened at all. A file
+// over the limit is read only to ask readSource whether the checks read it without its longest string
+// literals, and then the answer is { bytes, literals }: read.
 function skippedWhy(full, ext) {
   const code = READ_CODE.includes(ext);
   let bytes;
@@ -147,9 +155,25 @@ function skippedWhy(full, ext) {
     return { bytes: null, why: `not readable (${e?.code || e?.message})`, code, readBy: null };
   }
   const limit = limitFor(ext);
+  // A file default mode reads without its base64 or hex, and factory mode does not: said, so the
+  // reason is not taken for its size alone.
+  let mediaOnlySkipped = false;
+  if (bytes > limit && limit === MAX_FILE_BYTES) {
+    let read = null;
+    try {
+      read = readSource(full, limit);
+      mediaOnlySkipped = !read && readsMediaOnly() && Boolean(readingMediaOnly(false, () => readSource(full, limit)));
+    } catch {
+      /* not readable: said below, as for any file */
+    }
+    if (read) return { bytes, literals: read.literals };
+  }
   if (bytes > limit) {
     const readBy = limit < SAST_MAX_BYTES && SAST_EXT.has(ext) && bytes <= SAST_MAX_BYTES ? "injection" : null;
-    return { bytes, why: `over the ${limitName(limit)} limit`, code, readBy };
+    const why = mediaOnlySkipped
+      ? `over the ${limitName(limit)} limit with its base64 or hex strings; factory mode reads a file without them only when they decode to images, fonts, PDF, audio or video`
+      : `over the ${limitName(limit)} limit`;
+    return { bytes, why, code, readBy };
   }
   try {
     accessSync(full, constants.R_OK);
@@ -204,6 +228,26 @@ export function skippedCodeLine(cov) {
     `If it is build output, add the directory the build writes it to to .gitignore and take the file out of git (git rm --cached): ` +
     `a fresh checkout, such as CI's, then does not hold it, though a working tree that has built it still does. ` +
     `Otherwise split the file; or, if it is generated or vendored, move it under dist/ or build/, or declare its directory a fixture with a reason.`
+  );
+}
+
+/**
+ * The sentence for code files over the limit that the checks read without their longest string
+ * literals, or null. A line above the verdict in both modes; in factory mode the
+ * `read-without-literals` advisory, information. Named, not silent: the checks read the code and not
+ * what those strings hold, which no check decodes. The secret scan reads every file whole.
+ */
+export function literalsLine(cov) {
+  const list = cov?.literals || [];
+  if (!list.length) return null;
+  const files = list
+    .slice(0, 5)
+    .map((l) => `${l.file} (${kb(l.bytes)}, ${l.literals} string literal${l.literals === 1 ? "" : "s"})`)
+    .join(", ") + (list.length > 5 ? `, +${list.length - 5} more` : "");
+  return (
+    `${list.length} code file(s) over ${limitName(MAX_FILE_BYTES)} were read without their string contents: ${files}. ` +
+    `The checks read their code, with the text of their longest base64 or hex literals replaced on the same lines, so line numbers hold; ` +
+    `what those strings hold was not read, except by the secret scan, which reads every file whole.`
   );
 }
 
@@ -297,6 +341,6 @@ export function skippedFilesLine(cov) {
  * no data or configuration file was skipped. Skipped code files are not here: they are could-not-run.
  */
 export function coverageLine(cov) {
-  const parts = [unreadLanguagesLine(cov), skippedFilesLine(cov), ignoredDirsLine(cov)].filter(Boolean);
+  const parts = [unreadLanguagesLine(cov), skippedFilesLine(cov), literalsLine(cov), ignoredDirsLine(cov)].filter(Boolean);
   return parts.length ? parts.join(" ") : null;
 }

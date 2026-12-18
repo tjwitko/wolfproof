@@ -15,13 +15,13 @@
 // nothing rotates it; it is a defect only against a stated rotation requirement. A check that
 // flagged every memoised secret would be noise on most projects.
 
-import { readdirSync, readFileSync, statSync } from "fs";
+import { readdirSync } from "fs";
 import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { inAnySentence } from "./task-phrases.mjs";
+import { readSource } from "./source-files.mjs";
 
-const MAX_FILE_BYTES = 512 * 1024;
 const CODE_EXT = [".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rb", ".java"];
 
 // Plural forms matter: "Signing keys expire after 90 days" is the same requirement as "the signing
@@ -158,9 +158,8 @@ function walkCode(dir, acc = [], root = dir) {
     }
     if (!CODE_EXT.includes(path.extname(e.name))) continue;
     try {
-      if (statSync(full).size <= MAX_FILE_BYTES) {
-        acc.push({ rel: path.relative(root, full), text: readFileSync(full, "utf8") });
-      }
+      const r = readSource(full);
+      if (r) acc.push({ rel: path.relative(root, full), text: r.text });
     } catch {
       /* unreadable is not this check's problem to report */
     }

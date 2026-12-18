@@ -37,12 +37,13 @@
 // exactly the false positives rule 3 exists to prevent. They fall through to the undetermined
 // path, which reports rather than passes.
 
-import { readdirSync, readFileSync, statSync } from "fs";
+import { readdirSync } from "fs";
 import path from "path";
 import { callArgs, inSpans, jsChainLinks, jsCodeOnly, jsStringSpans, middlewareIndex } from "./js-middleware-order.mjs";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
+import { readSource } from "./source-files.mjs";
 import { handlerGuard, maskStrings, methodBlock } from "./auth-handler.mjs";
 import { argsAt, flaskRouteAuth, viewDecorators } from "./authentication-flask.mjs";
 import { goResolve, jsResolve } from "./handler-names.mjs";
@@ -108,7 +109,6 @@ const CREDENTIAL_ISSUING = /^\/(?:api\/)?(?:v\d+\/)?(?:auth\/)?(login|signin|sig
 const AUTH_WORD =
   /(authenticat|authoriz|\bauth\b|auth[A-Z_]|[a-z_]auth|verifyToken|verifyJwt|requireUser|requireAuth|ensureAuth|ensureLogged|isAuthenticated|checkAuth|currentUser|current_user|principal|identity|jwt|bearer|passport|api_?key|apiKey|access_?token|guard|protect)/i;
 
-const MAX_FILE_BYTES = 512 * 1024;
 
 // Test files declare routes that are not the service's attack surface, and they quote route calls
 // as fixture text. Found by running this check over this very repo: 15 phantom routes came from
@@ -2590,7 +2590,8 @@ function walk(dir, acc = [], root = dir) {
     const configOf = ADAPTERS.find((a) => a.configFiles && a.configFiles.test(rel.split(path.sep).join("/")));
     if (configOf) {
       try {
-        if (statSync(full).size <= MAX_FILE_BYTES) acc.push({ rel, text: readFileSync(full, "utf8"), adapter: configOf, config: true });
+        const r = readSource(full);
+        if (r) acc.push({ rel, text: r.text, adapter: configOf, config: true });
       } catch {
         /* unreadable is not this check's problem */
       }
@@ -2600,9 +2601,8 @@ function walk(dir, acc = [], root = dir) {
     const adapter = ADAPTER_BY_EXT.get(path.extname(e.name));
     if (!adapter || (adapter.skip && adapter.skip.test(e.name))) continue;
     try {
-      if (statSync(full).size <= MAX_FILE_BYTES) {
-        acc.push({ rel: path.relative(root, full), text: codeOnly(readFileSync(full, "utf8"), adapter.comments), adapter });
-      }
+      const r = readSource(full);
+      if (r) acc.push({ rel: path.relative(root, full), text: codeOnly(r.text, adapter.comments), adapter });
     } catch {
       /* unreadable is not this check's problem */
     }
