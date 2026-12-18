@@ -239,7 +239,7 @@ export function literalsLine(cov) {
     .join(", ") + (list.length > 5 ? `, +${list.length - 5} more` : "");
   return (
     `${list.length} code file(s) over ${limitName(MAX_FILE_BYTES)} were read without their string contents: ${files}. ` +
-    `The checks read their code, with the text of their longest string literals of data replaced on the same lines, so line numbers hold; ` +
+    `The checks read their code, with the text of their longest base64 or hex literals replaced on the same lines, so line numbers hold; ` +
     `what those strings hold was not read, except by the secret scan, which reads every file whole.`
   );
 }

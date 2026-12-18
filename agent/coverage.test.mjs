@@ -137,7 +137,7 @@ test("a code file over the limit only for its string literals is read, and named
   assert.equal(
     line,
     "2 code file(s) over 512 KB were read without their string contents: src/appscsv64.ts (2048 KB, 1 string literal), src/data.py (700 KB, 1 string literal). " +
-      "The checks read their code, with the text of their longest string literals of data replaced on the same lines, so line numbers hold; " +
+      "The checks read their code, with the text of their longest base64 or hex literals replaced on the same lines, so line numbers hold; " +
       "what those strings hold was not read, except by the secret scan, which reads every file whole."
   );
   assert.ok(coverageLine(c).includes(line));

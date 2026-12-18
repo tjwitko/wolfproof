@@ -324,27 +324,48 @@ function blocks(category, taskText) {
  */
 export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   const { files, links, literals } = targetsOf(projectDir);
-  const copies = writeCopies(projectDir, literals);
+  const copies = { dir: null, map: new Map(), failed: [], size: 0, get: (f) => copies.map.get(f) };
   try {
-    return scanFiles(projectDir, files, links, copies, { taskText, limits });
+    writeCopies(projectDir, literals, copies);
+    if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits });
+    // A file whose copy could not be written is not given to semgrep at all: whole, it is over
+    // --max-target-bytes and would be skipped without a word.
+    const failed = new Set(copies.failed.map((f) => f.file));
+    const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits });
+    const why = [...new Set(copies.failed.map((f) => f.why))].join(", ");
+    const named = copies.failed.map((f) => path.relative(projectDir, f.file));
+    const line =
+      `${named.length} file(s) over ${MAX_FILE_BYTES / (1024 * 1024)} MB could not be copied without their base64 and hex literals for semgrep (${why}), ` +
+      `so injection in them was not checked: ${named.slice(0, 10).join(", ")}${named.length > 10 ? `, +${named.length - 10} more` : ""}.`;
+    // could-not-run: sast-incomplete
+    return { ...r, couldNotRun: [...(r.couldNotRun || []), line] };
   } finally {
-    copies.done();
+    if (copies.dir) rmSync(copies.dir, { recursive: true, force: true });
   }
 }
 
 // Each file in `literals` written to a temporary directory under its own relative path, so a rule's
-// paths: filter sees the same name. { size, get, done }.
-function writeCopies(projectDir, literals) {
-  if (!literals.size) return { size: 0, get: () => undefined, done: () => {} };
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "wolfproof-literals-")));
-  const map = new Map();
-  for (const [file, text] of literals) {
-    const copy = path.join(dir, path.relative(projectDir, file));
-    mkdirSync(path.dirname(copy), { recursive: true });
-    writeFileSync(copy, text);
-    map.set(file, copy);
+// paths: filter sees the same name. A copy that cannot be written (a path too long under TMPDIR, a
+// full disk) is put in `copies.failed`, and the directory is left for the caller to remove.
+function writeCopies(projectDir, literals, copies) {
+  if (!literals.size) return;
+  try {
+    copies.dir = realpathSync(mkdtempSync(path.join(tmpdir(), "wolfproof-literals-")));
+  } catch (e) {
+    for (const file of literals.keys()) copies.failed.push({ file, why: e?.code || e?.message });
+    return;
   }
-  return { size: map.size, get: (f) => map.get(f), done: () => rmSync(dir, { recursive: true, force: true }) };
+  for (const [file, text] of literals) {
+    try {
+      const copy = path.join(copies.dir, path.relative(projectDir, file));
+      mkdirSync(path.dirname(copy), { recursive: true });
+      writeFileSync(copy, text);
+      copies.map.set(file, copy);
+    } catch (e) {
+      copies.failed.push({ file, why: e?.code || e?.message });
+    }
+  }
+  copies.size = copies.map.size;
 }
 
 function scanFiles(projectDir, files, links, copies, { taskText, limits }) {

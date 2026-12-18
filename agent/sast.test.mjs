@@ -201,6 +201,32 @@ scanner("code between two huge string literals is scanned for injection, and nam
   assert.deepEqual(left, [], "the copies are removed");
 });
 
+// A copy that cannot be written -- here a path past PATH_MAX under a deep TMPDIR -- leaves that file
+// out, named as not checked, scans the rest, and leaves no temporary directory behind.
+scanner("a copy that cannot be written is named as not checked, and nothing is left in TMPDIR", () => {
+  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+  const base = mkdtempSync(path.join(tmpdir(), "sast-deep-"));
+  const deep = path.join(base, "t".repeat(200), "u".repeat(200), "v".repeat(200), "w".repeat(200));
+  mkdirSync(deep, { recursive: true });
+  const rel = path.join("a".repeat(150), "b".repeat(150), "app.py");
+  const saved = process.env.TMPDIR;
+  try {
+    within({ [rel]: `A = """${b64(1100 * 1024)}"""\n${FLASK}`, "small.py": FLASK }, (d) => {
+      process.env.TMPDIR = deep;
+      const r = sastFailures(d);
+      process.env.TMPDIR = saved;
+      assert.match(r.failures.join("\n"), /command injection — [^:]+: small\.py:6\b/, "the rest is scanned");
+      const line = (r.couldNotRun || []).find((c) => /could not be copied/.test(c));
+      assert.ok(line, JSON.stringify(r));
+      assert.match(line, /^1 file\(s\) over 1 MB could not be copied without their base64 and hex literals for semgrep \(ENAMETOOLONG\), so injection in them was not checked: a+\/b+\/app\.py\.$/);
+      assert.deepEqual(readdirSync(deep).filter((f) => f.startsWith("wolfproof-literals-")), [], "nothing left behind");
+    });
+  } finally {
+    process.env.TMPDIR = saved;
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test("a file over 1 MB that is still over without its literals is not a target", () => {
   const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
   within({ "big.py": `${"x = f(1)\n".repeat(120_000)}s = "${b64(1100 * 1024)}"\n`, "go.go": `package main\nvar s = "${b64(1100 * 1024)}"\n` }, (d) =>

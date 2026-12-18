@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { literalSpans, withoutLiterals } from "./literals.mjs";
+import { isData, literalSpans, withoutLiterals } from "./literals.mjs";
 
 const LIMIT = 512 * 1024;
 // Base64-shaped data, made here so no file holds it.
@@ -135,7 +135,7 @@ test("the source checks read a file over the limit without its literals, and fin
 // A webpack development bundle is its modules' source in eval("...") strings: CTFd commits two, of
 // 1.5 and 3 MB. The checks that match text read code in a string as code, so such a literal is never
 // replaced, and the file stays skipped.
-test("a literal that holds code is not replaced: a bracket, a brace or a semicolon in its text", () => {
+test("a literal that holds code is not replaced", () => {
   const mod = 'app.get(\\"/admin\\", (req, res) => res.send(\\"ok\\"));\\n';
   const bundle = `eval("${mod.repeat(20_000)}");\n`;
   assert.equal(withoutLiterals(bundle, "js", LIMIT), null);
@@ -143,7 +143,23 @@ test("a literal that holds code is not replaced: a bracket, a brace or a semicol
     assert.equal(withoutLiterals(`const s = "${data(300_000)}${ch}${data(300_000)}";\n`, "js", LIMIT), null, ch);
   }
   assert.equal(withoutLiterals(`exec('''${data(300_000)}\nos.system(cmd)\n${data(300_000)}''')\n`, "py", LIMIT), null);
-  // CSV, newlines and all, is data.
+  // Code needs none of those: a member read returned from a Function body, an index in an exec
+  // string, and template text before a substitution. Each would hide an environment variable from
+  // the manifest contract.
+  const pad = data(600_000);
+  assert.equal(withoutLiterals(`const get = new Function("return process.env.DATABASE_URL ${pad}");\n`, "js", LIMIT), null);
+  assert.equal(withoutLiterals(`exec("x = os.environ['DATABASE_URL'] ${pad}")\n`, "py", LIMIT), null);
+  assert.equal(withoutLiterals(`const f = new Function(\`return process.env.DATABASE_URL ${pad}\${x}\`);\n`, "js", LIMIT), null);
+  // CSV is told from code by nothing in its characters, so it is not replaced either.
   const csv = `name,count\\n${"alpha,1\\nbeta,22\\n".repeat(40_000)}`;
-  assert.equal(withoutLiterals(`export const csv = "${csv}";\n`, "js", LIMIT).literals, 1);
+  assert.equal(withoutLiterals(`export const csv = "${csv}";\n`, "js", LIMIT), null);
+});
+
+test("isData: base64 or hex, one run to a line, wrapped or escaped; nothing else", () => {
+  for (const ok of ["QUJD+/==", "QUJD\nRUZH\n", "  QUJD\n  RUZH  \n", "QUJD\\nRUZH", "QUJD\\r\\nRUZH", "QUJD\\\nRUZH", "aGk\\/aGk=", "0a1b2c", "a-b_c", ""]) {
+    assert.ok(isData(ok), JSON.stringify(ok));
+  }
+  for (const no of ["return process", "a.b", "x[1]", "f(x)", "{}", "a;b", "a,b", "a:b", "QUJD RUZH", "\\x28", "\\u0028", "a\tb", "'", "\"", "`", "$"]) {
+    assert.ok(!isData(no), JSON.stringify(no));
+  }
 });

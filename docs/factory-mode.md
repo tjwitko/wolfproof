@@ -580,7 +580,7 @@ a file that is not there, whatever the link is named. They have separate ids so 
 file can be accepted without accepting a language unread.
 
 `read-without-literals` is information and is dropped by default: a JavaScript, TypeScript or Python
-file over 512 KB only for strings of data, which every check read without those strings' text.
+file over 512 KB only for strings of base64 or hex, which every check read without those strings' text.
 
 `unread-ignored-dirs` is information too and is dropped by default. It names directories
 git ignores that could not be listed, a container's bind mount for one. Git tracks nothing under

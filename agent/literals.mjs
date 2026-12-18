@@ -4,11 +4,12 @@
 //
 // Such a file is read with its longest data literals' text replaced, until what is left is under the
 // limit. The code around them is read whole, and each literal keeps its quotes and its lines, so line
-// numbers hold. Only a literal that holds data is replaced: one whose text has no bracket, brace or
-// semicolon. A string can hold code -- a webpack development bundle is its modules' source in
-// eval("...") strings, and CTFd commits two of 1.5 and 3 MB -- and the checks that match text read
-// code in a string as code; replacing such a literal would read less than a smaller file is read. No
-// check decodes base64, so a literal of data says the same to them at any length.
+// numbers hold. Only a literal that is base64 or hex text is replaced (isData). A string can hold
+// code -- a webpack development bundle is its modules' source in eval("...") strings, and CTFd commits
+// two of 1.5 and 3 MB; `new Function("return process.env.X")` needs no bracket at all -- and the
+// checks that match text read code in a string as code, so replacing one would read less than a
+// smaller file is read. Text that is code cannot be told from CSV or prose by its characters, so those
+// are not replaced either. No check decodes base64, so such a literal says the same at any length.
 //
 // The literals are found by a tokenizer, not a pattern, because what it gets wrong decides what is
 // read. Anything it cannot follow -- a string or regular expression that runs past its line, one
@@ -162,8 +163,7 @@ const PY_PREFIX = /^(?:[rRuUbBfF]|[rR][bBfF]|[bBfF][rR])$/;
 
 /**
  * The string literals of Python source, as [{ start, end, block }], or null when the source cannot be
- * followed. An f-string's code is in braces, which make it code-shaped (CODE_SHAPED), so it is never
- * replaced.
+ * followed. An f-string's code is in braces, which are not data (isData), so it is never replaced.
  */
 function pySpans(text) {
   const spans = [];
@@ -233,14 +233,49 @@ function placeholderFor(content, block) {
   return PLACEHOLDER + (block ? "\n" : "\\\n").repeat(lines);
 }
 
-// Text that could be code: a call, a block or a statement's end. Base64, hex and most CSV have none.
-const CODE_SHAPED = /[(){};]/;
+// The characters of base64 (standard and URL-safe) and hex.
+const DATA_CHAR = /[A-Za-z0-9+/=_-]/;
+
+/**
+ * Whether a literal's text is data: on each line, one run of base64 or hex characters, with spaces
+ * or tabs only before or after it. Lines may be broken by a newline, written or escaped (\n, \r, or
+ * a continuation), and JSON's `\/` is a slash. Any other escape is not data: `\x28` spells a bracket.
+ * One word to a line is no code a check would read: no call, no member, no index, no statement of
+ * two words.
+ */
+export function isData(text) {
+  // 0: before the run, 1: in it, 2: after it.
+  let state = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\n" || c === "\r") {
+      state = 0;
+    } else if (c === "\\") {
+      const d = text[i + 1];
+      if (d === "n" || d === "r" || d === "\n") {
+        state = 0;
+        i++;
+      } else if (d === "\r" && text[i + 2] === "\n") {
+        state = 0;
+        i += 2;
+      } else if (d === "/" && state !== 2) {
+        state = 1;
+        i++;
+      } else return false;
+    } else if (c === " " || c === "\t") {
+      if (state === 1) state = 2;
+    } else if (DATA_CHAR.test(c) && state !== 2) {
+      state = 1;
+    } else return false;
+  }
+  return true;
+}
 
 /**
  * `text` with its longest data literals' contents replaced, longest first, until it is no more than
  * `limit` bytes: { text, literals } with the number replaced. The text itself when it is under the
  * limit already, and null when it cannot be followed or is still over with every data literal
- * replaced. A literal whose text is code-shaped is never replaced.
+ * replaced. A literal whose text is not data (isData) is never replaced.
  */
 export function withoutLiterals(text, lang, limit) {
   let bytes = Buffer.byteLength(text);
@@ -250,7 +285,7 @@ export function withoutLiterals(text, lang, limit) {
   const sized = spans
     .filter((s) => s.end > s.start)
     .map((s) => ({ ...s, content: text.slice(s.start, s.end) }))
-    .filter((s) => !CODE_SHAPED.test(s.content))
+    .filter((s) => isData(s.content))
     .map((s) => ({ ...s, size: Buffer.byteLength(s.content), placeholder: placeholderFor(s.content, s.block) }))
     .sort((a, b) => b.size - a.size);
   const chosen = [];

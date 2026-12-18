@@ -2180,17 +2180,17 @@ words, since it as often names the request. `Sign` and `In` now read as one word
 only gitea moves: 799 to 734 of its 823 routes open, the 65 whose own call names `reqToken()` (55)
 or `reqSignIn` (10). gitea stays blocked.
 
-**After v1.24.0: a code file over 512 KB only for strings of data is read.** A JavaScript,
-TypeScript or Python module holding base64 or CSV in a string was skipped by every source check, and
+**After v1.24.0: a code file over 512 KB only for strings of base64 or hex is read.** A JavaScript,
+TypeScript or Python module holding base64 in a string was skipped by every source check, and
 the run exited 3, with no way out that fitted a data module. It is now read with the text of its
 longest data literals replaced, on the same lines, until it is under 512 KB; injection reads the same
 copy when the file is over its 1 MB. The run names the file above the verdict ("read without their
 string contents"), `--json` lists it under `readWithoutLiterals`, and factory mode classes it as the
-`read-without-literals` advisory, information. A literal whose text has a bracket, a brace or a
-semicolon may be code and is never replaced, so a webpack development bundle, whose modules are
-`eval("...")` strings, stays skipped. So a project whose only could-not-run was such a module can
-now exit 0 or 1. On the calibration projects nothing moves: no file in them is over 512 KB only for
-data literals.
+`read-without-literals` advisory, information. Only a string of base64 or hex, one run of it to a
+line, is replaced. Any other string may be code, so a webpack development bundle, whose modules are
+`eval("...")` strings, stays skipped, and so does a module holding CSV, which cannot be told from
+code by its characters. So a project whose only could-not-run was a base64 module can now exit 0 or
+1. On the calibration projects nothing moves: no file in them is over 512 KB only for base64 or hex.
 
 ## Keeping current
 
