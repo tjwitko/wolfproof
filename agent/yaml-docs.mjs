@@ -21,7 +21,7 @@
 // An ERB file, Rails' `config/database.yml` say, is the same case in Ruby's syntax: `<% if %>` on a
 // line of its own, or `<%= { a: 1 }.to_json %>` as a value, does not parse, and the parser's message
 // told its author nothing they could act on. Such a file is named as an ERB template when it does not
-// parse and does once its tags are taken out: an output tag (`<%= %>`) within a line left as a plain
+// parse and does once its tags are taken out, a key twice aside: an output tag (`<%= %>`) within a line left as a plain
 // word, any other tag (`<% %>`, `<%# %>`, an output tag on a line of its own) left as nothing. That
 // the tags parse away is what says they broke it. A file that still does not parse without them is
 // broken for another reason and keeps the parser's message, and so does `<%` in a comment of a file
@@ -66,14 +66,14 @@ function blankTo(text, i, step) {
 
 // Whether the text, which did not parse, parses with its ERB tags taken out (see the top of the file).
 // A tag may span lines; `<%%` is a literal `<%` in ERB, not a tag. An output tag within a line is
-// left as a word, since it renders to one there (a value, a key, part of a string), and a different
-// word each time, so that two keys written by two tags are not one key twice; one on a line of its
-// own renders to lines nothing here can know, so it goes, as a control tag does. One pass with
+// left as a word, since it renders to one there (a value, a key, part of a string); one on a line of
+// its own renders to lines nothing here can know, so it goes, as a control tag does. A key twice is
+// not an error here: the branches of `<% if %> … <% else %> … <% end %>` each set the same key, and
+// only one of them is rendered. One pass with
 // indexOf, so a file of unclosed `<%` costs no more than its length.
 function isErbTemplate(text) {
   let bare = "";
   let from = 0;
-  let words = 0;
   for (let at = text.indexOf("<%"); at !== -1; at = text.indexOf("<%", from)) {
     if (text[at + 2] === "%") {
       bare += text.slice(from, at + 3);
@@ -84,11 +84,11 @@ function isErbTemplate(text) {
     if (close === -1) break;
     const end = close + 2;
     bare += text.slice(from, at);
-    if (text[at + 2] === "=" && !(blankTo(text, at - 1, -1) && blankTo(text, end, 1))) bare += `erb${words++}`;
+    if (text[at + 2] === "=" && !(blankTo(text, at - 1, -1) && blankTo(text, end, 1))) bare += "erb";
     from = end;
   }
   bare += text.slice(from);
-  return parseAllDocuments(bare).every((d) => !d.errors?.length);
+  return parseAllDocuments(bare, { uniqueKeys: false }).every((d) => !d.errors?.length);
 }
 
 /**
@@ -101,7 +101,10 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
   // Before the errors: a template's control lines do not parse, and "a template" is the reason that
   // tells its author what to do about it.
   if (parsed.some(isTemplate)) return { docs: [], unread: TEMPLATE_WHY };
-  if (parsed.some((d) => d.errors?.length) && isErbTemplate(text)) return { docs: [], unread: ERB_WHY };
+  // Not when a key twice is the only error: the tags parsed as they stand, and the duplicate is the
+  // file's own.
+  const errors = parsed.flatMap((d) => d.errors || []);
+  if (errors.some((e) => e.code !== "DUPLICATE_KEY") && isErbTemplate(text)) return { docs: [], unread: ERB_WHY };
   const docs = [];
   for (const d of parsed) {
     if (d.errors?.length) {

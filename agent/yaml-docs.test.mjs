@@ -116,9 +116,11 @@ test("an ERB file that parses only without its tags is an ERB template, and is n
     "an output tag on a line of its own": "production:\n<%= render_settings %>\n",
     "the same, with Windows line ends": "production:\r\n<%= render_settings %>\r\n",
     "the same, after a tab": "production:\n\t<%= render_settings %>\n",
-    // Each tag a key of its own: as one word for both, or as nothing, they would be one key twice.
-    "keys written by tags": "a:\n  x: 1\n<% if c %>\n  <%= k1 %>: 1\n  <%= k2 %>: 2\n<% end %>\n",
-    "explicit keys written by tags": "a:\n  x: 1\n<% if c %>\n  ? <%= k1 %>\n  : 1\n  ? <%= k2 %>\n  : 2\n<% end %>\n",
+    // Each branch sets the same key, so without the tags the key is there twice; only one is rendered.
+    "if and else": 'production:\n  adapter: postgresql\n<% if ENV["DB_SSL"] %>\n  sslmode: require\n<% else %>\n  sslmode: disable\n<% end %>\n',
+    "elsif": "production:\n<% if a %>\n  pool: 5\n<% elsif b %>\n  pool: 10\n<% else %>\n  pool: 1\n<% end %>\n",
+    // A tag within a line renders to a word there: as nothing, these lists would have an empty entry.
+    "a flow list over lines": "a:\n  x: 1\n<% if c %>\n  l: [\n    <%= a %>,\n    b, <%= c %>\n    , d]\n<% end %>\n",
     "a loop that writes keys": "queues:\n<% %w[a b].each do |q| %>\n  <%= q %>:\n    workers: 1\n<% end %>\n",
     "a tag across lines": "a:\n  x: 1\n<% if x &&\n   y %>\n  b: 2\n<% end %>\n",
     "the second document": "a: 1\n---\nb:\n  x: 1\n<% if x %>\n  c: 2\n<% end %>\n",
@@ -142,6 +144,8 @@ test("ERB that parses as it stands is read; a file broken without its tags keeps
     "an unclosed tag": "a:\n  x: 1\n<% if x\n  b: 2\n",
     "no ERB at all": "a: 1\n b: 2\n",
   };
+  // A key twice, the only error: the tags parsed as they stand, and the duplicate is the file's own.
+  broken["a key twice beside a tag that parses"] = "a: 1\na: 2\nb: <%= x %>\n";
   for (const [name, text] of Object.entries(broken)) assert.match(yamlDocs(text).unread, /^did not parse as YAML \(/, name);
   // A Helm template is a Helm template, whatever else it holds.
   assert.equal(yamlDocs("kind: Deployment\nspec:\n  replicas: {{ .Values.n }}\n<% if x %>\n  a: 1\n<% end %>\n").unread, TEMPLATE);

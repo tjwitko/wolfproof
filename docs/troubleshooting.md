@@ -242,7 +242,7 @@ or YAML that does not parse, and names each file with the reason. Render a templ
 template`, or `erb` for an ERB template) and run the gate over the output; repair a file that does
 not parse. `{{` inside a comment or a string does not make a file a template. A file is an ERB
 template when it does not parse as YAML and does with its `<% %>` tags taken out, as a Rails
-`config/database.yml` with `<% if %>` lines does. In factory mode these block as not-checked.
+`config/database.yml` with `<% if %> … <% else %>` lines does. In factory mode these block as not-checked.
 
 **"Rails routing is not read"** — this check does not resolve a Rails route to its controller, so the
 routes in `config/routes.rb` were not judged at all, protected or not. Check them by hand: each
