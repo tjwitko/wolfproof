@@ -214,7 +214,6 @@ scanner("a copy that cannot be written is named as not checked, and nothing is l
     within({ [rel]: `A = """${b64(1100 * 1024)}"""\n${FLASK}`, "small.py": FLASK }, (d) => {
       process.env.TMPDIR = deep;
       const r = sastFailures(d);
-      process.env.TMPDIR = saved;
       assert.match(r.failures.join("\n"), /command injection — [^:]+: small\.py:6\b/, "the rest is scanned");
       const line = (r.couldNotRun || []).find((c) => /could not be copied/.test(c));
       assert.ok(line, JSON.stringify(r));
@@ -222,7 +221,9 @@ scanner("a copy that cannot be written is named as not checked, and nothing is l
       assert.deepEqual(readdirSync(deep).filter((f) => f.startsWith("wolfproof-literals-")), [], "nothing left behind");
     });
   } finally {
-    process.env.TMPDIR = saved;
+    // Assigning undefined would set it to the string "undefined", which os.tmpdir() then returns.
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
     rmSync(base, { recursive: true, force: true });
   }
 });
