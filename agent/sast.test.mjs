@@ -183,6 +183,31 @@ scanner("an inline nosemgrep comment does not silence a finding", () => {
   assert.match(r.failures.join("\n"), /command injection/);
 });
 
+// A file over semgrep's 1 MB only for its string literals is scanned as a copy with them replaced,
+// the copy the other checks read; findings name the file itself, on its own lines.
+scanner("code between two huge string literals is scanned for injection, and named by its own path and line", () => {
+  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+  const py = `A = """${b64(800 * 1024)}"""\n${FLASK}B = '${b64(800 * 1024)}'\n`;
+  const before = new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("wolfproof-literals-")));
+  within({ "src/app.py": py, "small.py": "x = 1\n" }, (d) => {
+    assert.deepEqual(sastTargets(d).map((f) => path.relative(d, f)), ["small.py", "src/app.py"]);
+    const r = sastFailures(d);
+    assert.equal(r.failures.length, 2, r.failures.join("\n"));
+    assert.match(r.failures.join("\n"), /command injection — [^:]+: src\/app\.py:7\b/);
+    assert.match(r.failures.join("\n"), /SQL injection — [^:]+: src\/app\.py:10\b/);
+    assert.ok(!r.failures.join("\n").includes("wolfproof-literals-"), "no finding names the copy");
+  });
+  const left = readdirSync(tmpdir()).filter((f) => f.startsWith("wolfproof-literals-") && !before.has(f));
+  assert.deepEqual(left, [], "the copies are removed");
+});
+
+test("a file over 1 MB that is still over without its literals is not a target", () => {
+  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+  within({ "big.py": `${"x = f(1)\n".repeat(120_000)}s = "${b64(1100 * 1024)}"\n`, "go.go": `package main\nvar s = "${b64(1100 * 1024)}"\n` }, (d) =>
+    assert.deepEqual(sastTargets(d), [])
+  );
+});
+
 test("installed dependencies and declared fixtures are not scanned", () => {
   within(
     {

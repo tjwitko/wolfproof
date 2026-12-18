@@ -167,6 +167,17 @@ ignored or not. Otherwise move a generated or vendored bundle under `dist/` or `
 check skips, declare its directory a fixture with a reason, or split it. In factory mode the last two
 need an allowlist entry, and no policy entry drops the message.
 
+**"N code file(s) over 512 KB were read without their string contents" above the verdict** — a
+JavaScript, TypeScript or Python file is over 512 KB because of strings of data, base64 for
+instance. Every check read its code with the text of its longest such literals replaced, on the same
+lines, so findings name the right line; injection reads the same copy past its own 1 MB. What those
+strings hold was read only by the secret scan, which reads every file whole. A literal whose text has
+a bracket, a brace or a semicolon may be code, such as a development bundle's `eval("...")` modules,
+and is never replaced: a file still over 512 KB without its data literals is the `source_files`
+entry above. To have the file read whole, keep the data in a file that is not code (`.b64`, `.txt`)
+and load it at build or run time. `--json` lists these files under `readWithoutLiterals`; in factory
+mode the line is the `read-without-literals` advisory, information.
+
 **"source_files: N directory(ies) could not be listed, so no check read the files in it", exit 3**
 — the gate runs as a user who cannot list the directories named, or cannot enter their parent
 (`chmod 644` on a directory lets it be listed and not entered). Every check skips such a directory,

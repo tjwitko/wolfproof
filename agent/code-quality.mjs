@@ -7,17 +7,16 @@
 // Both checks below are gated on the task asking for the property, in the same way the immutability
 // check is. A project nobody asked to test is not defective for having no tests.
 
-import { readdirSync, readFileSync, statSync } from "fs";
+import { readdirSync, readFileSync } from "fs";
 import path from "path";
 
 import { taskMatcher } from "./task-phrases.mjs";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { isTestFile } from "./source-files.mjs";
+import { isTestFile, readSource } from "./source-files.mjs";
 import { withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate } from "../lib/known.mjs";
 
-const MAX_FILE_BYTES = 512 * 1024;
 const CODE_EXT = [".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java", ".kt", ".cs", ".rs", ".php"];
 
 // Both gate BLOCKING findings, and taskWantsTests now also gates whether the suite is executed at
@@ -172,9 +171,8 @@ function walk(dir, exts, acc = [], root = dir) {
     }
     if (!exts.includes(path.extname(e.name))) continue;
     try {
-      if (statSync(full).size <= MAX_FILE_BYTES) {
-        acc.push({ rel: path.relative(root, full), text: readFileSync(full, "utf8") });
-      }
+      const r = readSource(full);
+      if (r) acc.push({ rel: path.relative(root, full), text: r.text });
     } catch {
       /* unreadable is not this check's problem to report */
     }

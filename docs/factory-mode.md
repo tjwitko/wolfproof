@@ -579,7 +579,10 @@ Terraform files the checks that read them skipped — over 512 KB, unreadable, o
 a file that is not there, whatever the link is named. They have separate ids so an oversized data
 file can be accepted without accepting a language unread.
 
-The third, `unread-ignored-dirs`, is information and is dropped by default. It names directories
+`read-without-literals` is information and is dropped by default: a JavaScript, TypeScript or Python
+file over 512 KB only for strings of data, which every check read without those strings' text.
+
+`unread-ignored-dirs` is information too and is dropped by default. It names directories
 git ignores that could not be listed, a container's bind mount for one. Git tracks nothing under
 such a directory, so a change carries nothing from it, and the line still prints above the verdict.
 A pipeline that wants such a directory to hold a run names it:

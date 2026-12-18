@@ -284,6 +284,24 @@ test("a code file over the limit is could-not-run in both modes; a data file is 
       assert.equal(doc.coverage, null, "the entry is the report; the line does not repeat it");
       if (doc.factory) assert.ok(!doc.factory.advisories.classified.some((c) => c.id === "skipped-files"));
     }
+
+    // A data module, over the limit only for its string literal: read, and named above the verdict;
+    // information in factory mode. Not could-not-run in either mode.
+    rmSync(path.join(proj, "server.js"));
+    writeFileSync(path.join(proj, "appscsv64.ts"), `export const appsCsv64 = "${"QUJDRGVm".repeat(256 * 1024)}";\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", "data");
+    for (const extra of [[], ["--factory", "--base=HEAD"]]) {
+      const { doc } = run(extra);
+      assert.deepEqual(doc.skippedFiles, [], extra.join(" "));
+      assert.deepEqual(sourceFiles(doc), []);
+      assert.deepEqual(doc.readWithoutLiterals, [{ file: "appscsv64.ts", bytes: 8 * 256 * 1024 + 29, literals: 1 }]);
+      assert.match(doc.coverage, /^1 code file\(s\) over 512 KB were read without their string contents: appscsv64\.ts \(2048 KB, 1 string literal\)\./);
+      if (doc.factory) {
+        assert.deepEqual(doc.factory.advisories.classified.filter((c) => c.id === "read-without-literals"), [{ id: "read-without-literals", class: "info", action: "drop" }]);
+        assert.ok(!doc.couldNotRun.some((c) => /string contents/.test(c)), JSON.stringify(doc.couldNotRun));
+      }
+    }
   } finally {
     rmSync(d, { recursive: true, force: true });
   }
