@@ -183,28 +183,7 @@ scanner("an inline nosemgrep comment does not silence a finding", () => {
   assert.match(r.failures.join("\n"), /command injection/);
 });
 
-// A file over semgrep's 1 MB only for its string literals is scanned as a copy with them replaced,
-// the copy the other checks read; findings name the file itself, on its own lines.
-scanner("code between two huge string literals is scanned for injection, and named by its own path and line", () => {
-  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
-  const py = `A = """${b64(800 * 1024)}"""\n${FLASK}B = '${b64(800 * 1024)}'\n`;
-  const before = new Set(readdirSync(tmpdir()).filter((f) => f.startsWith("wolfproof-literals-")));
-  within({ "src/app.py": py, "small.py": "x = 1\n" }, (d) => {
-    assert.deepEqual(sastTargets(d).map((f) => path.relative(d, f)), ["small.py", "src/app.py"]);
-    const r = sastFailures(d);
-    assert.equal(r.failures.length, 2, r.failures.join("\n"));
-    assert.match(r.failures.join("\n"), /command injection — [^:]+: src\/app\.py:7\b/);
-    assert.match(r.failures.join("\n"), /SQL injection — [^:]+: src\/app\.py:10\b/);
-    assert.ok(!r.failures.join("\n").includes("wolfproof-literals-"), "no finding names the copy");
-  });
-  const left = readdirSync(tmpdir()).filter((f) => f.startsWith("wolfproof-literals-") && !before.has(f));
-  assert.deepEqual(left, [], "the copies are removed");
-});
-
-// A copy that cannot be written leaves that file out, named as not checked, scans the rest, and leaves
-// no temporary directory behind. TMPDIR is made so deep that the project's file is under this
-// system's PATH_MAX and its copy is not: getconf gives 1,024 on macOS and 4,096 on Linux, so a depth
-// that fails on one may not on the other.
+// Runs fn with TMPDIR set to dir, so a test can list a directory no other test file writes to.
 const withTmpdir = (dir, fn) => {
   const saved = process.env.TMPDIR;
   process.env.TMPDIR = dir;
@@ -216,6 +195,33 @@ const withTmpdir = (dir, fn) => {
     else process.env.TMPDIR = saved;
   }
 };
+
+// A file over semgrep's 1 MB only for its string literals is scanned as a copy with them replaced,
+// the copy the other checks read; findings name the file itself, on its own lines.
+scanner("code between two huge string literals is scanned for injection, and named by its own path and line", () => {
+  const b64 = (n) => "QUJDRGVm".repeat(Math.ceil(n / 8)).slice(0, n);
+  const py = `A = """${b64(800 * 1024)}"""\n${FLASK}B = '${b64(800 * 1024)}'\n`;
+  // Its own TMPDIR: test files run in parallel, and another's copies in the shared one are not this scan's.
+  const own = mkdtempSync(path.join(tmpdir(), "sast-own-"));
+  try {
+    withTmpdir(own, () => within({ "src/app.py": py, "small.py": "x = 1\n" }, (d) => {
+      assert.deepEqual(sastTargets(d).map((f) => path.relative(d, f)), ["small.py", "src/app.py"]);
+      const r = sastFailures(d);
+      assert.equal(r.failures.length, 2, r.failures.join("\n"));
+      assert.match(r.failures.join("\n"), /command injection — [^:]+: src\/app\.py:7\b/);
+      assert.match(r.failures.join("\n"), /SQL injection — [^:]+: src\/app\.py:10\b/);
+      assert.ok(!r.failures.join("\n").includes("wolfproof-literals-"), "no finding names the copy");
+    }));
+    assert.deepEqual(readdirSync(own).filter((f) => f.startsWith("wolfproof-literals-")), [], "the copies are removed");
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+});
+
+// A copy that cannot be written leaves that file out, named as not checked, scans the rest, and leaves
+// no temporary directory behind. TMPDIR is made so deep that the project's file is under this
+// system's PATH_MAX and its copy is not: getconf gives 1,024 on macOS and 4,096 on Linux, so a depth
+// that fails on one may not on the other.
 const PATH_MAX = Number(spawnSync("getconf", ["PATH_MAX", "/"], { encoding: "utf8" }).stdout);
 const notCopied = (r, why) => {
   // small.py is scanned, and app.py, whose copy was not written, is not.
