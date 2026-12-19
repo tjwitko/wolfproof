@@ -1070,6 +1070,75 @@ test("rails: request input is every read through request, params or cookies but 
   }
 });
 
+test("rails: a credential earns its credit when its value is checked, not when it is only present", () => {
+  const m = (body) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :require_key\n\n  def require_key\n${body}\n  end\n${actions("index", "show")}`) });
+  for (const body of [
+    "    head :unauthorized unless request.authorization",
+    "    head :unauthorized unless request.headers['Authorization'].present?",
+    "    head :unauthorized if request.headers['Authorization'].blank?",
+    "    head :unauthorized if request.authorization.nil?",
+    "    head :unauthorized unless cookies.signed[:token]",
+    "    head :unauthorized if cookies.encrypted[:token].to_s.empty?",
+    "    return if request.authorization\n    head :unauthorized",
+    "    key = request.authorization\n    head :unauthorized unless key",
+    "    key = request.headers['Authorization'] || ''\n    head :unauthorized if key.empty?",
+    "    present = request.authorization.present?\n    head :unauthorized unless Gate.check(present)",
+    "    key = request.authorization\n    head :unauthorized unless key.present?",
+    "    key = request.authorization\n    head :unauthorized unless Gate.ok?(key.present?)",
+    "    head :unauthorized unless Gate.ok?(request.headers['Authorization'].present?)",
+    "    head :unauthorized unless (request.authorization)",
+  ]) assert.deepEqual(m(body), ["U", "U"], body);
+  // Read through a project method, a keyword ahead of the header is not a call handed it.
+  assert.deepEqual(m("    head :unauthorized unless key_sent?\n  end\n\n  def key_sent?\n    true if request.authorization"), ["U", "U"]);
+  for (const body of [
+    "    head :unauthorized unless ApiKey.find_by(token: request.authorization)",
+    "    head :unauthorized unless ApiKey.exists?(token: request.headers['Authorization'])",
+    "    @key = ApiKey.find_by_digest(digest(request.headers.fetch('Authorization')))\n    head :unauthorized unless @key",
+    "    head :unauthorized unless KEYS[request.authorization]",
+    "    head :unauthorized unless Token.valid? cookies.signed[:token]",
+    "    head :unauthorized unless decode(cookies.encrypted[:token], key)",
+    "    head :unauthorized unless request.session[:user_id]",
+    // Through a name given the header's value, then handed to a call.
+    "    params_key = request.headers['Authorization'] || ''\n    hashed_key = Digest::SHA256.hexdigest(params_key)\n    @api_key = ApiKey.find_by_hashed_key(hashed_key)\n    return head(:unauthorized) unless @api_key",
+    "    key = request.authorization\n    head :unauthorized unless ApiKey.exists?(token: key)",
+    "    head :unauthorized unless ApiKey.check(:api, request.authorization)",
+    "    head :unauthorized unless request.session[:sid]",
+  ]) assert.deepEqual(m(body), ["P", "P"], body);
+});
+
+test("rails: request input is read through self. as well", () => {
+  const m = (cond) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :require_login\n\n  def require_login\n    @current_user = User.find_by(id: ${cond})\n    redirect_to login_path unless @current_user\n  end\n${actions("index", "show")}`) });
+  for (const input of ['JSON.parse(self.request.raw_post)["uid"]', "self.params[:uid]", "self.cookies[:uid]", "self.request.headers['X-User']"]) assert.deepEqual(m(input), ["U", "U"], input);
+  assert.deepEqual(m("self.session[:uid]"), ["P", "P"]);
+  assert.deepEqual(m("self.cookies.signed[:uid]"), ["P", "P"]);
+});
+
+test("rails: a callback that hands the controller to other code may have any variable set", () => {
+  const m = (load) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :load_user\n  before_action :require_login\n\n  def load_user\n${load}\n  end\n\n  def require_login\n    redirect_to login_path unless @current_user\n  end\n${actions("index", "show")}`) });
+  assert.deepEqual(m("    @current_user = User.find_by(id: session[:uid])"), ["P", "P"]);
+  assert.deepEqual(m("    @current_user = User.find_by(id: session[:uid])\n    self.class.name\n    Rails.logger.info self.action_name"), ["P", "P"]);
+  for (const load of [
+    "    UserLoader.call(self)",
+    "    UserLoader.call(:user, self)",
+    "    UserLoader.new(self).run",
+    "    UserLoader.call controller: self",
+    "    Loader.run self",
+    "    yield self",
+    "    [self].each { |c| Loader.call(c) }",
+  ]) assert.deepEqual(m(`    @current_user = User.find_by(id: session[:uid])\n${load}`), ["U", "U"], load);
+  // A string or comment that says self is not a hand-off.
+  assert.deepEqual(m('    @current_user = User.find_by(id: session[:uid])\n    Rails.logger.info "loaded self"'), ["P", "P"]);
+});
+
+test("rails: a session key is read through what the chain writes to it", () => {
+  const m = (write) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :remember\n  before_action :require_login\n\n  def remember\n${write}\n  end\n\n  def require_login\n    redirect_to login_path unless session[:user_id]\n  end\n${actions("index", "show")}`) });
+  assert.deepEqual(m("    session[:return_to] = request.fullpath"), ["P", "P"]);
+  assert.deepEqual(m("    session[:user_id] ||= User.first.id"), ["P", "P"]);
+  for (const write of ["    session[:user_id] = params[:uid]", "    session['user_id'] ||= request.headers['X-User']", "    session[key] = params[:v]", "    session.update(user_id: params[:uid])"]) {
+    assert.deepEqual(m(write), ["U", "U"], write);
+  }
+});
+
 test("rails: a callback object runs code not read here, so no instance variable a guard reads is proven", () => {
   const m = (callbacks) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${callbacks}\n  before_action :require_login\n\n  def require_login\n    redirect_to login_path unless @current_user\n  end\n\n  def load\n    @current_user = User.find_by(id: session[:uid])\n  end\n${actions("index", "show")}`) });
   assert.deepEqual(m("  before_action :load"), ["P", "P"]);

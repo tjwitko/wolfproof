@@ -466,7 +466,12 @@ a session key that names the user), a signature or secret verified, a raising ca
 verifying a credential (`verify_signature!`, `secure_compare!`, not a bare `verify!`), or a record
 found from the `Authorization` header or a cookie read through `cookies.signed`,
 `cookies.encrypted` or `cookies.signed_or_encrypted`, on `cookies` or `request.cookie_jar` (a cookie
-is sealed by how it is read, never by its name). `refuse unless check`,
+is sealed by how it is read, never by its name). The header or cookie counts only when its value is
+handed to something that can check it, an argument to a call or a key looked up, directly or through
+a name given its value (`key = request.headers["Authorization"]; ApiKey.find_by_digest(digest(key))`);
+testing that it is there (`unless request.authorization`, `.present?`, `.blank?`, `.nil?`,
+`.empty?`) checks nothing. A session key is the server's own, and its presence is the sign-in check.
+`refuse unless check`,
 `check || refuse`, and `return if check` before the refusal are all read as that guard; a condition
 about the request (`unless request.get?`) is not one. The check is read through the values assigned
 before it, what the controller's methods and its callbacks written as lambdas or blocks assign to an
@@ -475,9 +480,10 @@ for an attribute), and the project methods it calls, four steps and sixteen meth
 more left to read at that depth is not proven, and nor is one that reads a variable the chain sets or
 reads with `instance_variable_set` or `instance_variable_get`, or any variable when one of those is
 given a name that is not written out, or when a callback is an object (`before_action UserLoader`,
-`before_action Loader.new`) rather than a method named by a symbol or a block, since its code is not
-read here. It earns nothing when any of that reads request input
-other than a credential. Every read through `request`, `params` or `cookies` is request input, by any
+`before_action Loader.new`) rather than a method named by a symbol or a block, or a callback hands the
+controller itself to other code (`UserLoader.call(self)`, `Loader.new(self)`, `yield self`), since
+that code is not read here. It earns nothing when any of that reads request input
+other than a credential. Every read through `request`, `params` or `cookies`, with `self.` ahead or not, is request input, by any
 method or key (`request.raw_post`, `request.body`, `request.remote_ip`, `request.env[...]`, a header),
 except the credentials: `request.authorization`, the `Authorization` header, a sealed cookie as
 above, and the session. `session[:user_id] || params[:user_id]`

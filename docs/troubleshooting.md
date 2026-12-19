@@ -253,7 +253,9 @@ does not evaluate; the action begins with Pundit's `authorize`, whose policy may
 caller through; a callback refuses, but under a condition not proven to be about the caller, such
 as one that rests on a parameter, the body, a header other than `Authorization`, or anything else
 read through `request` but the `Authorization` header and the session, or a cookie not read through
-`signed` or `encrypted`, or one that reads an instance variable a callback object may set; the routes file's own app has no controller file for the route (one of the
+`signed` or `encrypted`, or one that reads an instance variable a callback object, or code a callback hands the controller
+to, may set; a guard that only tests an `Authorization` header or a sealed cookie is there, rather
+than looking it up; the routes file's own app has no controller file for the route (one of the
 same name in an engine or `lib/` is not used for it); other
 code uses the controller's class outside its own body (a lookup by name such as `const_get` or
 `constantize` included), or reaches into the callback chain

@@ -1483,7 +1483,7 @@ const ivarMemo = new WeakMap();
 function ivarsOf(chain) {
   let out = ivarMemo.get(chain);
   if (out) return out;
-  out = { assigned: new Map(), unproven: new Set(), all: null };
+  out = { assigned: new Map(), unproven: new Set(), all: null, session: new Set(), sessionAll: null };
   const add = (name, rhs) => out.assigned.set(name, [...(out.assigned.get(name) || []), rhs]);
   // A callback that is neither a method named by a symbol nor a block or lambda written here (a
   // constant, `Loader.new`, a variable) is an object whose `before` runs code not read here, and it
@@ -1495,6 +1495,11 @@ function ivarsOf(chain) {
   }
   const texts = [...chain.defs.map((d) => d.body), ...chain.stmts.map((st) => st.text || "")];
   for (const text of texts) {
+    // The controller handed as a value to code outside the chain (`UserLoader.call(self)`,
+    // `Loader.new(self)`, `yield self`) may set any of its variables.
+    const masked = maskRuby(text);
+    const handed = /(?<![\w.:@$])(?<!<<\s*)self\b(?!\s*(?:&?\.|::|[?!]))/.exec(masked);
+    if (handed) out.all ||= text.slice(Math.max(0, masked.lastIndexOf("\n", handed.index) + 1), masked.indexOf("\n", handed.index) < 0 ? undefined : masked.indexOf("\n", handed.index)).trim().slice(0, 80);
     for (const line of text.split("\n")) {
       // `@a = x`, `@a ||= x`, `@a, @b = x, y`, `self.a = x`, with `->{` or `do` and the like ahead.
       for (const a of line.matchAll(/(?:^|[;{(]|\bdo\b|\bthen\b|->\s*\{?)\s*((?:@[A-Za-z_]\w*|self\s*\.\s*[a-z_]\w*|[a-z_]\w*)(?:\s*,\s*(?:@[A-Za-z_]\w*|self\s*\.\s*[a-z_]\w*|[a-z_]\w*))*)\s*(?:\|\||&&|[-+*\/])?=(?![=~>])\s*(.+)$/g)) {
@@ -1505,6 +1510,13 @@ function ivarsOf(chain) {
           else if (self) add(`@${self[1]}`, a[2]);
         }
       }
+      // A session key written from request input holds what the caller sent.
+      const w = /(?<![\w.])session\s*\[\s*(?::(\w+)|["'](\w+)["']|([^\]]+))\s*\]\s*(?:\|\|)?=(?![=~>])\s*(.+)$/.exec(line);
+      if (w && requestInputs(w[4]).some((r) => !r.credential)) {
+        if (w[3] !== undefined) out.sessionAll ||= line.trim().slice(0, 80);
+        else out.session.add(w[1] ?? w[2]);
+      }
+      if (/(?<![\w.])session\s*\.\s*(?:merge!|update|store|\[\]=)\s*\(?/.test(line) && requestInputs(line).some((r) => !r.credential)) out.sessionAll ||= line.trim().slice(0, 80);
       for (const m of line.matchAll(/\binstance_variable_(?:set|get)\s*\(?\s*(?::(@[A-Za-z_]\w*)|["'](@[A-Za-z_]\w*)["'])?/g)) {
         const name = m[1] ?? m[2];
         if (name) out.unproven.add(name);
@@ -1547,17 +1559,29 @@ function expandCondition(chain, before, cond) {
   let unread = false;
   const seen = new Set();
   let defs = 0;
+  // Names given a credential's value itself (`key = request.headers["Authorization"] || ""`): handed
+  // on to a call, they are the credential looked up.
+  const aliases = new Set();
+  const alias = (name, rhs) => {
+    if (requestInputs(rhs).some((r) => r.credential && !r.presence && !r.lookedUp)) aliases.add(name);
+  };
   for (let round = 0; round < EXPAND_ROUNDS && frontier; round++) {
     let next = "";
     for (const name of names(frontier)) {
       if (seen.has(name)) continue;
       seen.add(name);
-      for (const rhs of assigned.get(name) || []) next += `\n${rhs}`;
+      for (const rhs of assigned.get(name) || []) {
+        next += `\n${rhs}`;
+        alias(name, rhs);
+      }
       // A variable set by name, or any when one is set by a name not written out: not proven.
       const ivar = name.startsWith("@") ? name : !chain.defs.some((d) => d.name === name) && readers.has(name) ? `@${name}` : null;
       if (ivar) {
         if (ivars.all || ivars.unproven.has(ivar)) unread = true;
-        for (const rhs of ivars.assigned.get(ivar) || []) next += `\n${rhs}`;
+        for (const rhs of ivars.assigned.get(ivar) || []) {
+          next += `\n${rhs}`;
+          alias(name, rhs);
+        }
         continue;
       }
       const def = chain.defs.find((d) => d.name === name);
@@ -1568,23 +1592,40 @@ function expandCondition(chain, before, cond) {
     }
     text += next;
     frontier = next;
-    if (text.length > EXPAND_CHARS) return { text, unread: true };
+    if (text.length > EXPAND_CHARS) return { text, unread: true, aliases };
   }
   if (frontier && [...names(frontier)].some((n) => !seen.has(n) && expandable(n))) unread = true;
-  return { text, unread };
+  for (const r of text.matchAll(/(?<![\w.])(?:request\s*\.\s*)?session\s*(?:\[\s*(?::(\w+)|["'](\w+)["'])?|\.\s*(?:fetch|dig)\s*\(\s*(?::(\w+)|["'](\w+)["'])?)/g)) {
+    const key = r[1] ?? r[2] ?? r[3] ?? r[4];
+    if (ivars.sessionAll || (key !== undefined && ivars.session.has(key))) unread = true;
+  }
+  return { text, unread, aliases };
 }
 
 /**
- * Request input is every read through `request`, `params` or `cookies` (`controller.params` too), by
+ * Request input is every read through `request`, `params` or `cookies` (`self.` or `controller.` ahead too), by
  * any method or key, with five exceptions, the credentials: `request.authorization`, the
  * `Authorization` header (`request.headers[...]` or `request.env["HTTP_AUTHORIZATION"]`), a cookie
  * read through `signed`, `encrypted` or `signed_or_encrypted` (after `permanent` too) on `cookies` or
  * `request.cookie_jar`, and `request.session`. Read in the text with its strings blanked, so a word in a
  * string is not a read, with the key taken from the text itself.
  */
-const REQUEST_READ = /(?<![\w@:$])(?<!(?<!\bcontroller)\.)(?<!\.\s+)(request|params|cookies)\b(?![?!]|\s*:(?!:)|\s*(?:\|\||&&|[-+*\/])?=(?![=~>]))((?:\s*&?\.\s*[A-Za-z_]\w*[?!]?)*)/g;
+const REQUEST_READ = /(?<![\w@:$])(?<!(?<!\b(?:controller|self))\.)(?<!\.\s+)(request|params|cookies)\b(?![?!]|\s*:(?!:)|\s*(?:\|\||&&|[-+*\/])?=(?![=~>]))((?:\s*&?\.\s*[A-Za-z_]\w*[?!]?)*)/g;
 const KEY_AFTER = /^\s*(?:\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])\s*\]|\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])\s*\))/;
 const SEALED = new Set(["signed", "encrypted", "signed_or_encrypted"]);
+const PRESENCE = /^(?:present\?|blank\?|nil\?|empty\?|presence|any\?|none\?)$/;
+const PRESENCE_AFTER = /^\s*&?\.\s*(?:present\?|blank\?|nil\?|empty\?|presence|any\?|none\?|to_s\s*\.\s*(?:empty|blank|present)\?)/;
+// Is what starts at `at` an argument to a call, a hash value in one, or a key looked up? Read back
+// over the masked text: `f(`, `, `, `key: `, `=> `, `X[`, or a command call `decode `.
+function handedOn(masked, at) {
+  const before = masked.slice(Math.max(0, at - 60), at);
+  if (/[\w?!)\]]\s*\(\s*$/.test(before)) return true;
+  if (/,\s*$/.test(before)) return true;
+  if (/\b[a-z_]\w*:\s+$|=>\s*$/.test(before)) return true;
+  if (/[\w)\]]\[\s*$/.test(before)) return true;
+  const word = /(?:^|([^\w:@$]))([a-z_]\w*[?!]?)[ \t]+$/.exec(before);
+  return Boolean(word && !/^(?:if|unless|and|or|not|return|while|until|then|else|elsif|when|do|end|raise|puts|defined\?)$/.test(word[2]));
+}
 const sealedThrough = (names) => {
   for (const n of names) {
     if (SEALED.has(n)) return true;
@@ -1594,7 +1635,11 @@ const sealedThrough = (names) => {
 };
 
 /**
- * The request input in the text: { at, end, credential } each.
+ * The request input in the text: { at, end, credential, lookedUp } each. A header or cookie
+ * credential is `lookedUp` when its value is handed to something that can check it, an argument to a
+ * call or a key looked up (`decode(request.authorization)`, `find_by(token: ...)`, `KEYS[...]`), not
+ * when only its presence is tested (`unless request.authorization`, `.present?`). The session is the
+ * server's own, so a key present in it is the sign-in check, and counts as it is.
  */
 function requestInputs(text) {
   const out = [];
@@ -1613,7 +1658,9 @@ function requestInputs(text) {
       else if (first === "cookie_jar") credential = sealedThrough(rest);
       else if ((first === "headers" || first === "env") && key !== undefined && rest.length <= 1 && rest.every((n) => n === "fetch" || n === "dig") && /^(?:HTTP_)?AUTHORIZATION$/i.test(key)) credential = true;
     }
-    out.push({ at: m.index, end, credential });
+    const presence = PRESENCE.test(names.at(-1) ?? "") || PRESENCE_AFTER.test(masked.slice(end, end + 40));
+    const session = m[1] === "request" && names[0] === "session";
+    out.push({ at: m.index, end, credential, presence, lookedUp: session || (!presence && handedOn(masked, m.index)) });
   }
   return out;
 }
@@ -1637,7 +1684,15 @@ function conditionGuards(ctx, chain, before, cond, refuseWhenTrue, soundInput = 
   // Refused unless the condition holds, and what it holds on came from a credential the request
   // carries: `@api_key = ApiKey.find_by_hashed_key(digest(request.headers["Authorization"]))`.
   if (refuseWhenTrue) return false;
-  return requestInputs(expanded.text).some((r) => r.credential);
+  if (requestInputs(expanded.text).some((r) => r.credential && r.lookedUp)) return true;
+  const masked = maskRuby(expanded.text);
+  for (const name of expanded.aliases) {
+    const word = new RegExp(`(?<![\\w@$.:])${name.replace(/[$?!]/g, "\\$&")}(?![\\w?!])`, "g");
+    for (const m of masked.matchAll(word)) {
+      if (handedOn(masked, m.index) && !PRESENCE_AFTER.test(masked.slice(m.index + name.length, m.index + name.length + 40))) return true;
+    }
+  }
+  return false;
 }
 
 /** Does the statement only refuse: redirect, render a 4xx, head a 4xx, raise? */
