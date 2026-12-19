@@ -221,6 +221,13 @@ test("rails routes: masking keeps strings, symbols and regular expressions out o
   assert.deepEqual(o.options.get("only"), { arr: [{ sym: "a" }, { sym: "b" }], dynamic: false });
   assert.deepEqual(o.options.get("to"), { str: "c#d", dynamic: false });
   assert.deepEqual(o.options.get("as"), { sym: "e" });
+  // A heredoc after a word, and the symbol :`, open nothing that runs on.
+  const doc = "class A\n  long_desc <<-DESC\n    it's here\n  DESC\n  x.expects(:`).with('y')\n  def z\n  end\nend\n";
+  const dm = maskRuby(doc);
+  assert.match(dm, /^  def z$/m, dm);
+  assert.equal(sourceOf(doc).unclosed, -1);
+  assert.equal(sourceOf("x = 'open\ny = 1\n").unclosed, 0);
+  assert.equal(sourceOf("=begin\nit's\n").unclosed, 0);
   // A modifier opens no block; an `if` at the start of a statement does.
   const src = sourceOf("return if x\nfoo unless y\nif z\n  bar\nend\nbaz\n");
   assert.deepEqual(readStatements(src, 0, 6).map((s) => [s.line, Boolean(s.block)]), [[0, false], [1, false], [2, true], [5, false]]);
@@ -692,4 +699,49 @@ test("rails: a skip from outside a class, on a receiver that is not its name, le
     "app/controllers/pages_controller.rb": ctrl("PagesController", `  skip_before_action :authenticate_user!\n${actions("index")}`),
   });
   assert.deepEqual(own.routes, ["P GET /notes notes#index"]);
+});
+
+// --- options and text this check cannot see ----------------------------------------------------------
+
+test("rails: a guard whose only:/except: comes in a splat is not credited for every action", () => {
+  for (const line of ["  GUARD = { only: :index }.freeze\n  before_action :authenticate_user!, **GUARD", "  before_action :authenticate_user!, *GUARD_ARGS"]) {
+    const { routes, unread } = judged({ ...DEVISE_APP, "app/controllers/application_controller.rb": APP, "app/controllers/notes_controller.rb": ctrl("NotesController", `${line}\n${actions("index", "show")}`) });
+    assert.ok(!routes.some((r) => r.startsWith("P")), `${line}: ${routes}`);
+    assert.ok(unread.some((u) => /notes#show\): .*an `only:`\/`except:` this check does not read/.test(u)), `${line}: ${unread.join("\n")}`);
+  }
+});
+
+test("rails: text after __END__ and inside =begin/=end is not code", () => {
+  const after = judged({
+    ...DEVISE_APP,
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": `class NotesController < ApplicationController\n${actions("index")}\nend\n__END__\nclass NotesController < ApplicationController\n  before_action :authenticate_user!\nend\n`,
+  });
+  assert.deepEqual(after.routes, ["O GET /notes notes#index"]);
+  const block = judged({
+    ...DEVISE_APP,
+    "app/controllers/notes_controller.rb": `class NotesController < ApplicationController\n=begin\nWe don't guard index yet.\n=end\n  skip_before_action :authenticate_user!, only: :index\n${actions("index", "show")}\nend\n`,
+  });
+  assert.deepEqual(block.routes, ["O GET /notes notes#index", "P GET /notes/:id notes#show"]);
+  const commented = judged({
+    ...DEVISE_APP,
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": `class NotesController < ApplicationController\n=begin\n  before_action :authenticate_user!\n=end\n${actions("index")}\nend\n`,
+  });
+  assert.deepEqual(commented.routes, ["O GET /notes notes#index"]);
+});
+
+test("rails: a routes file with a string that never closes says what was not read", () => {
+  const { unread } = judged({ "config/routes.rb": "Rails.application.routes.draw do\n  get 'a', to: \"a#b\n  resources :notes\nend\n" });
+  assert.ok(unread.some((u) => /\(config\/routes\.rb:2\): a string or literal that does not close/.test(u)), unread.join("\n"));
+});
+
+test("rails: a controller with a string that never closes is not read past it, and says so", () => {
+  const { routes, unread } = judged({
+    ...DEVISE_APP,
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": `class NotesController < ApplicationController\n  X = "open\n  before_action :authenticate_user!\n${actions("index")}\nend\n`,
+  });
+  assert.deepEqual(routes, []);
+  assert.ok(unread.some((u) => /notes#index\): .*a string or literal that does not close/.test(u)), unread.join("\n"));
 });

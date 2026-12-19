@@ -96,6 +96,15 @@ function delimitedEnd(text, i, open) {
 }
 
 export function maskRuby(text) {
+  return maskRubyRead(text).masked;
+}
+
+/**
+ * maskRuby, and the offset of the first literal that runs to the end of the file without closing
+ * (-1 when every one closes): everything after it is blanked, so not read.
+ */
+function maskRubyRead(text) {
+  let unclosed = -1;
   const out = text.split("");
   const n = text.length;
   const blank = (a, b) => {
@@ -105,6 +114,20 @@ export function maskRuby(text) {
   let lineStart = 0;
   for (let i = 0; i < n; i++) {
     const c = text[i];
+    if (i === lineStart && c === "=" && /^=begin(?:\s|$)/.test(text.slice(i, i + 7))) {
+      // A block comment runs to a line that starts with =end.
+      const e = text.slice(i).search(/\n=end(?:\s|$)/);
+      const stop = e < 0 ? n : text.indexOf("\n", i + e + 1) < 0 ? n : text.indexOf("\n", i + e + 1);
+      if (e < 0) unclosed = i;
+      blank(i, stop);
+      i = stop - 1;
+      continue;
+    }
+    if (i === lineStart && c === "_" && /^__END__[ \t]*(?:\r?\n|$)/.test(text.slice(i, i + 10))) {
+      // Ruby stops reading the file here.
+      blank(i, n);
+      break;
+    }
     if (c === "\n") {
       lineStart = i + 1;
       // A heredoc's body starts on the line after the one that names it, and ends at its terminator.
@@ -114,6 +137,7 @@ export function maskRuby(text) {
           const e = text.indexOf("\n", j);
           const lineEnd = e < 0 ? n : e;
           if (text.slice(j, lineEnd).trim() === id || e < 0) {
+            if (e < 0 && text.slice(j, lineEnd).trim() !== id && unclosed < 0) unclosed = i;
             blank(i + 1, lineEnd);
             i = lineEnd - 1;
             break;
@@ -132,8 +156,10 @@ export function maskRuby(text) {
       i = stop - 1;
       continue;
     }
+    if (c === "`" && text[i - 1] === ":") continue; // the symbol :`
     if (c === "'" || c === '"' || c === "`") {
       const end = stringEnd(text, i, c);
+      if (end === n - 1 && text[end] !== c && unclosed < 0) unclosed = i;
       blank(i + 1, end);
       i = end;
       continue;
@@ -143,6 +169,7 @@ export function maskRuby(text) {
       if (m) {
         const start = i + 1 + m[0].length - 1;
         const end = delimitedEnd(text, start, m[2]);
+        if (end === n - 1 && text[end] !== (PAIRS[m[2]] || m[2]) && unclosed < 0) unclosed = i;
         blank(start, end);
         i = end;
         continue;
@@ -166,15 +193,18 @@ export function maskRuby(text) {
         continue;
       }
     }
-    if (c === "<" && text[i + 1] === "<" && !/[\w)\]]\s*$/.test(before)) {
+    // `<<~ID`, `<<-ID` and `<<"ID"` after a space are heredocs even after a word (`long_desc <<-DESC`,
+    // `raise <<~MSG`); a bare `<<ID` after a word or a bracket is a shift.
+    const heredocCan = /(?:^|[\s(,=])$/.test(before) || !/[\w)\]]\s*$/.test(before);
+    if (c === "<" && text[i + 1] === "<" && heredocCan) {
       const m = /^<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/.exec(text.slice(i, i + 80));
-      if (m && (m[1] || m[2] || /^[A-Z_]+$/.test(m[3]))) {
+      if (m && (m[1] || m[2] || (/^[A-Z_]+$/.test(m[3]) && !/[\w)\]]\s*$/.test(before)))) {
         heredocs.push(m[3]);
         i += m[0].length - 1;
       }
     }
   }
-  return out.join("");
+  return { masked: out.join(""), unclosed };
 }
 
 // --- statements ----------------------------------------------------------------------------------
@@ -282,8 +312,10 @@ export function readStatements(src, from, to) {
 }
 
 export function sourceOf(text) {
-  const masked = maskRuby(text);
-  return { lines: text.split("\n"), masked: masked.split("\n") };
+  const { masked, unclosed } = maskRubyRead(text);
+  // The line of a literal that never closes, or -1.
+  const open = unclosed < 0 ? -1 : text.slice(0, unclosed).split("\n").length - 1;
+  return { lines: text.split("\n"), masked: masked.split("\n"), unclosed: open };
 }
 
 // --- values --------------------------------------------------------------------------------------
@@ -562,6 +594,7 @@ export function readRoutes(files, rootRel) {
           drawn.add(rel);
           const s = sourceOf(f.text);
           interpret(s, readStatements(s, 0, s.lines.length), scope, rel);
+          if (s.unclosed >= 0) item(scope, { line: s.unclosed, head: s.lines[s.unclosed] }, rel, UNCLOSED);
           continue;
         }
         case "namespace": {
@@ -828,8 +861,11 @@ export function readRoutes(files, rootRel) {
   const f = byRel.get(rootRel);
   const s = sourceOf(f.text);
   interpret(s, readStatements(s, 0, s.lines.length), { path: "", module: "", controller: null, action: null, resource: null, level: null, auth: null, why: null, opts: new Map(), params: [], shallowPath: "" }, rootRel);
+  if (s.unclosed >= 0) item({}, { line: s.unclosed, head: s.lines[s.unclosed] }, rootRel, UNCLOSED);
   return { routes, deviseScopes, drawn };
 }
+
+const UNCLOSED = "a string or literal that does not close, so what follows it in the file was not read";
 
 // Options a scope passes on to the routes inside it, as with_options does; a nested scope starts again.
 function withoutRouteOpts(opts) {
@@ -881,7 +917,7 @@ export function indexRuby(files) {
         }
         // Ruby resolves a constant in the lexical scopes open where it is written: each enclosing
         // module, then the top level.
-        entry.decls.push({ file: f.rel, src, stmts: body, nesting: [...nesting, fqn], broken: st.broken, line: st.line + 1 });
+        entry.decls.push({ file: f.rel, src, stmts: body, nesting: [...nesting, fqn], broken: st.broken, line: st.line + 1, unclosed: src.unclosed });
         if (!bodies.has(f.rel)) bodies.set(f.rel, []);
         bodies.get(f.rel).push([st.block.from, st.block.to]);
         visit(body, [...nesting, fqn]);
@@ -996,6 +1032,7 @@ function chainOf(index, fqn, seen = new Set()) {
   }
   const own = [];
   for (const decl of cls.decls) {
+    if (decl.unclosed >= 0) out.unresolved ||= `${decl.file}:${decl.unclosed + 1} has ${UNCLOSED}`;
     if (decl.broken) out.unresolved ||= `the class ${fqn} in ${decl.file} is not laid out so this check can read where it ends`;
     collect(index, decl, decl.stmts, fqn, out, own, false, seen);
   }
@@ -1441,13 +1478,14 @@ function judgeAction(ctx, chain, action) {
       const cond = conditionOf(args) || (s.cond ? (s.call.modifier ? `${s.call.modifier.kind} ${s.call.modifier.cond}` : "a condition around it") : null);
       if (name === "http_basic_authenticate_with") {
         if (takes === false) continue;
-        state.set(`http_basic:${s.file}:${s.line}`, { reason: `\`http_basic_authenticate_with\` in ${s.owner}`, cond, unknown: takes === null });
+        state.set(`http_basic:${s.file}:${s.line}`, { reason: `\`http_basic_authenticate_with\` in ${s.owner}`, cond, unknown: takes === null || Boolean(args.splat) });
         continue;
       }
       if (CALLBACK_ADD.test(name)) {
         for (const cb of callbacksOf(s2)) {
           // Added again, a callback replaces the one before it, even for the actions it now leaves out.
-          state.set(cb.key, takes === false ? null : { cb, stmt: s2, cond, unknown: takes === null });
+          // `before_action :x, **GUARD`: its only:/except:/if: are in the splat, not read here.
+          state.set(cb.key, takes === false ? null : { cb, stmt: s2, cond, unknown: takes === null || Boolean(args.splat) });
         }
         continue;
       }

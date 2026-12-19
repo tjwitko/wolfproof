@@ -472,7 +472,9 @@ decide who reaches a route is not. A redirect route runs no controller and is le
 Reported as not checked, each route by name with the reason: a controller whose class chain leaves
 the project, a guard that runs or is skipped under `if:` or `unless:` (Devise's
 `unless: :devise_controller?` is read as no condition, since it holds in every project controller),
-an `only:` the check cannot read, an authentication-named callback that is not defined in the
+an `only:` the check cannot read (a list in a constant, or options passed in a splat such as
+`**GUARD`), a file with a string or other literal that does not close (what follows it was not read),
+an authentication-named callback that is not defined in the
 project, an action that begins with Pundit's `authorize` (its policy may or may not let an anonymous
 caller through), a guard a skip this check does not read may take away (a skip in a loop, through
 `send` or with a splat of names, in a class macro that skips that way, or the class changed from
