@@ -23,7 +23,8 @@
 // one language while the work happens in another is an advisory with extra steps.
 //
 // Recognised now: Python (FastAPI, Flask), JavaScript/TypeScript (Express, Fastify, NestJS), Go
-// (net/http, chi, gin, echo, gorilla), Java (Spring), Ruby (Sinatra), C# (ASP.NET Core
+// (net/http, chi, gin, echo, gorilla), Java (Spring), Ruby (Sinatra, and Rails in
+// authentication-rails.mjs), C# (ASP.NET Core
 // controllers and minimal APIs, in authentication-csharp.mjs), PHP (Laravel, Symfony, in
 // authentication-php.mjs), Kotlin (Spring, Ktor, in authentication-kotlin.mjs). Each is an entry in
 // ADAPTERS: it claims file extensions, finds routes, and answers whether a route is protected. The
@@ -31,11 +32,12 @@
 // reported -- is shared, so a new language is an adapter and not a second policy.
 //
 // NOT recognised, deliberately: Rust, plain PHP pages served without a router, and every framework whose routing is data rather
-// than code (an OpenAPI document, a Rails `routes.rb` mapped to controllers, an API-gateway
-// config). Those are not misses to fix casually -- routing declared as data needs the handler
-// resolved before "is this route authenticated" is even answerable, and guessing there produces
-// exactly the false positives rule 3 exists to prevent. They fall through to the undetermined
-// path, which reports rather than passes.
+// than code (an OpenAPI document, an API-gateway config). Those are not misses to fix casually --
+// routing declared as data needs the handler resolved before "is this route authenticated" is even
+// answerable, and guessing there produces exactly the false positives rule 3 exists to prevent.
+// They fall through to the undetermined path, which reports rather than passes. Rails is the one
+// exception: authentication-rails.mjs resolves each route to its controller action, and names as
+// not checked what it cannot resolve.
 
 import { readdirSync } from "fs";
 import path from "path";
@@ -52,6 +54,7 @@ import { AUTOHOOKS_FILE, autohookCredit } from "./authentication-fastify.mjs";
 import { csharpAdapter } from "./authentication-csharp.mjs";
 import { phpAdapter } from "./authentication-php.mjs";
 import { kotlinAdapter } from "./authentication-kotlin.mjs";
+import { railsRoutes } from "./authentication-rails.mjs";
 import { javaMappings, chainRuleFor } from "./auth-spring.mjs";
 import { withIds, applyReviews, lineFingerprint } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
@@ -2453,7 +2456,7 @@ const javaAdapter = {
 };
 
 // ---------------------------------------------------------------------------------------------
-// Ruby -- Sinatra (Rails routing is reported as unread, not judged)
+// Ruby -- Sinatra, and Rails (routes resolved to controllers in authentication-rails.mjs)
 // ---------------------------------------------------------------------------------------------
 
 // Sinatra's `get "/logs" do`. Anchored to the start of a line so `response.get "/x"` inside a
@@ -2474,12 +2477,12 @@ function sinatraBody(lines, at) {
 
 // Rails routing is data: `config/routes.rb` maps paths to controllers, and whether a route is
 // protected is decided there (`before_action`, `skip_before_action`, `only:`/`except:`, the class
-// chain). None of that is resolved here. Its lines with a block matched the Sinatra form, and a
-// `before_action :authenticate_user!` in any controller then marked all of them protected:
-// Mastodon's public profile page among them. So the file is not read as routes, and the report says
-// what was left unchecked instead.
+// chain). Its lines with a block matched the Sinatra form, and a `before_action
+// :authenticate_user!` in any controller then marked all of them protected: Mastodon's public
+// profile page among them. So a routes file is never read as Sinatra; authentication-rails.mjs
+// follows each of its routes to the action it reaches.
 const isRailsRouting = (text, rel = "") =>
-  /\.routes\.draw\b/.test(text) || /(?:^|\/)config\/routes(?:\/[^/]+)*\.rb$|(?:^|\/)config\/routes\.rb$/.test(rel);
+  /\.routes\.(?:draw|append|prepend)\b/.test(text) || /(?:^|\/)config\/routes(?:\/[^/]+)*\.rb$|(?:^|\/)config\/routes\.rb$/.test(rel);
 
 // What protects a Sinatra route from outside it: `before` filters. A filter with a path runs only
 // for requests that match it, so `before '/admin/*'` protects the admin routes and nothing else; it
@@ -2521,16 +2524,18 @@ const rubyAdapter = {
   extensions: [".rb"],
   comments: RUBY_COMMENTS,
   idiom: "a `before` filter that refuses a caller who is not authenticated (`halt 401`)",
-  unreadRouting: (files) =>
-    files
-      .filter((f) => isRailsRouting(f.text, f.rel.split(path.sep).join("/")))
-      .map((f) => f.rel)
-      // The file a reader opens first, then the ones it draws in.
-      .sort((a, b) => (/(?:^|[\\/])config[\\/]routes\.rb$/.test(b) ? 1 : 0) - (/(?:^|[\\/])config[\\/]routes\.rb$/.test(a) ? 1 : 0) || a.localeCompare(b)),
+  idioms: {
+    Rails:
+      "a `before_action` that refuses a caller who is not signed in (Devise's `before_action :authenticate_user!`, " +
+      "or one that redirects to the sign-in page or renders 401 unless the caller is signed in), with no " +
+      "`skip_before_action` taking it away for the route's action",
+  },
 
   routes(text, texts, ctx = {}) {
     const out = [];
-    if (isRailsRouting(text, ctx.rel)) return out;
+    // Each route a routes file declares, judged against the controller it reaches. A file under
+    // config/routes/ is read where routes.rb draws it, and returns its own routes here.
+    if (isRailsRouting(text, ctx.rel)) return ctx.rels ? railsRoutes(texts, ctx.rels, ctx.root).filter((r) => r.rel === ctx.rel) : out;
     RUBY_ROUTE_RE.lastIndex = 0;
     let m;
     while ((m = RUBY_ROUTE_RE.exec(text))) {
@@ -2747,8 +2752,9 @@ export function checkAuthentication(projectDir) {
   const routes = [];
   const exempt = [];
   const languages = [];
-  // Files that declare routes in a form no adapter judges (Rails routing), named so the report says
-  // what went unchecked rather than leaving it out.
+  // Routes declared in a form no adapter could resolve (a Rails route whose controller is not in the
+  // project, or whose guard runs under a condition), named so the report says what went unchecked
+  // rather than leaving it out.
   const unread = [];
   let leakySignature = false;
   const leakySignatureLanguages = [];
@@ -2768,6 +2774,8 @@ export function checkAuthentication(projectDir) {
     const ctx = {
       rels: adapterFiles.map((f) => f.rel.split(path.sep).join("/")),
       configs: walked.filter((f) => f.config && f.adapter === adapter),
+      // For an adapter that looks for files it does not read as source: Rails' view templates.
+      root: projectDir,
     };
     const global = adapter.globalAuth(all, texts, ctx);
     if (leakySignatureCheck(all)) {
@@ -2797,8 +2805,8 @@ export function checkAuthentication(projectDir) {
         // `/ping` that took a request parameter and passed it to a shell went unmentioned, and the
         // finding counted "1 of 1 endpoint(s)" in a file declaring two. The path is chosen by
         // whoever writes the code; the reader is owed the list of what was not looked at.
-        const probe = probeExempt(r);
-        if (probe || CREDENTIAL_ISSUING.test(r.route)) {
+        const probe = r.route != null && probeExempt(r);
+        if (probe || (r.route != null && CREDENTIAL_ISSUING.test(r.route))) {
           exempt.push({
             file: file.rel,
             method: r.method,
@@ -2808,10 +2816,17 @@ export function checkAuthentication(projectDir) {
           });
           continue;
         }
+        // A route the adapter followed and could not judge: named, never credited, never counted.
+        if (r.unresolved) {
+          unread.push(r.unresolved);
+          continue;
+        }
         found++;
         // A route that declares itself anonymous is open whatever else protects its neighbours:
         // ASP.NET's [AllowAnonymous] overrides a global policy and an [Authorize] on its class.
-        const declared = r.anonymous ? null : global || adapter.routeAuth(r, all, texts, ctx);
+        // A route the adapter judged itself (Rails, against its controller) carries its own answer: a
+        // Sinatra filter in the same project protects nothing Rails serves.
+        const declared = r.anonymous ? null : r.judged ? r.auth || null : global || adapter.routeAuth(r, all, texts, ctx);
         // Then the handler's own code (agent/auth-handler.mjs), where nothing outside it protects the
         // route. A route declared anonymous is read too: "anonymous" says the framework requires no
         // sign-in, and a webhook in an app whose policy requires one declares exactly that because it
@@ -2827,18 +2842,18 @@ export function checkAuthentication(projectDir) {
           route: r.route,
           line: r.line,
           protectedBy: declared || inHandler,
-          ...(inHandler ? { inHandler: true } : {}),
+          ...(inHandler || r.inHandler ? { inHandler: true } : {}),
           ...(r.anonymous ? { anonymous: true } : {}),
           ...(r.onClass ? { onClass: true } : {}),
+          ...(r.to ? { to: r.to } : {}),
         });
       }
     }
     if (found > 0) languages.push(adapter.name);
-    if (adapter.unreadRouting) unread.push(...adapter.unreadRouting(adapterFiles));
   }
 
   // What the comparisons found is reported whether or not any route was read. These were left out
-  // of the no-route report, so when Rails routing stopped being read a Ruby app with no other routes
+  // of the no-route report, so when Rails routing was not read a Ruby app with no other routes
   // lost a credential compared with `==`: the finding was computed above and then dropped.
   const comparisons = {
     leakySignature,
@@ -2995,11 +3010,11 @@ export function authenticationFailures(projectDir, { reviews = [] } = {}) {
   if (!report.ran) return { failures: [], advisories: [`authentication: not checked — ${report.unknown}`] };
   const unreadAdvisories = report.unread?.length
     ? [
-        `authentication: Rails routing is not read, so the routes declared in ${report.unread.slice(0, 3).join(", ")}` +
-          `${report.unread.length > 3 ? ` and ${report.unread.length - 3} more file(s)` : ""} were not checked. ` +
-          `Whether a Rails route requires sign-in is decided in its controller — \`before_action\`, ` +
-          `\`skip_before_action\`, \`only:\` and \`except:\`, and the class it inherits from — which this ` +
-          `check does not resolve, so a person has to judge them.`,
+        `authentication: Rails routing is not read for ${report.unread.length} route(s) or route declaration(s), so they were not checked — ` +
+          `${report.unread.slice(0, 10).join("; ")}${report.unread.length > 10 ? `; +${report.unread.length - 10} more` : ""}. ` +
+          `Each was followed as far as this check can: whether a Rails route requires sign-in is decided by the ` +
+          `\`before_action\` callbacks of the controller it reaches, and what is named here could not be decided ` +
+          `from this project's code, so a person has to judge them.`,
       ]
     : [];
   // A Rails app with no other routes: the sentence above is the specific form of "no routes were
@@ -3061,7 +3076,7 @@ export function authenticationFailures(projectDir, { reviews = [] } = {}) {
 
   // A route declared anonymous was opened on purpose, and says so: the reader's question there is
   // whether it should be, not where the [Authorize] went.
-  const list = open.map((r) => `${r.method} ${r.route} (${r.file}:${r.line}${r.anonymous ? ", declared anonymous" : ""})`).join(", ");
+  const list = open.map((r) => `${r.method} ${r.route} (${r.file}:${r.line}${r.to ? `, ${r.to}` : ""}${r.anonymous ? ", declared anonymous" : ""})`).join(", ");
   const someProtected = report.routes.some((r) => r.protectedBy);
   // The fix for the routes that are open, in the framework each is written in: a Flask route told to
   // add a FastAPI dependency, or a Laravel one told about `#[IsGranted]`, is sent somewhere else.

@@ -244,10 +244,18 @@ not parse. `{{` inside a comment or a string does not make a file a template. A 
 template when it does not parse as YAML and does with its `<% %>` tags taken out, as a Rails
 `config/database.yml` with `<% if %> … <% else %>` lines does. In factory mode these block as not-checked.
 
-**"Rails routing is not read"** — this check does not resolve a Rails route to its controller, so the
-routes in `config/routes.rb` were not judged at all, protected or not. Check them by hand: each
-controller's `before_action`, any `skip_before_action`, and what it inherits. In factory mode the
-advisory blocks until the policy drops `auth-rails-unread`.
+**"Rails routing is not read for N route(s)"** — each Rails route is followed to its controller's
+`before_action` callbacks, and the routes named here are those whose answer the project's code does
+not settle. Each is listed as `METHOD /path (file:line, controller#action): why`. The usual reasons:
+the controller inherits from a library's controller (Devise's or Clearance's), whose callbacks are
+not in the project; the guard runs only `if:` a condition, or is skipped `if:` one, which this check
+does not evaluate; the action begins with Pundit's `authorize`, whose policy may let an anonymous
+caller through; a callback refuses, but under a condition not proven to be about the caller, such
+as one that rests on a parameter, a header other than `Authorization` or an unsigned cookie; other
+code uses the controller's class outside its own body, or reaches into the callback chain
+(`set_callback :process_action`, `_process_action_callbacks`), which this check does not follow; or
+the route is a mounted engine or `devise_for`. Judge those by hand. In factory
+mode the advisory blocks until the policy drops `auth-rails-unread`.
 
 **Routes "exempt by name"** — the authentication check leaves probe paths (`/health`, `/ping`,
 `/metrics`…) and credential-issuing endpoints (`/login`, `/token`…) open, and lists each one it

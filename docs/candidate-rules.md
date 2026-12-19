@@ -1940,10 +1940,9 @@ matches, and its evidence is its own block. Measured on the calibration apps: th
 leave the report and no other route changes; Mastodon, rubygems.org and RailsGoat each get the
 advisory. Six deliberate breakages were each caught by a test.
 
-**Still open:** resolving Rails routes to controller actions — `resources`, `namespace`, `scope`,
-`to: 'controller#action'`, and then `before_action` with `only:`/`except:`, `skip_before_action`
-and the class chain. That is the work that would let Rails be judged rather than reported. Also
-open: the class a Sinatra filter belongs to in a modular app.
+**Still open:** the class a Sinatra filter belongs to in a modular app. Resolving Rails routes to
+controller actions, and judging them by `before_action`, `only:`/`except:`, `skip_before_action` and
+the class chain, was fixed after v1.24.0: see `docs/checks.md` and the upgrade note.
 
 ### 27. Flask's decorators and `before_request` hooks — done, calibrated
 
