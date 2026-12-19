@@ -2482,7 +2482,7 @@ function sinatraBody(lines, at) {
 // profile page among them. So a routes file is never read as Sinatra; authentication-rails.mjs
 // follows each of its routes to the action it reaches.
 const isRailsRouting = (text, rel = "") =>
-  /\.routes\.draw\b/.test(text) || /(?:^|\/)config\/routes(?:\/[^/]+)*\.rb$|(?:^|\/)config\/routes\.rb$/.test(rel);
+  /\.routes\.(?:draw|append|prepend)\b/.test(text) || /(?:^|\/)config\/routes(?:\/[^/]+)*\.rb$|(?:^|\/)config\/routes\.rb$/.test(rel);
 
 // What protects a Sinatra route from outside it: `before` filters. A filter with a path runs only
 // for requests that match it, so `before '/admin/*'` protects the admin routes and nothing else; it

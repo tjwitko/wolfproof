@@ -881,7 +881,38 @@ export function indexRuby(files) {
     };
     visit(readStatements(src, 0, src.lines.length), []);
   }
+  index.fromOutside = fromOutside(files);
   return index;
+}
+
+// What can take a callback away: a skip, or a reset of the chain.
+const SKIP_WORDS = /\bskip_(?:before|around)_(?:action|filter)\b|\bskip_action_callback\b|\bskip_callback\b|\breset_callbacks\b/;
+// A class changed from outside its own body: `NotesController.skip_before_action ...` in an
+// initializer's `to_prepare`, `NotesController.class_eval { ... }`, `.send(:include, M)`.
+const CHANGED_FROM_OUTSIDE = /\b((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)\s*\.\s*(skip_(?:before|around)_(?:action|filter)|skip_action_callback|skip_callback|reset_callbacks|class_eval|class_exec|module_eval|instance_eval|send|public_send|__send__|include|prepend)\b/g;
+
+/**
+ * Where each class is changed from outside its body, by the name it is written with:
+ * Map(name -> "`text` (file:line)"). `*` holds `ActiveSupport.on_load(:action_controller)` blocks
+ * that skip a callback, which reach every controller.
+ */
+function fromOutside(files) {
+  const out = new Map();
+  for (const f of files) {
+    if (!/[A-Z]\w*\s*\.\s*(?:skip_|reset_|class_|module_|instance_|send|public_send|__send__|include|prepend)|on_load/.test(f.text)) continue;
+    const masked = maskRuby(f.text);
+    const where = (at) => {
+      const line = masked.slice(0, at).split("\n").length;
+      return `\`${f.text.split("\n")[line - 1].trim().slice(0, 80)}\` (${f.rel}:${line})`;
+    };
+    for (const m of masked.matchAll(CHANGED_FROM_OUTSIDE)) {
+      const name = m[1].replace(/^::/, "");
+      if (!out.has(name)) out.set(name, where(m.index));
+    }
+    const load = /\bon_load\s*\(\s*:action_controller(?:_base|_api)?\b/.exec(masked);
+    if (load && SKIP_WORDS.test(f.text) && !out.has("*")) out.set("*", where(load.index));
+  }
+  return out;
 }
 
 /** The fqn a constant written in `nesting` resolves to, or null. */
@@ -910,7 +941,7 @@ const VERIFY_BANG = /^(?:verify|validate|check|authenticate)_\w*(?:signature|tok
  */
 function chainOf(index, fqn, seen = new Set()) {
   const cls = index.get(fqn);
-  const out = { stmts: [], defs: [], unresolved: null, includes: [], dynamic: false, classMacros: new Map() };
+  const out = { stmts: [], defs: [], unresolved: null, includes: [], dynamic: false, classMacros: new Map(), classes: [], unreadSkips: [], externalIncludes: [], aliases: [] };
   if (!cls || seen.has(fqn)) return out;
   seen.add(fqn);
   if (cls.superRef) {
@@ -926,6 +957,9 @@ function chainOf(index, fqn, seen = new Set()) {
         out.includes.push(...up.includes);
         out.unresolved = up.unresolved;
         out.dynamic ||= up.dynamic;
+        out.classes.push(...up.classes);
+        out.unreadSkips.push(...up.unreadSkips);
+        out.externalIncludes.push(...up.externalIncludes);
         for (const [k, v] of up.classMacros) out.classMacros.set(k, v);
       }
     }
@@ -937,6 +971,18 @@ function chainOf(index, fqn, seen = new Set()) {
   }
   // Nearer definitions shadow inherited ones.
   out.defs = [...own.reverse(), ...out.defs];
+  // `alias_method :list, :index`: the same method, its visibility as well, under a second name. One
+  // whose original is not in the project is an action of unknown body.
+  for (const a of out.aliases.splice(0).reverse()) {
+    const orig = out.defs.find((d) => d.name === a.of);
+    out.defs.unshift({ ...(orig || { visibility: "public", body: "" }), name: a.name, owner: fqn, file: a.file, line: a.line });
+  }
+  out.classes.unshift(fqn);
+  // Written `NotesController` inside `module Admin` it may be Admin::NotesController: a name the class's
+  // own ends with counts. `Avo::ApplicationController` is not the project's ApplicationController.
+  const parts = fqn.split("::");
+  const outside = parts.map((_, k) => index.fromOutside?.get(parts.slice(k).join("::"))).find(Boolean) || index.fromOutside?.get("*");
+  if (outside && !out.unreadSkips.includes(outside)) out.unreadSkips.push(outside);
   return out;
 }
 
@@ -974,9 +1020,23 @@ function collect(index, decl, stmts, owner, out, own, cond, seen, extra = null) 
       }
       continue;
     }
+    const al = /^\s*alias\s+:?([\w]+[?!]?)\s+:?([\w]+[?!]?)\s*$/.exec(m);
+    if (al) { out.aliases.push({ name: al[1], of: al[2], file: decl.file, line: st.line + 1 }); continue; }
     const call = asCall(st.head, st.mhead);
+    // A statement that may skip a callback in a way this check does not read: in a loop, through
+    // `send` or `class_eval`, inside a block it does not open.
+    const known = call && !call.recv && (CALLBACK_SKIP.test(call.name) || CALLBACK_ADD.test(call.name) || /^(?:with_options|included|prepended|class_methods)$/.test(call.name));
+    if (!known) {
+      const text = st.block ? `${st.head}\n${decl.src.lines.slice(st.block.from, st.block.to).join("\n")}` : st.head;
+      if (SKIP_WORDS.test(text)) out.unreadSkips.push(`\`${st.head.trim().split("\n")[0].slice(0, 80)}\` (${decl.file}:${st.line + 1})`);
+    }
     if (!call || call.recv) continue;
     const args = parseOptions(call.args, call.margs);
+    if (call.name === "alias_method") {
+      const [a, b] = args.positional.map(val);
+      if (a && b) out.aliases.push({ name: a, of: b, file: decl.file, line: st.line + 1 });
+      continue;
+    }
     if (/^(?:private|protected|public)$/.test(call.name)) {
       // `private :a, :b`, or `private def x` already read above.
       for (const n of args.positional.map(val).filter(Boolean)) {
@@ -991,6 +1051,7 @@ function collect(index, decl, stmts, owner, out, own, cond, seen, extra = null) 
         if (!v.const) continue;
         const mod = resolveConst(index, v.const, decl.nesting);
         out.includes.push(mod || v.const);
+        if (!mod && !/^(?:::)?(?:ActionController|AbstractController|ActionView|ActiveSupport|ActiveModel|Rails)::/.test(v.const)) out.externalIncludes.push({ mod: v.const.replace(/^::/, ""), owner });
         if (!mod || seen.has(mod)) continue;
         seen.add(mod);
         includeModule(index, mod, out, own, seen);
@@ -1050,6 +1111,8 @@ function filterTakes(args, action) {
 
 // A condition that names the caller.
 const CALLER_CONDITION = /signed_?in|logged_?in|current_user|authenticated|api_key|token|session/i;
+// A condition that names the caller or a credential the request carries: what a guard refuses on.
+const CREDENTIAL_CONDITION = new RegExp(`${CALLER_CONDITION.source}|\\bauthenticat|signature|hmac|\\bjwt\\b|password|credential|secure_compare|\\bsigned_|(?:\\b|_)(?:user|account|actor|admin|api_key|session|key)\\b`, "i");
 
 /**
  * The condition text of an `if:`/`unless:` option as Ruby, or null for none. `unless:
@@ -1088,7 +1151,17 @@ const SELF_REFUSING_CALL = /^(?:authenticate_or_request_with_http_(?:basic|token
 // constant-time comparison that raises (`SecureCompareRotator#secure_compare!`). Not Pundit's
 // `authorize` or CanCanCan's `authorize!`: a policy decides, and Mastodon's let an anonymous caller
 // read public posts, so crediting them took 206 of its 248 open routes away.
-const SELF_REFUSING_STATEMENT = /^\s*(?:authenticate_or_request_with_http_(?:basic|token|digest)|request_http_(?:basic|token|digest)_authentication)(?=[\s(]|$)|\.\s*(?:secure_compare|verify|verify_\w+)!\s*\(/;
+const HTTP_AUTH_STATEMENT = /^\s*(?:authenticate_or_request_with_http_(?:basic|token|digest)|request_http_(?:basic|token|digest)_authentication)(?=[\s(]|$)/;
+// A receiver expression at the start of a statement, its result assigned or not:
+// `Rotator.new(ENV.fetch("ID")).`, `@jwt.`, `x = Hooks.`.
+const RECEIVER = String.raw`^\s*(?:[@\w]+\s*=\s*)?[@\w:]+(?:\s*(?:\.\s*\w+[?!]?|\([^\n]*?\)|\[[^\n]*?\]))*?\.\s*`;
+// A raising check whose name says it verifies a credential.
+const CREDENTIAL_BANG = new RegExp(`${RECEIVER}(?:secure_compare|verify_\\w*(?:signature|token|hmac|jwt|digest|password|secret)\\w*)!\\s*\\(`);
+// `@jwt.verify!(jwks)`: a bare `verify!`, credited only in a callback whose name says it checks one.
+const BARE_VERIFY_BANG = new RegExp(`${RECEIVER}verify!\\s*\\(`);
+/** Does the statement refuse by itself, whatever the caller sent? */
+const refusesItself = (masked, bareVerify = false) =>
+  !hasModifier(masked) && !/\srescue\b/.test(masked) && (HTTP_AUTH_STATEMENT.test(masked) || CREDENTIAL_BANG.test(masked) || (bareVerify && BARE_VERIFY_BANG.test(masked)));
 /** A modifier `if`/`unless` at the statement's top level. */
 const hasModifier = (masked) => {
   let depth = 0;
@@ -1157,7 +1230,8 @@ function judgeBody(ctx, chain, body, name, depth, owner) {
     const t = st.text.trim();
     // `return if @key.valid_github_signature?(sig, body)` then a refusal: the refusal runs unless the
     // check holds, as `refuse unless check` would, in a callback named for checking the caller.
-    if (authNamed(name) && /^return\s+(?:if|unless)\s/.test(t)) { passedOn = true; continue; }
+    const ret = /^return\s+(?:if|unless)\s+([\s\S]+)$/.exec(t);
+    if (authNamed(name) && ret && CREDENTIAL_CONDITION.test(ret[1])) { passedOn = true; continue; }
     if (passedOn) {
       if (!hasModifier(st.masked) && refusesCall(ctx, chain, t, depth + 1)) return { reason: label };
       if (quiet(t)) continue;
@@ -1168,13 +1242,14 @@ function judgeBody(ctx, chain, body, name, depth, owner) {
     if (authNamed(name)) {
       const or = /^(.+?)\s*(?:\|\||\bor\b)\s*(.+)$/s.exec(t);
       const unless = /^(.+?)\s+unless\s+(.+)$/s.exec(t);
-      const refuser = unless ? unless[1] : or && !/^[\w@.[\]"'\s]+=[^=~>]/.test(or[1]) ? or[2] : null;
-      if (refuser && refusesCall(ctx, chain, refuser.replace(/^return\s+/, ""), depth + 1)) return { reason: label };
+      const [refuser, holds] = unless ? [unless[1], unless[2]] : or && !/^[\w@.[\]"'\s]+=[^=~>]/.test(or[1]) ? [or[2], or[1]] : [null, null];
+      // What lets the caller through has to be about the caller: `unless request.get?` is not.
+      if (refuser && CREDENTIAL_CONDITION.test(holds) && refusesCall(ctx, chain, refuser.replace(/^return\s+/, ""), depth + 1)) return { reason: label };
     }
     // `return` ahead of the guard, conditional or not, is a way around it.
     if (/^return\b/.test(t) && !refusesCall(ctx, chain, t.replace(/^return\s+/, "").replace(/\s+(?:if|unless)\s[\s\S]*$/, ""), depth + 1)) return null;
     const call = asCall(st.text, st.masked);
-    if (SELF_REFUSING_STATEMENT.test(st.masked) && !hasModifier(st.masked)) return { reason: label };
+    if (refusesItself(st.masked, authNamed(name))) return { reason: label };
     if (call && !call.modifier && !call.recv) {
       if (call.name === "super") {
         const up = chain.defs.filter((d) => d.name === name)[1];
@@ -1261,6 +1336,11 @@ function judgeAction(ctx, chain, action) {
         }
         continue;
       }
+      if (args.splat || args.positional.some((v) => val(v) === undefined)) {
+        // `skip_before_action(*PUBLIC_CALLBACKS)`: which callbacks it names is not read here.
+        for (const [k, cur] of state) if (cur?.cb) state.set(k, { ...cur, skipUnread: `\`${name}\` with callbacks named at run time (${s.file}:${s.line})` });
+        continue;
+      }
       for (const cb of callbacksOf(s2)) {
         const cur = state.get(cb.key);
         if (!cur || takes === false) continue;
@@ -1301,6 +1381,8 @@ function judgeAction(ctx, chain, action) {
     const by = entry.stmt ? `${entry.stmt.call.name} ${verdict.reason}` : verdict.reason;
     if (entry.unknown) { maybe ||= `${by} runs for actions named by an \`only:\`/\`except:\` this check does not read`; continue; }
     if (entry.skipCond) { maybe ||= `${by} is skipped when ${entry.skipCond}, a condition this check does not evaluate`; continue; }
+    const unreadSkip = entry.skipUnread || chain.unreadSkips[0];
+    if (unreadSkip) { maybe ||= `${by} may be taken away by ${unreadSkip}, which this check does not read`; continue; }
     if (entry.cond) { maybe ||= `${by} runs only when ${entry.cond}, a condition this check does not evaluate`; continue; }
     return { reason: entry.stmt && entry.stmt.owner && !verdict.reason.includes(" in ") ? `${by} in ${entry.stmt.owner}` : by };
   }
@@ -1320,11 +1402,24 @@ function refusesOnlyBody(ctx, chain, body) {
 
 // --- the routes judged ---------------------------------------------------------------------------
 
+/** The Rails app a routes file belongs to: the folder holding its `config/`, "" for the top. */
+function appRootOf(rel) {
+  const at = rel.search(/(?:^|\/)config\//);
+  return at <= 0 ? "" : rel.slice(0, at);
+}
+
+/** A controller class's `controller_path`: `Admin::BaseController` -> admin/base. */
+const controllerPathOf = (fqn) =>
+  fqn
+    .replace(/Controller$/, "")
+    .split("::")
+    .map((p) => p.replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase())
+    .join("/");
+
 /** The controller class for a route's controller path, by the file Rails would load. */
 function controllerFor(ctx, controllerPath, routesRel) {
-  const appRoot = path.posix.dirname(path.posix.dirname(routesRel));
   const want = `app/controllers/${controllerPath}_controller.rb`;
-  const exact = path.posix.join(appRoot === "." ? "" : appRoot, want);
+  const exact = path.posix.join(appRootOf(routesRel), want);
   const file = ctx.byRel.has(exact) ? exact : ctx.rels.find((r) => r === want || r.endsWith(`/${want}`));
   if (!file) return null;
   // The class the file declares whose name ends in the controller's own.
@@ -1339,8 +1434,7 @@ function controllerFor(ctx, controllerPath, routesRel) {
 function templates(ctx, routesRel, controllerPath) {
   const key = `${routesRel}|${controllerPath}`;
   if (ctx.views.has(key)) return ctx.views.get(key);
-  const appRoot = path.posix.dirname(path.posix.dirname(routesRel));
-  const dir = path.join(ctx.root, appRoot === "." ? "" : appRoot, "app", "views", ...controllerPath.split("/"));
+  const dir = path.join(ctx.root, appRootOf(routesRel), "app", "views", ...controllerPath.split("/"));
   let names = new Set();
   try {
     names = new Set(readdirSync(dir).filter((n) => !n.startsWith("_")).map((n) => n.split(".")[0]));
@@ -1351,7 +1445,6 @@ function templates(ctx, routesRel, controllerPath) {
   return names;
 }
 
-const controllerPathOfFile = (rel) => /(?:^|\/)app\/controllers\/(.+)_controller\.rb$/.exec(rel)?.[1];
 
 /**
  * Rails routes, judged: one entry per route a request can reach, as the authentication check's
@@ -1361,7 +1454,7 @@ let memo = { key: null, value: null };
 export function railsRoutes(texts, rels, root) {
   if (memo.key === texts) return memo.value;
   const files = rels.map((rel, i) => ({ rel, text: texts[i] }));
-  const roots = files.filter((f) => /\.routes\.draw\b/.test(f.text) || /(?:^|\/)config\/routes\.rb$/.test(f.rel));
+  const roots = files.filter((f) => /\.routes\.(?:draw|append|prepend)\b/.test(f.text) || /(?:^|\/)config\/routes\.rb$/.test(f.rel));
   const ctx = {
     root,
     rels: files.map((f) => f.rel),
@@ -1391,20 +1484,23 @@ function judgeRoute(ctx, r, routesRel) {
   if (!found) return [{ ...base, unresolved: `${where()}: no ${r.controller}_controller.rb in this project` }];
   const chain = chainOf(ctx.index, found.fqn);
   if (chain.unresolved) return [{ ...base, unresolved: `${where()}: ${chain.unresolved}, so what runs before its actions is not known here` }];
-  const def = chain.defs.find((d) => d.name === r.action);
-  const viewed = !def && [found.file, ...chain.defs.map((d) => d.file)].some((f) => {
-    const p = controllerPathOfFile(f);
-    return p && templates(ctx, routesRel, p).has(r.action);
-  });
+  const found0 = chain.defs.find((d) => d.name === r.action);
+  // Rails looks for an action's template under each class's controller_path in the chain
+  // (`_prefixes`): admin/pages, then admin/base, then application.
+  const viewed = (!found0 || found0.visibility !== "public") && chain.classes.some((fqn) => templates(ctx, routesRel, controllerPathOf(fqn)).has(r.action));
+  // A method that is not public is no action, but its template is rendered without running it.
+  const def = found0 && (found0.visibility === "public" || !viewed) ? found0 : null;
   if (def && def.visibility !== "public") return [];
   if (!def && !viewed) {
     if (chain.dynamic) return [{ ...base, unresolved: `${where()}: no method or template for the action, and the controller defines methods at run time` }];
+    const ext = chain.externalIncludes[0];
+    if (ext) return [{ ...base, unresolved: `${where()}: no method or template for the action in this project, and ${ext.owner} includes ${ext.mod}, which is not in this project and may define it` }];
     return []; // Rails answers 404: not an endpoint
   }
   const stmts = def ? topStatements(def.body) : [];
   // An action that answers every request with an error serves nothing: Mastodon's catch-all route to
   // `raise_not_found`, rubygems.org's retired `api_keys#show` (410).
-  if (stmts.length && stmts.every((st) => ALWAYS_REFUSES.test(st.text))) return [];
+  if (stmts.length && stmts.every((st) => ALWAYS_REFUSES.test(st.text) && !hasModifier(st.masked))) return [];
   const verdict = judgeAction(ctx, chain, r.action);
   if (verdict?.maybe) return [{ ...base, unresolved: `${where()}: ${verdict.maybe}` }];
   if (!verdict) {
@@ -1412,7 +1508,7 @@ function judgeRoute(ctx, r, routesRel) {
     // before it. Listed as a check inside the handler, for a person to confirm.
     for (const st of stmts) {
       const call = asCall(st.text, st.masked);
-      if (SELF_REFUSING_STATEMENT.test(st.masked) && !hasModifier(st.masked)) {
+      if (refusesItself(st.masked)) {
         return [{ ...base, auth: `\`${st.text.trim().split(/[\s(]/)[0]}\` at the top of the action`, inHandler: true }];
       }
       // Pundit's `authorize`, CanCanCan's `authorize!`: a policy decides, and whether it refuses a

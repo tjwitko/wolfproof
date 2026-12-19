@@ -420,7 +420,7 @@ test("rails: lambdas, HTTP authentication, http_basic_authenticate_with, a raisi
     ],
     ["  before_action :check_beta\n\n  def check_beta\n    return if beta?\n    render plain: 'no', status: :forbidden\n  end", ["O", "O"]],
     // with_options hands its only: to each callback inside it.
-    ["  with_options only: :show do\n    before_action :set_role\n    before_action :verify_access\n  end\n\n  def set_role\n    @role = Role.find(params[:id])\n  end\n\n  def verify_access\n    @role.policy.verify_access!(@jwt)\n  end", ["O", "P"]],
+    ["  with_options only: :show do\n    before_action :set_role\n    before_action :verify_access\n  end\n\n  def set_role\n    @role = Role.find(params[:id])\n  end\n\n  def verify_access\n    @role.policy.verify_access_token!(@jwt)\n  end", ["O", "P"]],
     // A bang method named for verifying a credential raises when it fails.
     ["  before_action :verify_webhook_signature!\n\n  def verify_webhook_signature!\n    Webhook.decode!(request.raw_post, ENV.fetch('HOOK_KEY'))\n  end", ["P", "P"]],
     // The same body under a name that says nothing about a credential is not credited.
@@ -499,4 +499,118 @@ test("rails: a large routes file and controller tree are read in one pass", () =
   assert.equal(report.routes.length, 600);
   assert.equal(report.unread.length, (n - 200) * 3 + 1);
   assert.ok(ms < 8000, `${ms} ms`);
+});
+
+// --- what a guard is not, and actions Rails serves without a def the reader sees -------------------
+
+const PLAIN = { "config/routes.rb": draw("  resources :notes, only: [:index, :show]"), "app/controllers/application_controller.rb": APP };
+
+test("rails: a bang method that verifies something other than a credential is no guard, in a callback or atop an action", () => {
+  const cases = [
+    ["  before_action :load_order\n\n  def load_order\n    @order = Order.find(params[:id])\n    @order.verify_stock!(1)\n  end", ["O", "O"]],
+    ["  before_action :check_token\n\n  def check_token\n    @user.verify_email!(params[:token])\n  end", ["O", "O"]],
+    // A bare verify! counts only in a callback named for checking a credential.
+    ["  before_action :load_payload\n\n  def load_payload\n    @jwt.verify!(keys)\n  end", ["O", "O"]],
+    ["  before_action :verify_signature\n\n  def verify_signature\n    @jwt.verify!(keys)\n  end", ["P", "P"]],
+    // After `return if <check>`, a refusal that is itself conditional refuses only some callers.
+    ["  before_action :verify_signature\n\n  def verify_signature\n    return if valid_signature?\n    head :unauthorized if request.post?\n  end", ["O", "O"]],
+    // Rescued, a raising check refuses nobody.
+    ["  before_action :verify_signature\n\n  def verify_signature\n    Webhook.verify_signature!(request.raw_post) rescue nil\n  end", ["O", "O"]],
+  ];
+  for (const [body, want] of cases) {
+    const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
+    assert.deepEqual(routes.map((r) => r[0]), want, body);
+  }
+  const { report } = judged({
+    ...PLAIN,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", "  def index\n    @user = User.find(params[:id])\n    @user.verify_email!(params[:token])\n    render plain: 'ok'\n  end"),
+  });
+  assert.deepEqual(report.routes.map((r) => [r.route, r.protectedBy || null, Boolean(r.inHandler)]), [["/notes", null, false]]);
+  const signed = judged({
+    ...PLAIN,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", "  def index\n    Hooks.verify_webhook_signature!(request.raw_post, request.headers['X-Sig'])\n    render plain: 'ok'\n  end"),
+  });
+  assert.deepEqual(signed.report.routes.map((r) => [r.route, Boolean(r.protectedBy), Boolean(r.inHandler)]), [["/notes", true, true]]);
+});
+
+test("rails: an action that refuses only under a condition serves its template otherwise, so it is a route", () => {
+  for (const body of ["    head :forbidden if @note.private?", "    render json: { error: 'x' }, status: 404 if @note.nil?", "    raise ActiveRecord::RecordNotFound unless @note"]) {
+    const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${actions("index")}\n\n  def show\n${body}\n  end`) });
+    assert.deepEqual(routes, ["O GET /notes notes#index", "O GET /notes/:id notes#show"], body);
+  }
+});
+
+test("rails: a guard that refuses under a condition about the request, not the caller, is no guard", () => {
+  const cases = [
+    "  before_action :require_login\n\n  def require_login\n    redirect_to login_path unless request.get?\n  end",
+    "  before_action :authenticate\n\n  def authenticate\n    return if request.get?\n    head :unauthorized\n  end",
+    "  before_action :authenticate\n\n  def authenticate\n    request.format.json? || redirect_to(login_path)\n  end",
+  ];
+  for (const body of cases) {
+    const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
+    assert.deepEqual(routes.map((r) => r[0]), ["O", "O"], body);
+  }
+});
+
+test("rails: an alias of an action, a private method with a template, and a parent's template are served", () => {
+  const { routes } = judged({
+    "config/routes.rb": draw("  get 'list', to: 'notes#list'\n  get 'all', to: 'notes#all'\n  get 'secret', to: 'notes#secret'\n  get 'help', to: 'admin/pages#help'\n  get 'about', to: 'admin/pages#about'\n  get 'gone', to: 'notes#gone'"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `${actions("index")}\n  alias_method :list, :index\n  alias all index\n\n  private\n\n  def secret\n    Note.delete_all\n  end\n\n  def gone\n  end`),
+    "app/views/notes/secret.html.erb": "secret\n",
+    "app/controllers/admin/base_controller.rb": "module Admin\n  class BaseController < ApplicationController\n  end\nend\n",
+    "app/controllers/admin/pages_controller.rb": "module Admin\n  class PagesController < BaseController\n  end\nend\n",
+    "app/views/admin/base/help.html.erb": "help\n",
+    "app/views/application/about.html.erb": "about\n",
+  });
+  assert.deepEqual(routes, ["O GET /list notes#list", "O GET /all notes#all", "O GET /secret notes#secret", "O GET /help admin/pages#help", "O GET /about admin/pages#about"]);
+});
+
+test("rails: an action that may come from a module outside the project is not checked, not dropped", () => {
+  const { routes, unread } = judged({
+    "config/routes.rb": draw("  get 'pages/:id', to: 'pages#show'"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/pages_controller.rb": ctrl("PagesController", "  include HighVoltage::StaticPage\n  include ActionController::MimeResponds"),
+  });
+  assert.deepEqual(routes, []);
+  assert.deepEqual(unread, ["GET /pages/:id (config/routes.rb:2, pages#show): no method or template for the action in this project, and PagesController includes HighVoltage::StaticPage, which is not in this project and may define it"]);
+});
+
+test("rails: a skip this check cannot read leaves the guard not checked, not credited", () => {
+  const cases = [
+    ["  %i[index].each { |a| skip_before_action :authenticate_user!, only: a }", {}],
+    ["  [:authenticate_user!].each do |cb|\n    skip_before_action cb, only: :index\n  end", {}],
+    ["  send(:skip_before_action, :authenticate_user!, only: :index)", {}],
+    ["  skip_before_action(*PUBLIC_CALLBACKS, only: :index)", {}],
+    ["", { "config/initializers/public.rb": "Rails.application.config.to_prepare do\n  NotesController.skip_before_action :authenticate_user!, only: :index\nend\n" }],
+    ["", { "config/initializers/public.rb": "Rails.application.config.to_prepare do\n  NotesController.class_eval { skip_before_action :authenticate_user! }\nend\n" }],
+    ["", { "config/initializers/public.rb": "ActiveSupport.on_load(:action_controller_base) do\n  skip_before_action :authenticate_user!, only: :index\nend\n" }],
+  ];
+  for (const [line, extra] of cases) {
+    const { routes, unread } = judged({ ...DEVISE_APP, ...extra, "app/controllers/notes_controller.rb": ctrl("NotesController", `${line}\n${actions("index", "show")}`) });
+    assert.ok(!routes.includes("P GET /notes notes#index"), `${line || JSON.stringify(extra)}: ${routes}`);
+    assert.ok(unread.some((u) => /^GET \/notes \(config\/routes\.rb:3, notes#index\): .*which this check does not read/.test(u)), `${line || JSON.stringify(extra)}: ${unread.join("\n")}`);
+  }
+  // A skip of something else, written the same way, takes nothing away from the guard.
+  const other = judged({ ...DEVISE_APP, "app/controllers/notes_controller.rb": ctrl("NotesController", `  send(:helper_method, :x)\n${actions("index")}`) });
+  assert.deepEqual(other.routes, ["P GET /notes notes#index"]);
+  // Another library's ApplicationController, changed from outside, is not the project's.
+  const avo = judged({
+    ...DEVISE_APP,
+    "config/initializers/avo.rb": "Rails.configuration.to_prepare do\n  Avo::ApplicationController.include GitHubOAuthable\nend\n",
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+  });
+  assert.deepEqual(avo.routes, ["P GET /notes notes#index"]);
+});
+
+test("rails: routes appended or prepended in an initializer are read", () => {
+  const { routes } = judged({
+    ...PLAIN,
+    "config/initializers/extra_routes.rb": "Rails.application.routes.append do\n  get 'status', to: 'status#show'\nend\n",
+    // An action with only a template: found in the app's views, not under config/.
+    "app/controllers/status_controller.rb": ctrl("StatusController", ""),
+    "app/views/status/show.html.erb": "ok\n",
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index", "show")),
+  });
+  assert.deepEqual(routes.sort(), ["O GET /notes notes#index", "O GET /notes/:id notes#show", "O GET /status status#show"]);
 });
