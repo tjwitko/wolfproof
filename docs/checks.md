@@ -436,12 +436,37 @@ through a helper call (`if authed(): ...`).
 
 In Ruby, a Sinatra route counts as protected by a `before` filter whose block refuses the caller or
 checks a credential. A filter without a path protects every route; one with a path protects the
-routes its pattern matches (`before '/admin/*'`, `before '/accounts/:id'`). Not read: Rails routing.
-`config/routes.rb`, and the files it draws from `config/routes/`, are reported as not checked, because
-whether a Rails route requires sign-in is decided in its controller (`before_action`,
-`skip_before_action`, `only:`, `except:` and the class chain). Also not read: a filter written with a
-regular expression or a condition, which protects nothing here, and the class a filter belongs to in
-a modular app — a filter counts for every route in the project.
+routes its pattern matches (`before '/admin/*'`, `before '/accounts/:id'`). Not read: a filter
+written with a regular expression or a condition, which protects nothing here, and the class a filter
+belongs to in a modular app — a filter counts for every route in the project.
+
+A Rails route is read from `config/routes.rb` and the files it draws from `config/routes/`:
+`resources` and `resource` with `only:`/`except:`, nested resources, `member`, `collection`, the
+verbs with `to:` or `=>`, `match ... via:`, `root`, `namespace`, `scope` (`module:`, `path:`,
+`controller:`), `controller`, `concern`/`concerns:`, `with_options` and `draw`. Each route is followed
+to the controller file Rails would load (`app/controllers/admin/users_controller.rb` for
+`admin/users#index`), and an action with neither a public method nor a view template is a 404, so
+not a route. The route counts as protected by a `before_action` that refuses a caller who is not
+signed in, replayed as Rails runs them: through the class chain and included concerns (an
+`included do` block, a `class_methods` macro such as Rails 8's `allow_unauthenticated_access`),
+`only:` and `except:`, a callback added again replacing the earlier one, and `skip_before_action`
+taking it away for the actions it names. A callback refuses when it redirects, renders 401 or 403,
+or `head`s one unless the caller is signed in or a credential checks out, or when it is one of:
+Devise's `authenticate_<scope>!` for a scope `devise_for` declares, Doorkeeper's
+`doorkeeper_authorize!`, Clearance's `require_login`, `http_basic_authenticate_with`,
+`authenticate_or_request_with_http_basic` or `_token`, and a check that raises (`verify!`,
+`secure_compare!`). A route inside a Devise `authenticate :user do` block in the routes is protected.
+A routing constraint written as a hash or a regular expression is read through; a constraint that may
+decide who reaches a route is not. A redirect route runs no controller and is left out.
+
+Reported as not checked, each route by name with the reason: a controller whose class chain leaves
+the project, a guard that runs or is skipped under `if:` or `unless:` (Devise's
+`unless: :devise_controller?` is read as no condition, since it holds in every project controller),
+an `only:` the check cannot read, an authentication-named callback that is not defined in the
+project, an action that begins with Pundit's `authorize` (its policy may or may not let an anonymous
+caller through), a mounted engine or Rack application, `devise_for` and `use_doorkeeper`, a route
+built at run time or in a loop, and a call in the routes file that may declare routes
+(`mount_avo`).
 
 In Java, a Spring route's path joins its class's `@RequestMapping` to its own (a mapping with no
 path is the class's path, and a nested class takes no prefix from the one around it), and its method

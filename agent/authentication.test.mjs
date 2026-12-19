@@ -4859,14 +4859,17 @@ const RAILS_APP = {
   "app/controllers/admin_controller.rb": "class AdminController < ApplicationController\n  before_action :authenticate_user!\nend\n",
 };
 
-test("rails: routes.rb is not read as routes, and is reported as not checked", () => {
+test("rails: routes.rb is not read as Sinatra, and a route whose controller is not here is reported as not checked", () => {
   const report = run(RAILS_APP, checkAuthentication);
+  // The before_action in an unrelated controller credits nothing: each route is followed to its own.
   assert.deepEqual(report.routes, []);
-  assert.deepEqual(report.unread, ["config/routes.rb"]);
+  assert.deepEqual(report.exempt.map((r) => `${r.method} ${r.route} ${r.why}`), ["GET /health probe"]);
+  assert.equal(report.unread.length, 7, report.unread.join("\n"));
+  assert.ok(report.unread.every((u) => /^[A-Z]+ \/reports[^ ]* \(config\/routes\.rb:6, reports#\w+\): no reports_controller\.rb in this project$/.test(u)), report.unread.join("\n"));
   const { failures, advisories } = run(RAILS_APP, authenticationFailures);
   assert.deepEqual(failures, []);
-  assert.equal(advisories.length, 1, "the Rails sentence replaces the general no-routes one");
-  assert.match(advisories[0], /^authentication: Rails routing is not read, so the routes declared in config\/routes\.rb were not checked/);
+  assert.match(advisories[0], /^authentication: Rails routing is not read for 7 route\(s\) or route declaration\(s\), so they were not checked — GET \/reports \(config\/routes\.rb:6, reports#index\): no reports_controller\.rb/);
+  assert.match(advisories[1], /^authentication: the only routes identified are exempt by name/);
 });
 
 test("rails: the advisory stands beside the findings for routes that are read", () => {
@@ -4919,7 +4922,8 @@ test("rails: route files drawn from config/routes/ are Rails routing too", () =>
     checkAuthentication
   );
   assert.deepEqual(report.routes, []);
-  assert.deepEqual(report.unread, ["config/routes.rb", "config/routes/admin.rb"], "routes.rb first");
+  // Read where routes.rb draws it, under the namespace around the `draw`, and named by its own file.
+  assert.deepEqual(report.unread, ["GET /admin/stats (config/routes/admin.rb:2): a route this check does not resolve to a controller and action"]);
 });
 
 // The finding names one comparison; credentialComparisons() lists every one the rule accepts, so a

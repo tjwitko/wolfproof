@@ -2206,6 +2206,25 @@ mode, where it still blocks as not checked. A file whose tags parse as they stan
 (`password: <%= ENV["DB_PASSWORD"] %>`) is read as before, and one that does not parse without its
 tags either keeps the parser's message.
 
+**After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
+checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is
+followed to its controller's action and judged by the `before_action` callbacks that run for it,
+through the class chain, concerns, `only:`/`except:` and `skip_before_action` (the full list is in
+`docs/checks.md`). A route nothing protects is reported open, so **a Rails app that passed with the
+not-checked advisory can now exit 1**, with each open route named with its `controller#action`. What
+the project's code does not decide (a library's controller, a guard under an `if:` condition, an
+action that begins with Pundit's `authorize`, a mounted engine) stays in the `auth-rails-unread`
+advisory, now one entry per route with the reason, where it was one per file. On the calibration
+projects: RailsGoat goes from the advisory to 49 routes, 17 open (its password-reset, sign-up and
+tutorial pages, and the two mobile API reads), 3 exempt and none not checked. rubygems.org goes to 194
+routes, 77 open (the public gem API, search, and the sign-up and password flows among them) and 24 not
+checked: 11 in its controller that inherits Clearance's, 8 engines and `mount_avo`, 4 under a condition,
+and one that begins with `authorize`. Mastodon goes from 4 routes to 311, 33 open (30 Rails routes: its public pages,
+`.well-known` endpoints and the instance API; 3 in its streaming server, as before), 3 exempt with
+its `/health`, and 363 not checked: 206 actions that begin with
+`authorize`, 152 whose sign-in guard runs only under a setting such as
+`disallow_unauthenticated_api_access?`, and five others. All three still block.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

@@ -1,0 +1,1432 @@
+// Rails routing for the authentication check. See authentication.mjs for the rules every adapter
+// follows; this file answers "which controller action does each route in config/routes.rb reach" and
+// "does a guard run before that action".
+//
+// Rails routing is data, and whether a route requires sign-in is decided somewhere else: in the
+// controller the route names, by its `before_action` callbacks, the `skip_before_action` lines that
+// take them away again, their `only:`/`except:`/`if:`/`unless:` options, and everything the
+// controller inherits -- ApplicationController, an intermediate base, the concerns it includes. Until
+// this file, none of that was resolved, and every Rails route was reported as not checked. Before
+// that, a `before_action :authenticate_user!` anywhere marked every route protected, Mastodon's
+// public profile page among them.
+//
+// So each route is followed to its action, and judged by what runs before that action:
+//   - The routes file is read as Rails reads it: `resources`/`resource` (with `only`, `except`,
+//     `controller`, `path`, `param`, `module`, nested blocks, `member`/`collection`), the verbs and
+//     `match` with `to:`/`controller:`/`action:` or the "path" => "c#a" shorthand, `root`,
+//     `namespace`, `scope`, `controller`, `with_options`, `concern`/`concerns`, `draw`, and Devise's
+//     `authenticate`/`authenticated` blocks, which protect every route inside them.
+//   - The controller is the file Rails would load for it (app/controllers/<path>_controller.rb), and
+//     its class chain is followed through the project: superclasses, and the concerns each includes,
+//     whose `included do` blocks add callbacks where the `include` stands.
+//   - An action is a public method in that chain, or a view template with its name (Rails renders
+//     one without a method). A route to an action that is neither is not an endpoint: Rails answers
+//     it with 404, so it is left out rather than reported.
+//   - The callbacks are replayed in order for the action, as Rails keeps them: a callback added
+//     again replaces the earlier one (so `before_action :x, only: :show` after an inherited
+//     `before_action :x` runs it for show alone), and a skip removes it for the actions it names.
+//
+// A callback counts as a guard when its code refuses a caller who is not signed in: a check that
+// the caller is signed in, or that a credential verifies, which redirects, renders 401/403, or
+// raises when it fails (read by auth-handler.mjs, as a handler's own check is); a callback whose name
+// says it authenticates and which refuses unless something holds (`resume_session ||
+// request_authentication`); or a call to one that does. Devise's `authenticate_<scope>!` counts for
+// a scope the routes declare with `devise_for`, and Doorkeeper's `doorkeeper_authorize!`, HTTP basic
+// and token authentication, and Clearance's `require_login` count by name.
+//
+// Fail closed on what is not resolved (rule 3 in authentication.mjs cuts both ways: a guard credited
+// that is not one hides an open route). These are named as not checked, never credited:
+//   - a controller this project does not have, or one whose class chain leaves the project
+//     (`Devise::SessionsController`), since what runs before its actions is not here;
+//   - a guard that runs only under a condition (`if:`, `unless:`), or is skipped under one;
+//   - a callback whose name says it authenticates and which is not defined in the project;
+//   - routes inside a routing constraint that may decide who reaches them (a lambda or class that
+//     names a user, a session or a role), a mounted application outside Devise's `authenticate`,
+//     a route built at run time, and route macros this file does not expand (`devise_for`,
+//     `use_doorkeeper`, a project's own).
+
+import { readdirSync } from "fs";
+import path from "path";
+import { handlerGuard } from "./auth-handler.mjs";
+
+// --- masking -------------------------------------------------------------------------------------
+//
+// Structure is read from a copy with the contents of strings, symbols written as strings, regular
+// expressions, %-literals, heredocs and comments blanked: same length, newlines kept, so every index
+// and line in the copy is the same in the original, where values are read.
+
+const PAIRS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+// A `/` or `%(` begins a literal, not a division or a modulo, after one of these.
+const LITERAL_AFTER = /(?:^|[(,=[{|!&;~?:]|=>|\b(?:when|if|unless|and|or|not|return|elsif|then|in))\s*$/;
+
+/** The index of the quote closing a string that opens at `i`, interpolation included. */
+function stringEnd(text, i, q) {
+  for (let k = i + 1; k < text.length; k++) {
+    const c = text[k];
+    if (c === "\\") { k++; continue; }
+    if (q !== "'" && c === "#" && text[k + 1] === "{") { k = braceEnd(text, k + 1); continue; }
+    if (c === q) return k;
+  }
+  return text.length - 1;
+}
+
+/** The index of the `}` closing the `{` at `i`, strings inside it skipped. */
+function braceEnd(text, i) {
+  let depth = 0;
+  for (let k = i; k < text.length; k++) {
+    const c = text[k];
+    if (c === "'" || c === '"') { k = stringEnd(text, k, c); continue; }
+    if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return k;
+  }
+  return text.length - 1;
+}
+
+/** The index of the delimiter closing a %-literal or regular expression body that starts at `i`. */
+function delimitedEnd(text, i, open) {
+  const close = PAIRS[open] || open;
+  let depth = 1;
+  for (let k = i; k < text.length; k++) {
+    const c = text[k];
+    if (c === "\\") { k++; continue; }
+    if (close !== open && c === open) depth++;
+    else if (c === close && --depth === 0) return k;
+  }
+  return text.length - 1;
+}
+
+export function maskRuby(text) {
+  const out = text.split("");
+  const n = text.length;
+  const blank = (a, b) => {
+    for (let k = a; k < b; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  let heredocs = [];
+  let lineStart = 0;
+  for (let i = 0; i < n; i++) {
+    const c = text[i];
+    if (c === "\n") {
+      lineStart = i + 1;
+      // A heredoc's body starts on the line after the one that names it, and ends at its terminator.
+      for (const id of heredocs) {
+        let j = i + 1;
+        for (;;) {
+          const e = text.indexOf("\n", j);
+          const lineEnd = e < 0 ? n : e;
+          if (text.slice(j, lineEnd).trim() === id || e < 0) {
+            blank(i + 1, lineEnd);
+            i = lineEnd - 1;
+            break;
+          }
+          j = e + 1;
+        }
+      }
+      heredocs = [];
+      continue;
+    }
+    const before = text.slice(lineStart, i);
+    if (c === "#") {
+      const e = text.indexOf("\n", i);
+      const stop = e < 0 ? n : e;
+      blank(i, stop);
+      i = stop - 1;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === "`") {
+      const end = stringEnd(text, i, c);
+      blank(i + 1, end);
+      i = end;
+      continue;
+    }
+    if (c === "%" && LITERAL_AFTER.test(before)) {
+      const m = /^%([qQwWiIrs]?)([^\w\s])/.exec(text.slice(i, i + 3));
+      if (m) {
+        const start = i + 1 + m[0].length - 1;
+        const end = delimitedEnd(text, start, m[2]);
+        blank(start, end);
+        i = end;
+        continue;
+      }
+    }
+    if (c === "/" && LITERAL_AFTER.test(before)) {
+      const e = text.indexOf("\n", i);
+      const lineEnd = e < 0 ? n : e;
+      let k = i + 1;
+      let inClass = false;
+      for (; k < lineEnd; k++) {
+        const d = text[k];
+        if (d === "\\") { k++; continue; }
+        if (d === "[") inClass = true;
+        else if (d === "]") inClass = false;
+        else if (d === "/" && !inClass) break;
+      }
+      if (k < lineEnd) {
+        blank(i + 1, k);
+        i = k;
+        continue;
+      }
+    }
+    if (c === "<" && text[i + 1] === "<" && !/[\w)\]]\s*$/.test(before)) {
+      const m = /^<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/.exec(text.slice(i, i + 80));
+      if (m && (m[1] || m[2] || /^[A-Z_]+$/.test(m[3]))) {
+        heredocs.push(m[3]);
+        i += m[0].length - 1;
+      }
+    }
+  }
+  return out.join("");
+}
+
+// --- statements ----------------------------------------------------------------------------------
+//
+// A statement that opens a block (`do`, `if` at the start of a statement, `class`, `def`...) runs to
+// the `end` that closes it, found by counting block keywords in the masked copy rather than by
+// indentation: Rails code often aligns a block's `end` under a continuation line. A modifier
+// (`return if x`, `y unless z`) opens nothing. A block whose `end` is not found is reported, not
+// guessed at.
+
+const SEPARATOR = /^\s*(?:else|elsif|when|in|rescue|ensure|then)\b/;
+const BLOCK_WORD = /(?<![.:\w$@])(do|end|if|unless|while|until|case|begin|def|class|module|for)(?![\w?!:])/g;
+const STATEMENT_START = /^\s*(?:(?:private|protected|public|private_class_method|module_function)\s+)?$/;
+const EXPRESSION_START = /(?:[^=!<>]=|\(|\|\||&&|\[)\s*$/;
+
+/** The block keywords of masked text, in order: { word, at, opens, closes }. */
+function blockTokens(m) {
+  const out = [];
+  let loopLine = -1;
+  for (const t of m.matchAll(BLOCK_WORD)) {
+    const w = t[1];
+    const lineStart = Math.max(m.lastIndexOf("\n", t.index - 1), m.lastIndexOf(";", t.index - 1)) + 1;
+    const before = m.slice(lineStart, t.index);
+    if (w === "end") { out.push({ at: t.index, closes: true }); continue; }
+    if (w === "do") {
+      // `while x do` is one block, opened by `while`.
+      if (loopLine !== lineStart) out.push({ at: t.index, opens: true, word: "do" });
+      continue;
+    }
+    const start = STATEMENT_START.test(before);
+    if (w === "def" || w === "class" || w === "module") {
+      if (!start) continue;
+      if (w === "def" && /^def\s+[\w.]+[?!=]?\s*(?:\([^)]*\))?\s*=(?![=~>])/.test(m.slice(t.index))) continue; // endless
+      out.push({ at: t.index, opens: true, word: w });
+      continue;
+    }
+    if (!start && !EXPRESSION_START.test(before)) continue; // a modifier
+    if (w === "while" || w === "until" || w === "for") loopLine = lineStart;
+    out.push({ at: t.index, opens: true, word: w });
+  }
+  return out;
+}
+
+const netOpens = (m) => blockTokens(m).reduce((d, t) => d + (t.opens ? 1 : -1), 0);
+
+/** The line holding the `end` that brings `depth` open blocks to zero, from line `from`, or -1. */
+function findEnd(masked, from, to, depth) {
+  for (let k = from; k < to; k++) {
+    for (const t of blockTokens(masked[k])) {
+      depth += t.opens ? 1 : -1;
+      if (depth === 0) return k;
+    }
+  }
+  return -1;
+}
+
+function depthOf(masked) {
+  let d = 0;
+  for (const ch of masked) {
+    if (ch === "(" || ch === "[" || ch === "{") d++;
+    else if (ch === ")" || ch === "]" || ch === "}") d--;
+  }
+  return d;
+}
+
+function continues(head, next) {
+  if (next === undefined) return false;
+  if (depthOf(head) > 0) return true;
+  const t = head.trimEnd();
+  if (/(?:,|\\|\|\||&&|=>|[+(.=]|\band|\bor)$/.test(t) && !/\bdo\s*(?:\|[^|]*\|)?$/.test(t)) return true;
+  return /^\s*(?:&?\.\w|\?|:(?!:))/.test(next) && !/^\s*:\w+\s*(?:,|=>|$)/.test(next);
+}
+
+/**
+ * The statements of lines [from, to): { line, end, head, mhead, block: { from, to } | null, opener,
+ * broken }. `src` is { lines, masked }.
+ */
+export function readStatements(src, from, to) {
+  const { lines, masked } = src;
+  const out = [];
+  let i = from;
+  while (i < to) {
+    const m = masked[i];
+    if (!m.trim() || SEPARATOR.test(m) || /^\s*end\b/.test(m) || /^\s*[)\]}]/.test(m)) { i++; continue; }
+    let j = i;
+    let mh = m;
+    let oh = lines[i];
+    while (j + 1 < to && continues(mh, masked[j + 1])) {
+      j++;
+      mh += "\n" + masked[j];
+      oh += "\n" + lines[j];
+    }
+    const net = netOpens(mh);
+    if (net > 0) {
+      const first = blockTokens(mh).find((t) => t.opens);
+      const k = findEnd(masked, j + 1, to, net);
+      out.push({ line: i, end: j, head: oh, mhead: mh, block: { from: j + 1, to: k < 0 ? to : k }, opener: first.word, broken: k < 0 });
+      i = k < 0 ? to : k + 1;
+      continue;
+    }
+    out.push({ line: i, end: j, head: oh, mhead: mh, block: null, opener: null });
+    i = j + 1;
+  }
+  return out;
+}
+
+export function sourceOf(text) {
+  const masked = maskRuby(text);
+  return { lines: text.split("\n"), masked: masked.split("\n") };
+}
+
+// --- values --------------------------------------------------------------------------------------
+//
+// Arguments are read as the few Ruby values routes and callbacks are written with. Anything else is
+// kept as `raw`, which every reader below treats as not resolved.
+
+/** Split masked text at its top-level commas: [start, end) pairs. */
+function splitTop(masked, from = 0, to = masked.length) {
+  const parts = [];
+  let depth = 0;
+  let start = from;
+  for (let k = from; k < to; k++) {
+    const ch = masked[k];
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (ch === "|" && depth === 0) {
+      // `->(x) { }` and `{ |x| }` params never reach depth 0, but a bare `do |x|` does not get here.
+    } else if (ch === "," && depth === 0) {
+      parts.push([start, k]);
+      start = k + 1;
+    }
+  }
+  if (masked.slice(start, to).trim()) parts.push([start, to]);
+  return parts;
+}
+
+function words(body, kind) {
+  return body.trim().split(/\s+/).filter(Boolean).map((w) => (kind === "i" ? { sym: w } : { str: w }));
+}
+
+/** One Ruby value, from its original text and masked copy. */
+export function parseValue(text, masked = maskRuby(text)) {
+  const lead = text.length - text.trimStart().length;
+  const t = text.trim();
+  const m = masked.slice(lead, lead + t.length);
+  if (!t) return { raw: "" };
+  let k;
+  if ((k = /^:(\w+[?!=]?)$/.exec(t))) return { sym: k[1] };
+  if ((k = /^:(["'])(.*)\1$/s.exec(t))) return { sym: k[2], dynamic: k[1] === '"' && k[2].includes("#{") };
+  if ((k = /^(["'])(.*)\1$/s.exec(t)) && stringEnd(t, 0, t[0]) === t.length - 1) return { str: k[2], dynamic: k[1] === '"' && k[2].includes("#{") };
+  if ((k = /^%([wWiI])([^\w\s])([\s\S]*)([^\w\s])$/.exec(t)) && delimitedEnd(t, 3, k[2]) === t.length - 1) return { arr: words(k[3], k[1].toLowerCase()), dynamic: /[WI]/.test(k[1]) && k[3].includes("#{") };
+  if (t[0] === "[" && m.lastIndexOf("]") === m.length - 1 && delimitedEnd(m, 1, "[") === m.length - 1) {
+    return { arr: splitTop(m, 1, m.length - 1).map(([a, b]) => parseValue(t.slice(a, b), m.slice(a, b))) };
+  }
+  if (t[0] === "{" && delimitedEnd(m, 1, "{") === m.length - 1) return { hash: parseOptions(t.slice(1, -1), m.slice(1, -1)).options, text: t };
+  if (/^\/.*\/\w*$/s.test(t) || /^%r/.test(t)) return { regex: t };
+  if (/^(?:->|lambda\b|proc\b|Proc\.new\b)/.test(t)) return { lambda: t, body: lambdaBody(t, m) };
+  if (/^(?:true|false|nil)$/.test(t)) return { lit: t };
+  if (/^-?\d[\d_.]*$/.test(t)) return { num: t };
+  if ((k = /^(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*$/.exec(t))) return { const: t.replace(/^::/, "") };
+  if ((k = /^([a-z_]\w*[?!]?)\s*(?:\(|\{|\bdo\b|$|\s)/.exec(t))) return { call: k[1], text: t };
+  return { raw: t };
+}
+
+function lambdaBody(t, m) {
+  const open = m.search(/\{|\bdo\b/);
+  if (open < 0) return "";
+  if (m[open] === "{") return t.slice(open + 1, delimitedEnd(m, open + 1, "{"));
+  return t.slice(open + 2).replace(/\bend\s*$/, "");
+}
+
+/**
+ * A call's arguments: { positional: [value], options: Map(name -> value), shorthand: [[key, value]] }.
+ * `key: v` and `:key => v` are options; `"path" => "c#a"` and `Engine => "/at"` are the shorthand.
+ */
+export function parseOptions(text, masked = maskRuby(text)) {
+  const positional = [];
+  const options = new Map();
+  const shorthand = [];
+  let splat = false;
+  for (const [a, b] of splitTop(masked)) {
+    const part = text.slice(a, b);
+    const mpart = masked.slice(a, b);
+    const lead = part.length - part.trimStart().length;
+    const label = /^\s*(\w+[?!]?):(?!:)\s*/.exec(mpart) || /^\s*(["'])(\w+)\1:\s+/.exec(part);
+    if (label) {
+      const name = label[2] || label[1];
+      options.set(name, parseValue(part.slice(label[0].length), mpart.slice(label[0].length)));
+      continue;
+    }
+    const arrow = mpart.indexOf("=>");
+    if (arrow >= 0 && depthOf(mpart.slice(0, arrow)) === 0) {
+      const key = parseValue(part.slice(0, arrow), mpart.slice(0, arrow));
+      const value = parseValue(part.slice(arrow + 2), mpart.slice(arrow + 2));
+      if (key.sym !== undefined && !key.dynamic) options.set(key.sym, value);
+      else shorthand.push([key, value]);
+      continue;
+    }
+    if (/^\s*\*\*?/.test(mpart)) { splat = true; continue; }
+    positional.push(parseValue(part.slice(lead), mpart.slice(lead)));
+  }
+  return { positional, options, shorthand, splat };
+}
+
+/**
+ * A statement as a call: { recv, name, args (text), margs (masked), modifier, params }. The trailing
+ * `do |x|` and an `if`/`unless` modifier are taken off. Null for anything that is not a call.
+ */
+export function asCall(head, mhead) {
+  let t = head;
+  let m = mhead;
+  let params = [];
+  const d = /\s*\bdo\s*(?:\|([^|]*)\|)?\s*$/.exec(m);
+  if (d) {
+    params = (head.slice(d.index).match(/\|([^|]*)\|/)?.[1] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    t = t.slice(0, d.index);
+    m = m.slice(0, d.index);
+  }
+  // A modifier at depth 0: `get "x" => "y#z" if Feature.on?`.
+  let modifier = null;
+  let depth = 0;
+  for (let k = 0; k < m.length; k++) {
+    const ch = m[k];
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (depth === 0 && /\s/.test(ch)) {
+      const w = /^\s+(if|unless)\s+/.exec(m.slice(k));
+      if (w && k > 0) {
+        modifier = { kind: w[1], cond: t.slice(k + w[0].length).trim() };
+        t = t.slice(0, k);
+        m = m.slice(0, k);
+        break;
+      }
+    }
+  }
+  const c = /^\s*((?:(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*|[a-z_]\w*)(?:\.[a-z_]\w*)*\.)?([a-z_]\w*[?!]?)(?=[\s(]|$)/.exec(m);
+  if (!c) return null;
+  // An assignment is not a call.
+  if (/^\s*[\w.@:]+\s*(?:\|\||&&|[+\-*/])?=(?![=~>])/.test(m)) return null;
+  let args = t.slice(c[0].length);
+  let margs = m.slice(c[0].length);
+  const open = /^\(/.exec(margs);
+  if (open) {
+    const close = delimitedEnd(margs, 1, "(");
+    if (!margs.slice(close + 1).trim()) {
+      args = args.slice(1, close);
+      margs = margs.slice(1, close);
+    }
+  }
+  return { recv: c[1] ? c[1].slice(0, -1) : null, name: c[2], args, margs, modifier, params };
+}
+
+// --- inflection ----------------------------------------------------------------------------------
+
+export function pluralize(w) {
+  if (/(?:s|news|data|equipment|information|series|species|sheep|fish|media)$/i.test(w)) return w;
+  if (/[^aeiou]y$/i.test(w)) return w.slice(0, -1) + "ies";
+  if (/(?:x|ch|sh)$/i.test(w)) return w + "es";
+  return w + "s";
+}
+
+export function singularize(w) {
+  if (/ies$/i.test(w)) return w.slice(0, -3) + "y";
+  if (/(?:ss|us|news|data|series|species)$/i.test(w)) return w;
+  if (/(?:xes|ches|shes|sses|uses)$/i.test(w)) return w.slice(0, -2);
+  if (/s$/i.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+const join = (...parts) => {
+  const segs = parts.filter((p) => p !== undefined && p !== null && p !== "").map((p) => String(p).replace(/^\/+|\/+$/g, "")).filter(Boolean);
+  return "/" + segs.join("/");
+};
+const joinModule = (...parts) => parts.filter(Boolean).map((p) => String(p).replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/");
+
+// --- the routes ------------------------------------------------------------------------------------
+
+const VERBS = new Set(["get", "post", "put", "patch", "delete", "options", "head"]);
+const DEFAULT_ACTIONS = ["index", "create", "new", "edit", "show", "update", "destroy"];
+const SINGULAR_ACTIONS = ["create", "new", "edit", "show", "update", "destroy"];
+// What a routing constraint can decide that has to do with who is calling.
+const CALLER_CONSTRAINT = /warden|session|cookie|current_?user|\buser\b|auth|admin|sign|token|role|staff|login|password|permission/i;
+// Route-file calls that define nothing, or nothing a request reaches.
+const INERT = new Set(["require", "require_relative", "direct", "resolve", "extend", "include", "default_url_options", "puts", "raise", "warn", "redirect"]);
+const PASSIVE_BLOCKS = new Set(["if", "unless", "case", "begin", "while", "until", "for"]);
+
+const val = (v) => (v === undefined ? undefined : v.sym !== undefined ? v.sym : v.str !== undefined ? v.str : undefined);
+const listOf = (v) => {
+  if (v === undefined) return undefined;
+  if (v.arr) return v.arr.every((x) => val(x) !== undefined) ? v.arr.map(val) : null;
+  const one = val(v);
+  return one === undefined ? null : [one];
+};
+
+/** The text a value was written as, for a reason. */
+const shown = (v) => (v ? v.const || v.raw || v.text || v.lambda || v.regex || val(v) || "" : "");
+
+/**
+ * Every route the routes files of a project declare, before any controller is read: { method, path,
+ * controller, action, file, line, declaration, auth, why }. `why` says what was not resolved.
+ */
+export function readRoutes(files, rootRel) {
+  const byRel = new Map(files.map((f) => [f.rel, f]));
+  const routes = [];
+  const concerns = new Map();
+  const deviseScopes = new Set();
+  const drawn = new Set([rootRel]);
+  const root = path.posix.dirname(rootRel); // the config directory
+
+  const item = (scope, st, file, why, extra = {}) =>
+    routes.push({ method: null, path: null, file, line: st.line + 1, declaration: st.head.trim().split("\n")[0], why, ...extra });
+
+  const emit = (scope, st, file, method, routePath, controller, action, extra = {}) => {
+    const why = extra.why || scope.why || null;
+    routes.push({
+      method,
+      path: routePath,
+      controller: controller ? controller.replace(/^\/+/, "") : controller,
+      action,
+      file,
+      line: st.line + 1,
+      declaration: st.head.trim().split("\n")[0],
+      auth: scope.auth || null,
+      why,
+    });
+  };
+
+  function interpret(src, stmts, scope, file) {
+    for (const st of stmts) {
+      if (st.broken) {
+        item(scope, st, file, `the block opened here has no \`end\` at its indentation, so the routes from here were not read`);
+        continue;
+      }
+      if (st.opener && PASSIVE_BLOCKS.has(st.opener)) {
+        // Routes inside a condition exist whenever it holds; all of them are read.
+        interpret(src, readStatements(src, st.block.from, st.block.to), scope, file);
+        continue;
+      }
+      if (st.opener === "def" || st.opener === "class" || st.opener === "module") continue;
+      const call = asCall(st.head, st.mhead);
+      if (!call) {
+        // `%w[a b].each do |n| get n ... end`: routes made in a loop.
+        if (st.block) item(scope, st, file, `routes inside \`${/\.(\w+[?!]?)\s*(?:\(|do\b|\{|$)/.exec(st.mhead)?.[1] || "a block"}\`, which this check does not run`);
+        continue;
+      }
+      let { name } = call;
+      if (call.recv) {
+        // `Rails.application.routes.draw do`, and `o.get` on a with_options block's parameter.
+        if (/\.routes$|^routes$/.test(call.recv) && /^(?:draw|prepend|append)$/.test(name) && st.block) {
+          interpret(src, readStatements(src, st.block.from, st.block.to), scope, file);
+          continue;
+        }
+        if (!scope.params.includes(call.recv)) {
+          if (st.block || VERBS.has(name)) item(scope, st, file, `a call this check does not read (\`${call.recv}.${name}\`)`);
+          continue;
+        }
+      }
+      const args = parseOptions(call.args, call.margs);
+      const opts = new Map([...scope.opts, ...args.options]);
+      const blockStmts = () => (st.block ? readStatements(src, st.block.from, st.block.to) : []);
+      const inner = (next) => interpret(src, blockStmts(), { ...scope, ...next, params: [...scope.params, ...call.params] }, file);
+      const dynamic = args.positional.some((v) => v.dynamic) || [...args.options.values()].some((v) => v.dynamic);
+      const constraint = constraintWhy(opts.get("constraints"));
+      const here = constraint ? { ...scope, why: scope.why || constraint } : scope;
+
+      if (INERT.has(name) && !st.block) continue;
+      if (dynamic) {
+        item(scope, st, file, "a route built at run time (an interpolated string), which this check does not evaluate");
+        continue;
+      }
+      switch (name) {
+        case "draw": {
+          const which = val(args.positional[0]);
+          const rel = which && path.posix.join(root, "routes", `${which}.rb`);
+          const f = rel && byRel.get(rel);
+          if (!f) {
+            item(scope, st, file, `\`draw\` of ${which ? `config/routes/${which}.rb` : shown(args.positional[0])}, which is not in this project`);
+            continue;
+          }
+          drawn.add(rel);
+          const s = sourceOf(f.text);
+          interpret(s, readStatements(s, 0, s.lines.length), scope, rel);
+          continue;
+        }
+        case "namespace": {
+          const n = val(args.positional[0]);
+          if (n === undefined) { item(scope, st, file, `a namespace this check does not read (${shown(args.positional[0])})`); continue; }
+          const p = args.options.has("path") ? val(args.options.get("path")) : n;
+          const mod = args.options.has("module") ? val(args.options.get("module")) : n;
+          inner({
+            ...here,
+            path: join(base(scope), p),
+            module: joinModule(scope.module, mod),
+            resource: null,
+            level: null,
+            opts: withoutRouteOpts(scope.opts),
+            shallowPath: join(scope.shallowPath, p),
+          });
+          continue;
+        }
+        case "scope": {
+          const p = args.positional.length ? val(args.positional[0]) : args.options.has("path") ? val(args.options.get("path")) : undefined;
+          if (args.positional.length && p === undefined) { item(scope, st, file, `a scope this check does not read (${shown(args.positional[0])})`); continue; }
+          const next = { ...here, path: join(base(scope), p), resource: p ? null : scope.resource, level: p ? null : scope.level };
+          if (args.options.has("module")) next.module = joinModule(scope.module, val(args.options.get("module")));
+          if (args.options.has("controller")) next.controller = val(args.options.get("controller"));
+          if (args.options.has("action")) next.action = val(args.options.get("action"));
+          next.opts = withoutRouteOpts(scope.opts);
+          inner(next);
+          continue;
+        }
+        case "controller": {
+          const c = val(args.positional[0]);
+          if (c === undefined) { item(scope, st, file, `a controller scope this check does not read`); continue; }
+          inner({ ...here, controller: c, action: args.options.has("action") ? val(args.options.get("action")) : scope.action });
+          continue;
+        }
+        case "constraints": {
+          const v = args.positional.length ? args.positional[0] : args.options.size ? { hash: args.options } : undefined;
+          const why = constraintWhy(v);
+          inner({ ...scope, why: scope.why || why });
+          continue;
+        }
+        case "defaults":
+        case "devise_scope":
+        case "as":
+        case "unauthenticated":
+          inner(here);
+          continue;
+        case "with_options":
+          inner({ ...here, opts: new Map([...scope.opts, ...args.options]) });
+          continue;
+        case "authenticate":
+        case "authenticated": {
+          const s = val(args.positional[0]) || "user";
+          inner({ ...here, auth: `Devise's \`${name} :${s}\` block in the routes` });
+          continue;
+        }
+        case "concern": {
+          const n = val(args.positional[0]);
+          if (n !== undefined) concerns.set(n, st.block ? { src, from: st.block.from, to: st.block.to, file } : null);
+          continue;
+        }
+        case "concerns":
+          for (const n of args.positional.map(val)) applyConcern(n, here, st, file);
+          continue;
+        case "member":
+        case "collection":
+        case "nested":
+        case "new":
+          if (!scope.resource) { item(scope, st, file, `\`${name}\` outside a resource`); continue; }
+          inner({ ...here, level: name });
+          continue;
+        case "shallow":
+          inner({ ...here, shallow: true });
+          continue;
+        case "resources":
+        case "resource":
+          resources(name === "resource", args, opts, here, st, file, src);
+          continue;
+        case "root": {
+          const target = val(args.positional[0]) || val(opts.get("to"));
+          const [c, a] = target && target.includes("#") ? target.split("#") : [val(opts.get("controller")), val(opts.get("action")) || "index"];
+          if (!c) { item(scope, st, file, "a root route this check does not resolve to a controller"); continue; }
+          emit(here, st, file, "GET", join(scope.path, "/"), controllerPath(c, scope), a);
+          continue;
+        }
+        case "match":
+        default: {
+          if (name === "match" || VERBS.has(name)) {
+            verb(name, args, opts, here, st, file);
+            continue;
+          }
+          if (name === "mount") { mount(args, here, st, file); continue; }
+          if (name === "devise_for") {
+            for (const s of args.positional.map(val).filter(Boolean)) deviseScopes.add(singularize(s));
+            item(scope, st, file, `the routes Devise generates for ${args.positional.map((v) => `:${val(v)}`).join(", ")} (sign-in, registration, password reset), whose controllers are not in this project unless \`controllers:\` names them`);
+            continue;
+          }
+          if (name === "use_doorkeeper") { item(scope, st, file, "the OAuth routes Doorkeeper generates, whose controllers are not in this project"); continue; }
+          if (st.block) {
+            // An iterator or a project's own macro: the routes inside may be repeated or changed.
+            item(scope, st, file, `routes inside \`${name}\`, which this check does not run`);
+            continue;
+          }
+          item(scope, st, file, `a call this check does not read as routes (\`${name}\`), which may declare some`);
+        }
+      }
+    }
+  }
+
+  function applyConcern(n, scope, st, file) {
+    const c = concerns.get(n);
+    if (!c) {
+      item(scope, st, file, `the routing concern :${n}, which this check does not resolve`);
+      return;
+    }
+    interpret(c.src, readStatements(c.src, c.from, c.to), scope, c.file);
+  }
+
+  // The path routes in this scope hang off: a resource's nested path, or the scope's own.
+  function base(scope) {
+    if (!scope.resource) return scope.path;
+    const r = scope.resource;
+    switch (scope.level) {
+      case "member": return r.member;
+      case "collection": return r.collection;
+      case "new": return join(r.collection, "new");
+      default: return r.nested;
+    }
+  }
+
+  function controllerPath(c, scope) {
+    if (c.startsWith("/")) return c.slice(1);
+    return joinModule(scope.module, c);
+  }
+
+  function resources(singular, args, opts, scope, st, file, src) {
+    const names = args.positional.map(val);
+    if (!names.length || names.some((n) => n === undefined)) {
+      item(scope, st, file, `a resource this check does not read (${args.positional.map(shown).join(", ")})`);
+      return;
+    }
+    const only = listOf(opts.get("only"));
+    const except = listOf(opts.get("except"));
+    if (only === null || except === null) {
+      item(scope, st, file, "a resource whose `only:` or `except:` this check does not read");
+      return;
+    }
+    for (const n of names) {
+      const segment = opts.has("path") ? val(opts.get("path")) : n;
+      const mod = opts.has("module") ? joinModule(scope.module, val(opts.get("module"))) : scope.module;
+      const ctrlName = opts.has("controller") ? val(opts.get("controller")) : singular ? pluralize(n) : n;
+      if (ctrlName === undefined || segment === undefined) {
+        item(scope, st, file, `a resource whose controller or path this check does not read`);
+        continue;
+      }
+      const controller = ctrlName.startsWith("/") ? ctrlName.slice(1) : joinModule(mod, ctrlName);
+      const param = val(opts.get("param")) || "id";
+      const parent = base(scope);
+      const shallow = Boolean(opts.get("shallow")?.lit === "true" || scope.shallow) && scope.resource;
+      const collection = join(parent, segment);
+      const memberBase = shallow ? join(scope.shallowPath || "", segment) : collection;
+      const member = singular ? collection : join(memberBase, `:${param}`);
+      const actions = (singular ? SINGULAR_ACTIONS : DEFAULT_ACTIONS).filter((a) => (!only || only.includes(a)) && (!except || !except.includes(a)));
+      const at = {
+        index: ["GET", collection],
+        create: ["POST", collection],
+        new: ["GET", join(collection, "new")],
+        edit: ["GET", join(member, "edit")],
+        show: ["GET", member],
+        update: ["PATCH", member],
+        destroy: ["DELETE", member],
+      };
+      for (const a of actions) emit(scope, st, file, at[a][0], at[a][1], controller, a);
+      const nestedParam = singular ? null : `:${singularize(n)}_${param}`;
+      const resource = {
+        controller,
+        collection,
+        member,
+        nested: singular ? collection : join(collection, nestedParam),
+      };
+      const next = { ...scope, resource, level: null, module: mod, opts: withoutRouteOpts(scope.opts) };
+      for (const c of listOf(opts.get("concerns")) || []) applyConcern(c, next, st, file);
+      if (st.block) interpret(src, readStatements(src, st.block.from, st.block.to), { ...next, params: scope.params }, file);
+    }
+  }
+
+  function verb(name, args, opts, scope, st, file) {
+    let methods;
+    if (name === "match") {
+      const via = listOf(opts.get("via"));
+      if (!via) { item(scope, st, file, "a `match` route with no `via:` this check reads"); return; }
+      methods = via.includes("all") ? ["ANY"] : via.map((v) => v.toUpperCase());
+    } else methods = [name.toUpperCase()];
+
+    let pathPart = args.positional.length ? args.positional[0] : undefined;
+    let to = opts.get("to");
+    if (args.shorthand.length) {
+      [pathPart, to] = args.shorthand[0];
+    }
+    const written = val(pathPart);
+    if (pathPart !== undefined && written === undefined) { item(scope, st, file, `a route path this check does not read (${shown(pathPart)})`); return; }
+    if (to && (to.call && /redirect/.test(to.call))) return; // a redirect runs no controller
+    if (to && (to.const || to.lambda || to.raw || to.call)) {
+      emit(scope, st, file, methods[0], join(base(scope), written), null, null, { why: `a Rack application (\`${shown(to)}\`), not a controller action` });
+      return;
+    }
+    let controller = null;
+    let action = null;
+    const target = val(to);
+    if (target !== undefined) {
+      if (target.includes("#")) [controller, action] = target.split("#");
+      else if (to.sym !== undefined) action = target;
+      else controller = target;
+    }
+    if (opts.has("controller")) controller = val(opts.get("controller"));
+    if (opts.has("action")) action = val(opts.get("action"));
+    const on = val(opts.get("on"));
+    let routePath;
+    if (scope.resource) {
+      const level = on || scope.level || "nested";
+      const r = scope.resource;
+      const b = level === "member" ? r.member : level === "collection" ? r.collection : level === "new" ? join(r.collection, "new") : r.nested;
+      routePath = join(b, written);
+      if (!controller) controller = "/" + r.controller;
+      if (!action && written !== undefined && /^\w+$/.test(written)) action = written;
+    } else {
+      routePath = join(scope.path, written);
+      if (!controller && scope.controller) controller = scope.controller;
+      if (!action && scope.action) action = scope.action;
+      if (!controller && !action && written !== undefined) {
+        // `get "photos/search"` with nothing else is photos#search.
+        const parts = written.replace(/^\/+/, "").split("/");
+        if (parts.length >= 2 && parts.every((p) => /^\w+$/.test(p))) {
+          action = parts.pop();
+          controller = parts.join("/");
+        }
+      }
+      if (controller && !action && written !== undefined && /^\w+$/.test(written.replace(/^\/+/, ""))) action = written.replace(/^\/+/, "");
+    }
+    if (!controller || !action) {
+      emit(scope, st, file, methods[0], routePath, null, null, { why: "a route this check does not resolve to a controller and action" });
+      return;
+    }
+    const full = controllerPath(controller, scope);
+    for (const m of methods) emit(scope, st, file, m, routePath, full, action);
+  }
+
+  function mount(args, scope, st, file) {
+    let app;
+    let at;
+    if (args.shorthand.length) [app, at] = args.shorthand[0];
+    else {
+      app = args.positional[0];
+      at = args.options.get("at");
+    }
+    const where = join(scope.path, val(at) ?? "");
+    if (scope.auth && !scope.why) {
+      emit(scope, st, file, "ANY", where, null, null, { mounted: shown(app) });
+      return;
+    }
+    item(scope, st, file, `${shown(app)} mounted at ${where}, an application this check does not read`, { method: "ANY", path: where });
+  }
+
+  const f = byRel.get(rootRel);
+  const s = sourceOf(f.text);
+  interpret(s, readStatements(s, 0, s.lines.length), { path: "", module: "", controller: null, action: null, resource: null, level: null, auth: null, why: null, opts: new Map(), params: [], shallowPath: "" }, rootRel);
+  return { routes, deviseScopes, drawn };
+}
+
+// Options a scope passes on to the routes inside it, as with_options does; a nested scope starts again.
+function withoutRouteOpts(opts) {
+  const out = new Map(opts);
+  for (const k of ["to", "only", "except", "controller", "action", "path", "param", "as"]) out.delete(k);
+  return out;
+}
+
+/** Why a routing constraint makes the routes behind it not resolved, or null when it cannot. */
+function constraintWhy(v) {
+  if (!v) return null;
+  // A hash constrains the request's parts (a format, a host, a parameter's pattern), not its caller.
+  if (v.hash || v.regex || (v.raw && /^\(?\s*\{/.test(v.raw))) return null;
+  const text = shown(v);
+  if (v.lambda && !CALLER_CONSTRAINT.test(v.lambda)) return null;
+  if (v.const && !CALLER_CONSTRAINT.test(v.const)) return null;
+  return `behind a routing constraint (\`${text.replace(/\s+/g, " ").slice(0, 80)}\`) that may decide who reaches it, which this check does not evaluate`;
+}
+
+// --- controllers -----------------------------------------------------------------------------------
+
+const FRAMEWORK_BASES = new Set(["ActionController::Base", "ActionController::API", "ActionController::Metal"]);
+
+/**
+ * Every class and module the project's Ruby files declare: Map(fqn -> { kind, fqn, superRef,
+ * nesting, decls: [{ file, src, stmts, nesting }] }).
+ */
+export function indexRuby(files) {
+  const index = new Map();
+  for (const f of files) {
+    if (!/\b(?:class|module)\s+[A-Z]/.test(f.text)) continue;
+    const src = sourceOf(f.text);
+    const visit = (stmts, nesting) => {
+      for (const st of stmts) {
+        if (!st.block) continue;
+        const d = /^\s*(class|module)\s+((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)(?:\s*<\s*((?:::)?[A-Z][\w:]*))?/.exec(st.mhead);
+        if (!d) {
+          if (st.opener && PASSIVE_BLOCKS.has(st.opener)) visit(readStatements(src, st.block.from, st.block.to), nesting);
+          continue;
+        }
+        const fqn = d[2].startsWith("::") ? d[2].slice(2) : [...nesting.slice(-1), d[2]].filter(Boolean).join("::");
+        const body = readStatements(src, st.block.from, st.block.to);
+        let entry = index.get(fqn);
+        if (!entry) index.set(fqn, (entry = { kind: d[1], fqn, superRef: null, decls: [] }));
+        if (d[3] && !entry.superRef) {
+          entry.superRef = d[3];
+          entry.superNesting = nesting;
+        }
+        // Ruby resolves a constant in the lexical scopes open where it is written: each enclosing
+        // module, then the top level.
+        entry.decls.push({ file: f.rel, src, stmts: body, nesting: [...nesting, fqn], broken: st.broken, line: st.line + 1 });
+        visit(body, [...nesting, fqn]);
+      }
+    };
+    visit(readStatements(src, 0, src.lines.length), []);
+  }
+  return index;
+}
+
+/** The fqn a constant written in `nesting` resolves to, or null. */
+function resolveConst(index, ref, nesting) {
+  if (ref.startsWith("::")) return index.has(ref.slice(2)) ? ref.slice(2) : null;
+  for (let k = nesting.length - 1; k >= 0; k--) {
+    const fqn = `${nesting[k]}::${ref}`;
+    if (index.has(fqn)) return fqn;
+  }
+  return index.has(ref) ? ref : null;
+}
+
+const CALLBACK_ADD = /^(?:prepend_|append_)?before_(?:action|filter)$|^around_(?:action|filter)$/;
+const CALLBACK_SKIP = /^skip_before_(?:action|filter)$|^skip_action_callback$|^skip_around_(?:action|filter)$/;
+// A callback's name, or a class macro's, that says it is about who is calling.
+const AUTH_NAME = /authenticat|authoriz|signed_?in|sign_?in|logged_?in|log_?in|login|require_(?:user|admin|account|login|session|staff)|current_user|doorkeeper|api_?key|access_?token|http_basic|session|signature/i;
+// A method named for verifying a secret, ending in `!`: Ruby's convention for one that raises when the
+// check fails (`validate_signature!`, `verify_webhook_token!`). Not `verify_authenticity_token`,
+// which is Rails' CSRF check and does not end in `!`.
+const VERIFY_BANG = /^(?:verify|validate|check|authenticate)_\w*(?:signature|token|hmac|api_key|secret|password|jwt|digest)\w*!$/;
+
+/**
+ * A controller's class-level statements in the order Rails runs them, through its superclasses and
+ * included concerns: { stmts: [{ call, args, block, owner, src, line, file, cond }], defs, broken,
+ * external, includes }. `defs` is every method, nearest definition first.
+ */
+function chainOf(index, fqn, seen = new Set()) {
+  const cls = index.get(fqn);
+  const out = { stmts: [], defs: [], unresolved: null, includes: [], dynamic: false, classMacros: new Map() };
+  if (!cls || seen.has(fqn)) return out;
+  seen.add(fqn);
+  if (cls.superRef) {
+    const ref = cls.superRef.replace(/^::/, "");
+    if (!FRAMEWORK_BASES.has(ref)) {
+      const sup = resolveConst(index, cls.superRef, cls.superNesting.length ? cls.superNesting : []);
+      if (!sup) {
+        out.unresolved = `${fqn} inherits from ${ref}, which is not in this project`;
+      } else {
+        const up = chainOf(index, sup, seen);
+        out.stmts.push(...up.stmts);
+        out.defs.push(...up.defs);
+        out.includes.push(...up.includes);
+        out.unresolved = up.unresolved;
+        out.dynamic ||= up.dynamic;
+        for (const [k, v] of up.classMacros) out.classMacros.set(k, v);
+      }
+    }
+  }
+  const own = [];
+  for (const decl of cls.decls) {
+    if (decl.broken) out.unresolved ||= `the class ${fqn} in ${decl.file} is not laid out so this check can read where it ends`;
+    collect(index, decl, decl.stmts, fqn, out, own, false, seen);
+  }
+  // Nearer definitions shadow inherited ones.
+  out.defs = [...own.reverse(), ...out.defs];
+  return out;
+}
+
+function collect(index, decl, stmts, owner, out, own, cond, seen, extra = null) {
+  let visibility = "public";
+  for (const st of stmts) {
+    const m = st.mhead;
+    if (st.opener && PASSIVE_BLOCKS.has(st.opener) && st.block) {
+      collect(index, decl, readStatements(decl.src, st.block.from, st.block.to), owner, out, own, true, seen, extra);
+      continue;
+    }
+    if (/^\s*class\s*<<\s*self\b/.test(m)) {
+      for (const s of st.block ? readStatements(decl.src, st.block.from, st.block.to) : []) {
+        const d = /^\s*def\s+([\w]+[?!]?)/.exec(s.mhead);
+        if (d) out.classMacros.set(d[1], { body: bodyOf(decl.src, s), owner });
+      }
+      continue;
+    }
+    const vis = /^\s*(private|protected|public)\s*$/.exec(m);
+    if (vis) { visibility = vis[1]; continue; }
+    const def = /^\s*(?:(private|protected|public)\s+)?def\s+(self\.)?([\w]+[?!=]?)/.exec(m);
+    if (def) {
+      const body = bodyOf(decl.src, st);
+      if (def[2]) out.classMacros.set(def[3], { body, owner });
+      else own.push({ name: def[3], visibility: def[1] || visibility, body, owner, file: decl.file, line: st.line + 1 });
+      continue;
+    }
+    if (/^\s*(?:class|module)\s/.test(m)) {
+      // A nested `module ClassMethods` gives the including class its macros.
+      if (/^\s*module\s+ClassMethods\b/.test(m) && st.block) {
+        for (const s of readStatements(decl.src, st.block.from, st.block.to)) {
+          const d = /^\s*def\s+(?:self\.)?([\w]+[?!]?)/.exec(s.mhead);
+          if (d) out.classMacros.set(d[1], { body: bodyOf(decl.src, s), owner });
+        }
+      }
+      continue;
+    }
+    const call = asCall(st.head, st.mhead);
+    if (!call || call.recv) continue;
+    const args = parseOptions(call.args, call.margs);
+    if (/^(?:private|protected|public)$/.test(call.name)) {
+      // `private :a, :b`, or `private def x` already read above.
+      for (const n of args.positional.map(val).filter(Boolean)) {
+        const d = own.find((x) => x.name === n);
+        if (d) d.visibility = call.name;
+      }
+      continue;
+    }
+    if (call.name === "define_method" || call.name === "method_missing" || call.name === "action_missing") out.dynamic = true;
+    if (call.name === "include" || call.name === "prepend") {
+      for (const v of args.positional) {
+        if (!v.const) continue;
+        const mod = resolveConst(index, v.const, decl.nesting);
+        out.includes.push(mod || v.const);
+        if (!mod || seen.has(mod)) continue;
+        seen.add(mod);
+        includeModule(index, mod, out, own, seen);
+      }
+      continue;
+    }
+    if ((call.name === "included" || call.name === "prepended") && st.block) {
+      // Only reached when this declaration is itself a module being included.
+      collect(index, decl, readStatements(decl.src, st.block.from, st.block.to), owner, out, own, cond, seen);
+      continue;
+    }
+    if (call.name === "with_options" && st.block) {
+      // `with_options only: :assume_role do before_action ... end`: the options go to each line.
+      collect(index, decl, readStatements(decl.src, st.block.from, st.block.to), owner, out, own, cond, seen, new Map([...(extra || []), ...args.options]));
+      continue;
+    }
+    if (call.name === "class_methods" && st.block) {
+      for (const s of readStatements(decl.src, st.block.from, st.block.to)) {
+        const d = /^\s*def\s+(?:self\.)?([\w]+[?!]?)/.exec(s.mhead);
+        if (d) out.classMacros.set(d[1], { body: bodyOf(decl.src, s), owner });
+      }
+      continue;
+    }
+    if (extra) args.options = new Map([...extra, ...args.options]);
+    out.stmts.push({ call, args, block: st.block ? decl.src.lines.slice(st.block.from, st.block.to).join("\n") : null, owner, line: st.line + 1, file: decl.file, cond: cond || Boolean(call.modifier), src: decl.src });
+  }
+}
+
+function includeModule(index, mod, out, own, seen) {
+  const m = index.get(mod);
+  if (!m) return;
+  for (const decl of m.decls) collect(index, decl, decl.stmts, mod, out, own, false, seen);
+}
+
+/** A `def` statement's whole text. */
+function bodyOf(src, st) {
+  const to = st.block ? Math.min(st.block.to + 1, src.lines.length) : st.end + 1;
+  return src.lines.slice(st.line, to).join("\n");
+}
+
+// --- callbacks -------------------------------------------------------------------------------------
+
+/** Does an `only:`/`except:` filter take in `action`? true, false, or null when it cannot be read. */
+function filterTakes(args, action) {
+  const only = args.options.get("only");
+  const except = args.options.get("except");
+  if (only !== undefined) {
+    const l = listOf(only);
+    return l === null ? null : l.includes(action);
+  }
+  if (except !== undefined) {
+    const l = listOf(except);
+    return l === null ? null : !l.includes(action);
+  }
+  return true;
+}
+
+// A condition that names the caller.
+const CALLER_CONDITION = /signed_?in|logged_?in|current_user|authenticated|api_key|token|session/i;
+
+/**
+ * The condition text of an `if:`/`unless:` option as Ruby, or null for none. `unless:
+ * :devise_controller?`, which Devise's docs pair with authenticate_user! in ApplicationController, is
+ * true only in Devise's own controllers, which are not in the project: in every project controller
+ * the callback runs, so it is no condition.
+ */
+function conditionOf(args) {
+  const parts = [];
+  for (const [k, neg] of [["if", false], ["unless", true]]) {
+    const v = args.options.get(k);
+    if (!v) continue;
+    if (neg && (v.sym === "devise_controller?" || (v.lambda && /^\s*devise_controller\?\s*$/.test(v.body)))) continue;
+    const exprs = (v.arr || [v]).map((x) => (x.sym !== undefined ? x.sym : x.lambda ? x.body.trim() : x.str !== undefined ? x.str : shown(x)));
+    parts.push(...exprs.map((e) => (neg ? `!(${e})` : `(${e})`)));
+  }
+  return parts.length ? parts.join(" && ") : null;
+}
+
+/** Callback names, or a block's body, from a before_action statement. */
+function callbacksOf(s) {
+  const out = [];
+  for (const v of s.args.positional) {
+    if (val(v) !== undefined) out.push({ key: val(v), name: val(v) });
+    else if (v.lambda) out.push({ key: `${s.file}:${s.line}`, body: `def callback\n${v.body}\nend` });
+  }
+  if (!s.args.positional.length && s.block !== null) out.push({ key: `${s.file}:${s.line}`, body: `def callback\n${s.block}\nend` });
+  return out;
+}
+
+// What refuses inside a callback: Rails halts the chain once a callback has rendered or redirected,
+// so a `redirect_to` or `render` there ends the request though it does not return.
+const RAILS_REFUSAL = /\bredirect_to\b|\bhead\s*\(?\s*(?::(?:unauthorized|forbidden|not_found|bad_request|unprocessable_entity)|40[0-9])\b|\brender\b[^\n]*\bstatus:\s*(?::(?:unauthorized|forbidden|not_found|unprocessable_entity)|4\d\d|\w*(?:failure|unauthorized|forbidden|denied)\w*)\b|\braise\b|\brequest_http_(?:basic|token|digest)_authentication\b/;
+const SELF_REFUSING_CALL = /^(?:authenticate_or_request_with_http_(?:basic|token|digest)|request_http_(?:basic|token|digest)_authentication)$/;
+// A statement that refuses by itself when the caller is not allowed: HTTP authentication, and a
+// constant-time comparison that raises (`SecureCompareRotator#secure_compare!`). Not Pundit's
+// `authorize` or CanCanCan's `authorize!`: a policy decides, and Mastodon's let an anonymous caller
+// read public posts, so crediting them took 206 of its 248 open routes away.
+const SELF_REFUSING_STATEMENT = /^\s*(?:authenticate_or_request_with_http_(?:basic|token|digest)|request_http_(?:basic|token|digest)_authentication)(?=[\s(]|$)|\.\s*(?:secure_compare|verify|verify_\w+)!\s*\(/;
+/** A modifier `if`/`unless` at the statement's top level. */
+const hasModifier = (masked) => {
+  let depth = 0;
+  for (let k = 0; k < masked.length; k++) {
+    const ch = masked[k];
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (depth === 0 && /\s(?:if|unless)\s/.test(masked.slice(k, k + 8)) && k > 0) return true;
+  }
+  return false;
+};
+// What an action that serves nothing answers every request with.
+const ALWAYS_REFUSES =
+  /^\s*(?:head\s*\(?\s*(?::(?:unauthorized|forbidden|not_found|gone|bad_request|method_not_allowed|not_acceptable|unprocessable_entity|not_implemented|service_unavailable)|[45]\d\d)\b|render\b[\s\S]*\bstatus:\s*(?::(?:unauthorized|forbidden|not_found|gone|bad_request|method_not_allowed|not_implemented)|[45]\d\d)\b|raise\b)/;
+
+/** Top-level statements of a method body: { text, masked } each, continuation lines joined. */
+function topStatements(body) {
+  const src = sourceOf(body);
+  const first = src.masked.findIndex((l, n) => n > 0 && l.trim());
+  if (first < 0) return [];
+  // The last line is the method's own `end`.
+  let last = src.masked.length - 1;
+  while (last > first && !src.masked[last].trim()) last--;
+  return readStatements(src, first, /^\s*end\b/.test(src.masked[last]) ? last : last + 1).map((st) => ({ text: st.head, masked: st.mhead, block: st.block, src }));
+}
+
+/** Does the statement only refuse: redirect, render a 4xx, head a 4xx, raise? */
+const refusal = (text) => RAILS_REFUSAL.test(text);
+
+/**
+ * Judge a project-defined or library callback by name. Returns { reason } for a guard, { maybe } for
+ * one that cannot be decided, or null.
+ */
+function judgeName(ctx, chain, name, depth) {
+  const def = chain.defs.find((d) => d.name === name);
+  if (def && VERIFY_BANG.test(name) && (RAILS_REFUSAL.test(def.body) || /\b\w+!\s*\(/.test(def.body))) return { reason: `\`${name}\` in ${def.owner}` };
+  if (def) return judgeBody(ctx, chain, def.body, name, depth, def.owner);
+  const devise = /^authenticate_(\w+)!$/.exec(name);
+  if (devise && ctx.deviseScopes.has(devise[1])) return { reason: `Devise's \`${name}\`` };
+  if (name === "doorkeeper_authorize!") return { reason: "Doorkeeper's `doorkeeper_authorize!`" };
+  if (name === "require_login" && chain.includes.some((i) => /^Clearance::/.test(i))) return { reason: "Clearance's `require_login`" };
+  if (SELF_REFUSING_CALL.test(name)) return { reason: "HTTP authentication" };
+  if (AUTH_NAME.test(name)) return { maybe: `\`${name}\` is not defined in this project, so whether it refuses a caller is not known here` };
+  return null;
+}
+
+// A callback named for checking a secret: `validate_secret_scanning_key`, `verify_webhook_token`.
+const VERIFY_NAME = /^(?:verify|validate|check)_\w*(?:signature|token|hmac|key|secret)/;
+const authNamed = (name) => Boolean(name) && (AUTH_NAME.test(name) || VERIFY_NAME.test(name));
+
+function judgeBody(ctx, chain, body, name, depth, owner) {
+  if (depth > 4) return null;
+  // A block is shown by what it says: `-> { doorkeeper_authorize! :read }`.
+  const said = body.split("\n").slice(1, -1).join(" ").replace(/\s+/g, " ").trim();
+  const label = name ? `\`${name}\`${owner ? ` in ${owner}` : ""}` : `\`-> { ${said.length > 60 ? `${said.slice(0, 57)}...` : said} }\`${owner ? ` in ${owner}` : ""}`;
+  const stmts = topStatements(body);
+  // A bare `return` ahead of the first refusal ends the callback for whoever it lets through: in a
+  // handler it answers with nothing, in a callback it lets the action run.
+  const firstRefusal = stmts.findIndex((st) => refusal(st.text));
+  const bypass = stmts.some((st, n) => (firstRefusal < 0 || n < firstRefusal) && /^\s*return\s*(?:$|\s(?:if|unless)\s)/.test(st.masked));
+  // A check that the caller is signed in, or that a credential verifies, refusing when it fails.
+  const structural = !bypass && handlerGuard([body], "ruby", { callback: RAILS_REFUSAL });
+  if (structural) return { reason: label };
+  let passedOn = false; // a `return if <check>` read, waiting for the refusal after it
+  for (const st of stmts) {
+    const t = st.text.trim();
+    // `return if @key.valid_github_signature?(sig, body)` then a refusal: the refusal runs unless the
+    // check holds, as `refuse unless check` would, in a callback named for checking the caller.
+    if (authNamed(name) && /^return\s+(?:if|unless)\s/.test(t)) { passedOn = true; continue; }
+    if (passedOn) {
+      if (!hasModifier(st.masked) && refusesCall(ctx, chain, t, depth + 1)) return { reason: label };
+      if (quiet(t)) continue;
+      return null;
+    }
+    // A callback whose name says it authenticates, refusing unless something holds:
+    // `resume_session || request_authentication`, `return render_unauthorized unless @api_key`.
+    if (authNamed(name)) {
+      const or = /^(.+?)\s*(?:\|\||\bor\b)\s*(.+)$/s.exec(t);
+      const unless = /^(.+?)\s+unless\s+(.+)$/s.exec(t);
+      const refuser = unless ? unless[1] : or && !/^[\w@.[\]"'\s]+=[^=~>]/.test(or[1]) ? or[2] : null;
+      if (refuser && refusesCall(ctx, chain, refuser.replace(/^return\s+/, ""), depth + 1)) return { reason: label };
+    }
+    // `return` ahead of the guard, conditional or not, is a way around it.
+    if (/^return\b/.test(t) && !refusesCall(ctx, chain, t.replace(/^return\s+/, "").replace(/\s+(?:if|unless)\s[\s\S]*$/, ""), depth + 1)) return null;
+    const call = asCall(st.text, st.masked);
+    if (SELF_REFUSING_STATEMENT.test(st.masked) && !hasModifier(st.masked)) return { reason: label };
+    if (call && !call.modifier && !call.recv) {
+      if (call.name === "super") {
+        const up = chain.defs.filter((d) => d.name === name)[1];
+        const r = up ? judgeBody(ctx, chain, up.body, name, depth + 1, up.owner) : null;
+        if (r?.reason) return { reason: label };
+        continue;
+      }
+      if (call.name !== name) {
+        const r = judgeName(ctx, chain, call.name, depth + 1);
+        if (r?.reason) return { reason: label };
+        if (r?.maybe) return r;
+      }
+    }
+  }
+  return null;
+}
+
+/** Is the text a refusal, or a call to a project method that does nothing but refuse? */
+function refusesCall(ctx, chain, text, depth) {
+  if (depth > 4) return false;
+  if (refusal(text)) return true;
+  const c = /^\s*([a-z_]\w*[?!]?)\s*(?:\(|$|\s)/.exec(text);
+  if (!c) return false;
+  const def = chain.defs.find((d) => d.name === c[1]);
+  if (!def) return false;
+  const stmts = topStatements(def.body);
+  return stmts.some((s) => refusesCall(ctx, chain, s.text.trim(), depth + 1)) && stmts.every((s) => quiet(s.text) || refusesCall(ctx, chain, s.text.trim(), depth + 1));
+}
+
+// An assignment, a flash or log line, a response header: nothing a caller could want done.
+const quiet = (text) => /^\s*(?:[@\w.[\]:"'\s]+?)\s*(?:\|\|)?=(?![=~>])/.test(text) || /^\s*(?:flash|logger|Rails\.logger|response\.headers)\b/.test(text);
+
+
+const IS_CALLBACK = (name) => CALLBACK_ADD.test(name) || CALLBACK_SKIP.test(name) || name === "http_basic_authenticate_with";
+const NOT_A_GUARD_MACRO = /^(?:protect_from_forgery|skip_forgery_protection|helper_method|skip_after_action|after_action|rescue_from|layout|respond_to|before_action|skip_before_action)$/;
+
+/**
+ * The callback lines a class-level statement amounts to: itself when it is one, or the lines a class
+ * macro defined in the project expands to when its body is nothing else, with the options it is
+ * called with passed on where the body forwards them (`**`, `**options`). rubygems.org's
+ * `verify_session_before` adds four callbacks this way, and Rails 8's `allow_unauthenticated_access`
+ * skips one. A macro whose name says it is about the caller and which cannot be expanded is recorded
+ * in `state` as undecided.
+ */
+function callbackLines(chain, s, state) {
+  const { name } = s.call;
+  if (IS_CALLBACK(name)) return [{ name, args: s.args }];
+  const macro = chain.classMacros.get(name);
+  if (macro) {
+    const inner = topStatements(macro.body).map((x) => asCall(x.text, x.masked));
+    if (inner.length && inner.every((c) => c && !c.recv && IS_CALLBACK(c.name))) {
+      return inner.map((c) => {
+        const own = parseOptions(c.args, c.margs);
+        return { name: c.name, args: { positional: own.positional, options: own.splat ? new Map([...s.args.options, ...own.options]) : own.options, shorthand: [], splat: false } };
+      });
+    }
+  }
+  if (AUTH_NAME.test(name) && !NOT_A_GUARD_MACRO.test(name)) {
+    state.set(`macro:${s.file}:${s.line}`, { maybe: `\`${name}\` in ${s.owner}, a class macro this check does not ${macro ? "expand" : "read"}` });
+  }
+  return [];
+}
+
+/**
+ * What runs before `action` in a controller: { reason } when a guard runs unconditionally, { maybe }
+ * when one may or may not, or null when none does.
+ */
+function judgeAction(ctx, chain, action) {
+  const state = new Map(); // key -> { cb, stmt, cond, skipCond, unknown } | { maybe } | { reason } | null
+  for (const s of chain.stmts) {
+    for (const { name, args } of callbackLines(chain, s, state)) {
+      const s2 = { ...s, args };
+      const takes = filterTakes(args, action);
+      const cond = conditionOf(args) || (s.cond ? (s.call.modifier ? `${s.call.modifier.kind} ${s.call.modifier.cond}` : "a condition around it") : null);
+      if (name === "http_basic_authenticate_with") {
+        if (takes === false) continue;
+        state.set(`http_basic:${s.file}:${s.line}`, { reason: `\`http_basic_authenticate_with\` in ${s.owner}`, cond, unknown: takes === null });
+        continue;
+      }
+      if (CALLBACK_ADD.test(name)) {
+        for (const cb of callbacksOf(s2)) {
+          // Added again, a callback replaces the one before it, even for the actions it now leaves out.
+          state.set(cb.key, takes === false ? null : { cb, stmt: s2, cond, unknown: takes === null });
+        }
+        continue;
+      }
+      for (const cb of callbacksOf(s2)) {
+        const cur = state.get(cb.key);
+        if (!cur || takes === false) continue;
+        if (takes === null || cond) state.set(cb.key, { ...cur, skipCond: takes === null ? "an `only:`/`except:` this check does not read" : cond });
+        else state.set(cb.key, null);
+      }
+    }
+  }
+  let maybe = null;
+  for (const entry of state.values()) {
+    if (!entry) continue;
+    if (entry.maybe) { maybe ||= entry.maybe; continue; }
+    let verdict;
+    if (entry.reason) verdict = { reason: entry.reason };
+    else if (entry.cb.name) verdict = judgeName(ctx, chain, entry.cb.name, 0);
+    else verdict = judgeBody(ctx, chain, entry.cb.body, null, 0, entry.stmt.owner);
+    if (!verdict) {
+      // A callback with a condition can be a guard together with it:
+      // `before_action :redirect_to_signin, unless: :signed_in?`.
+      if (entry.cond && entry.cb && !entry.skipCond && !entry.unknown) {
+        const body = entry.cb.name ? chain.defs.find((d) => d.name === entry.cb.name)?.body : entry.cb.body;
+        if (body && refusesOnlyBody(ctx, chain, body)) {
+          const inner = body.split("\n").slice(1, -1).join("\n");
+          const synthetic = `def callback\n  if ${entry.cond.replace(/\n/g, " ")}\n${inner}\n  end\nend`;
+          if (handlerGuard([synthetic], "ruby", { callback: RAILS_REFUSAL })) {
+            return { reason: `${entry.stmt.call.name} \`${entry.cb.name || "a callback block"}\` ${conditionLabel(entry.stmt.args)} in ${entry.stmt.owner}` };
+          }
+          // It refuses under a condition this check cannot prove is about the caller, and it reads as
+          // a sign-in check: undecided, not open and not protected.
+          if ((entry.cb.name && AUTH_NAME.test(entry.cb.name)) || CALLER_CONDITION.test(entry.cond)) {
+            maybe ||= `${entry.stmt.call.name} \`${entry.cb.name || "a callback block"}\` ${conditionLabel(entry.stmt.args)} in ${entry.stmt.owner} refuses only under a condition this check does not evaluate`;
+          }
+        }
+      }
+      continue;
+    }
+    if (verdict.maybe) { maybe ||= verdict.maybe; continue; }
+    const by = entry.stmt ? `${entry.stmt.call.name} ${verdict.reason}` : verdict.reason;
+    if (entry.unknown) { maybe ||= `${by} runs for actions named by an \`only:\`/\`except:\` this check does not read`; continue; }
+    if (entry.skipCond) { maybe ||= `${by} is skipped when ${entry.skipCond}, a condition this check does not evaluate`; continue; }
+    if (entry.cond) { maybe ||= `${by} runs only when ${entry.cond}, a condition this check does not evaluate`; continue; }
+    return { reason: entry.stmt && entry.stmt.owner && !verdict.reason.includes(" in ") ? `${by} in ${entry.stmt.owner}` : by };
+  }
+  return maybe ? { maybe } : null;
+}
+
+function conditionLabel(args) {
+  const text = (v) => (v.sym !== undefined ? `:${v.sym}` : shown(v));
+  return ["if", "unless"].filter((k) => args.options.has(k)).map((k) => `${k}: ${text(args.options.get(k))}`).join(", ");
+}
+
+/** Does a callback body do nothing but refuse (with quiet lines around it)? */
+function refusesOnlyBody(ctx, chain, body) {
+  const stmts = topStatements(body);
+  return stmts.length > 0 && stmts.some((s) => refusesCall(ctx, chain, s.text.trim(), 1)) && stmts.every((s) => quiet(s.text) || refusesCall(ctx, chain, s.text.trim(), 1));
+}
+
+// --- the routes judged ---------------------------------------------------------------------------
+
+/** The controller class for a route's controller path, by the file Rails would load. */
+function controllerFor(ctx, controllerPath, routesRel) {
+  const appRoot = path.posix.dirname(path.posix.dirname(routesRel));
+  const want = `app/controllers/${controllerPath}_controller.rb`;
+  const exact = path.posix.join(appRoot === "." ? "" : appRoot, want);
+  const file = ctx.byRel.has(exact) ? exact : ctx.rels.find((r) => r === want || r.endsWith(`/${want}`));
+  if (!file) return null;
+  // The class the file declares whose name ends in the controller's own.
+  const last = controllerPath.split("/").pop().replace(/(?:^|_)(\w)/g, (_, c) => c.toUpperCase()).toLowerCase() + "controller";
+  for (const [fqn, cls] of ctx.index) {
+    if (cls.kind === "class" && cls.decls.some((d) => d.file === file) && fqn.split("::").pop().toLowerCase() === last) return { fqn, file };
+  }
+  return null;
+}
+
+/** View templates under app/views/<path>/, by action name. */
+function templates(ctx, routesRel, controllerPath) {
+  const key = `${routesRel}|${controllerPath}`;
+  if (ctx.views.has(key)) return ctx.views.get(key);
+  const appRoot = path.posix.dirname(path.posix.dirname(routesRel));
+  const dir = path.join(ctx.root, appRoot === "." ? "" : appRoot, "app", "views", ...controllerPath.split("/"));
+  let names = new Set();
+  try {
+    names = new Set(readdirSync(dir).filter((n) => !n.startsWith("_")).map((n) => n.split(".")[0]));
+  } catch {
+    /* no views */
+  }
+  ctx.views.set(key, names);
+  return names;
+}
+
+const controllerPathOfFile = (rel) => /(?:^|\/)app\/controllers\/(.+)_controller\.rb$/.exec(rel)?.[1];
+
+/**
+ * Rails routes, judged: one entry per route a request can reach, as the authentication check's
+ * adapters return them, plus `unresolved` entries for what was not resolved. Memoized per run.
+ */
+let memo = { key: null, value: null };
+export function railsRoutes(texts, rels, root) {
+  if (memo.key === texts) return memo.value;
+  const files = rels.map((rel, i) => ({ rel, text: texts[i] }));
+  const roots = files.filter((f) => /\.routes\.draw\b/.test(f.text) || /(?:^|\/)config\/routes\.rb$/.test(f.rel));
+  const ctx = {
+    root,
+    rels: files.map((f) => f.rel),
+    byRel: new Map(files.map((f) => [f.rel, f])),
+    index: null,
+    views: new Map(),
+    deviseScopes: new Set(),
+  };
+  const read = roots.map((f) => readRoutes(files, f.rel));
+  for (const r of read) for (const s of r.deviseScopes) ctx.deviseScopes.add(s);
+  const out = [];
+  if (read.some((r) => r.routes.length)) ctx.index = indexRuby(files.filter((f) => !roots.includes(f)));
+  for (const [n, r] of read.entries()) {
+    for (const route of r.routes) out.push(...judgeRoute(ctx, route, roots[n].rel));
+  }
+  memo = { key: texts, value: out };
+  return out;
+}
+
+function judgeRoute(ctx, r, routesRel) {
+  const where = (extra = "") => `${r.method ? `${r.method} ${r.path} ` : ""}(${r.file}:${r.line}${r.controller ? `, ${r.controller}#${r.action}` : ""}${extra})`;
+  const base = { method: r.method || "ANY", route: r.path, line: r.line, declaration: r.declaration, context: r.declaration, framework: "Rails", judged: true, rel: r.file, to: r.controller ? `${r.controller}#${r.action}` : undefined };
+  if (r.why && !r.auth) return [{ ...base, unresolved: `${where()}: ${r.why}` }];
+  if (r.auth) return [{ ...base, auth: r.auth }];
+  if (!r.controller) return [{ ...base, unresolved: `${where()}: ${r.why || "not resolved to a controller"}` }];
+  const found = controllerFor(ctx, r.controller, routesRel);
+  if (!found) return [{ ...base, unresolved: `${where()}: no ${r.controller}_controller.rb in this project` }];
+  const chain = chainOf(ctx.index, found.fqn);
+  if (chain.unresolved) return [{ ...base, unresolved: `${where()}: ${chain.unresolved}, so what runs before its actions is not known here` }];
+  const def = chain.defs.find((d) => d.name === r.action);
+  const viewed = !def && [found.file, ...chain.defs.map((d) => d.file)].some((f) => {
+    const p = controllerPathOfFile(f);
+    return p && templates(ctx, routesRel, p).has(r.action);
+  });
+  if (def && def.visibility !== "public") return [];
+  if (!def && !viewed) {
+    if (chain.dynamic) return [{ ...base, unresolved: `${where()}: no method or template for the action, and the controller defines methods at run time` }];
+    return []; // Rails answers 404: not an endpoint
+  }
+  const stmts = def ? topStatements(def.body) : [];
+  // An action that answers every request with an error serves nothing: Mastodon's catch-all route to
+  // `raise_not_found`, rubygems.org's retired `api_keys#show` (410).
+  if (stmts.length && stmts.every((st) => ALWAYS_REFUSES.test(st.text))) return [];
+  const verdict = judgeAction(ctx, chain, r.action);
+  if (verdict?.maybe) return [{ ...base, unresolved: `${where()}: ${verdict.maybe}` }];
+  if (!verdict) {
+    // A statement at the top of the action that refuses by itself, with nothing but assignments
+    // before it. Listed as a check inside the handler, for a person to confirm.
+    for (const st of stmts) {
+      const call = asCall(st.text, st.masked);
+      if (SELF_REFUSING_STATEMENT.test(st.masked) && !hasModifier(st.masked)) {
+        return [{ ...base, auth: `\`${st.text.trim().split(/[\s(]/)[0]}\` at the top of the action`, inHandler: true }];
+      }
+      // Pundit's `authorize`, CanCanCan's `authorize!`: a policy decides, and whether it refuses a
+      // caller who is not signed in is not read here. Mastodon's admin actions refuse one; its public
+      // API's let one read public posts.
+      if (call && !call.modifier && !call.recv && /^authorize!?$/.test(call.name)) {
+        return [{ ...base, unresolved: `${where()}: the action begins with \`${call.name}\`, and whether its policy refuses a caller who is not signed in is not read here` }];
+      }
+      if (!quiet(st.text)) break;
+    }
+  }
+  return [{ ...base, auth: verdict?.reason || null, body: def?.body || "" }];
+}
+
+export function _resetRailsMemo() {
+  memo = { key: null, value: null };
+}

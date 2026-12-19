@@ -1,0 +1,502 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+
+import { checkAuthentication, authenticationFailures } from "./authentication.mjs";
+import { readRoutes, maskRuby, parseOptions, readStatements, sourceOf } from "./authentication-rails.mjs";
+
+function run(files, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), "auth-rails-"));
+  for (const [rel, contents] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, contents);
+  }
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const draw = (body) => `Rails.application.routes.draw do\n${body}\nend\n`;
+// The routes a routes file declares, as "METHOD /path c#a", before any controller is read.
+const declared = (files) =>
+  readRoutes(Object.entries(files).map(([rel, text]) => ({ rel, text })), "config/routes.rb").routes.map((r) =>
+    r.why ? `? ${r.method || ""} ${r.path || ""} ${r.why}`.replace(/\s+/g, " ") : `${r.method} ${r.path} ${r.controller}#${r.action}${r.auth ? " [auth]" : ""}`
+  );
+// What the check makes of each Rails route: "P|O METHOD /path c#a", and the unread lines.
+const judged = (files) => {
+  const report = run(files, checkAuthentication);
+  return {
+    routes: report.routes.map((r) => `${r.protectedBy ? "P" : "O"} ${r.method} ${r.route} ${r.to || ""}`.trim()),
+    by: Object.fromEntries(report.routes.map((r) => [`${r.method} ${r.route}`, r.protectedBy])),
+    unread: report.unread,
+    exempt: report.exempt,
+    report,
+  };
+};
+
+const APP = "class ApplicationController < ActionController::Base\nend\n";
+const ctrl = (name, body, base = "ApplicationController") => `class ${name} < ${base}\n${body}\nend\n`;
+const actions = (...names) => names.map((n) => `  def ${n}\n    render plain: "${n}"\n  end`).join("\n");
+
+// --- reading routes.rb -----------------------------------------------------------------------------
+
+test("rails routes: resources, resource, only/except, nesting, member and collection read as Rails declares them", () => {
+  const routes = declared({
+    "config/routes.rb": draw(
+      [
+        "  resources :photos, only: %i[index show]",
+        "  resources :posts, except: [:destroy, :edit] do",
+        "    resources :comments, only: :create",
+        "    member do",
+        "      post :publish",
+        "    end",
+        "    collection do",
+        "      get 'search'",
+        "    end",
+        "    get :preview, on: :member",
+        "    get 'stats'",
+        "  end",
+        "  resource :profile, only: [:show, :update]",
+        "  resource :session, only: :create do",
+        "    get :verify",
+        "  end",
+      ].join("\n")
+    ),
+  });
+  assert.deepEqual(routes, [
+    "GET /photos photos#index",
+    "GET /photos/:id photos#show",
+    "GET /posts posts#index",
+    "POST /posts posts#create",
+    "GET /posts/new posts#new",
+    "GET /posts/:id posts#show",
+    "PATCH /posts/:id posts#update",
+    "POST /posts/:post_id/comments comments#create",
+    "POST /posts/:id/publish posts#publish",
+    "GET /posts/search posts#search",
+    "GET /posts/:id/preview posts#preview",
+    // A verb inside a resource with no member/collection nests under it, as Rails does.
+    "GET /posts/:post_id/stats posts#stats",
+    // A singular resource's controller is plural, and it has no id.
+    "GET /profile profiles#show",
+    "PATCH /profile profiles#update",
+    "POST /session sessions#create",
+    "GET /session/verify sessions#verify",
+  ]);
+});
+
+test("rails routes: verbs, the shorthand, namespace, scope, controller, root and match", () => {
+  const routes = declared({
+    "config/routes.rb": draw(
+      [
+        "  root to: 'home#index'",
+        "  get 'login' => 'sessions#new'",
+        "  get 'profile/me', to: 'profiles#me'",
+        "  get 'photos/search'",
+        "  match 'hooks', via: [:get, :post], to: 'hooks#receive'",
+        "  namespace :api do",
+        "    namespace :v1, path: 'v1' do",
+        "      resources :users, only: :index",
+        "      get 'status', to: '/health#show'",
+        "    end",
+        "  end",
+        "  scope module: :admin, path: 'manage' do",
+        "    resources :reports, only: :index, controller: 'audit_reports'",
+        "  end",
+        "  controller :pages do",
+        "    get 'about' => :about",
+        "  end",
+        "  scope controller: 'api/deprecated', action: 'index' do",
+        "    get 'api_key'",
+        "  end",
+      ].join("\n")
+    ),
+  });
+  assert.deepEqual(routes, [
+    "GET / home#index",
+    "GET /login sessions#new",
+    "GET /profile/me profiles#me",
+    "GET /photos/search photos#search",
+    "GET /hooks hooks#receive",
+    "POST /hooks hooks#receive",
+    "GET /api/v1/users api/v1/users#index",
+    // A leading slash names a controller outside the namespace.
+    "GET /api/v1/status health#show",
+    "GET /manage/reports admin/audit_reports#index",
+    "GET /about pages#about",
+    "GET /api_key api/deprecated#index",
+  ]);
+});
+
+test("rails routes: concerns, with_options, draw, and an `end` aligned under a continuation line", () => {
+  const routes = declared({
+    "config/routes.rb": draw(
+      [
+        "  concern :commentable do",
+        "    resources :comments, only: :index",
+        "  end",
+        "  resources :articles, only: :show, concerns: :commentable",
+        "  with_options only: [:index] do",
+        "    resources :tags",
+        "  end",
+        "  resources :policies, only: %i[index],",
+        "    param: :policy do",
+        "      collection do",
+        "        patch :acknowledge",
+        "      end",
+        "    end",
+        "  namespace :admin do",
+        "    draw :admin",
+        "  end",
+        "  get 'after', to: 'after#show'",
+      ].join("\n")
+    ),
+    "config/routes/admin.rb": "resources :users, only: :destroy\n",
+  });
+  assert.deepEqual(routes, [
+    "GET /articles/:id articles#show",
+    "GET /articles/:article_id/comments comments#index",
+    "GET /tags tags#index",
+    "GET /policies policies#index",
+    "PATCH /policies/acknowledge policies#acknowledge",
+    "DELETE /admin/users/:id admin/users#destroy",
+    "GET /after after#show",
+  ]);
+});
+
+test("rails routes: what is not resolved is named, and what runs no code is left out", () => {
+  const routes = declared({
+    "config/routes.rb": draw(
+      [
+        "  get '/old', to: redirect('/new')",
+        "  get '/users/:id', to: redirect { |p, _| \"/u/#{p[:id]}\" }",
+        "  mount Sidekiq::Web => '/sidekiq'",
+        "  authenticate :user, ->(u) { u.admin? } do",
+        "    mount PgHero::Engine, at: 'pghero'",
+        "    resources :reports, only: :index",
+        "  end",
+        "  devise_for :users",
+        "  use_doorkeeper",
+        "  constraints(->(req) { req.session[:admin] }) do",
+        "    get 'secret', to: 'secret#show'",
+        "  end",
+        "  constraints(format: :json) do",
+        "    get 'feed', to: 'feed#show'",
+        "  end",
+        "  get \"#{PREFIX}/x\", to: 'x#show'",
+        "  get 'rack', to: StatusApp",
+        "  mount_avo",
+        "  %w[a b].each do |n|",
+        "    get n, to: 'letters#show'",
+        "  end",
+      ].join("\n")
+    ),
+  });
+  assert.deepEqual(routes, [
+    "? ANY /sidekiq Sidekiq::Web mounted at /sidekiq, an application this check does not read",
+    "ANY /pghero null#null [auth]",
+    "GET /reports reports#index [auth]",
+    "? the routes Devise generates for :users (sign-in, registration, password reset), whose controllers are not in this project unless `controllers:` names them",
+    "? the OAuth routes Doorkeeper generates, whose controllers are not in this project",
+    "? GET /secret behind a routing constraint (`->(req) { req.session[:admin] }`) that may decide who reaches it, which this check does not evaluate",
+    "GET /feed feed#show",
+    "? a route built at run time (an interpolated string), which this check does not evaluate",
+    "? GET /rack a Rack application (`StatusApp`), not a controller action",
+    "? a call this check does not read as routes (`mount_avo`), which may declare some",
+    "? routes inside `each`, which this check does not run",
+  ]);
+});
+
+test("rails routes: masking keeps strings, symbols and regular expressions out of the structure", () => {
+  const text = "get 'a do' => 'b#c', constraints: { id: /\\d+ end/ } # do\nx = %w[do end]\n";
+  const m = maskRuby(text);
+  assert.equal(m.length, text.length);
+  assert.ok(!/\bdo\b|\bend\b/.test(m), m);
+  const o = parseOptions("only: %i[a b], to: 'c#d', :as => :e");
+  assert.deepEqual(o.options.get("only"), { arr: [{ sym: "a" }, { sym: "b" }], dynamic: false });
+  assert.deepEqual(o.options.get("to"), { str: "c#d", dynamic: false });
+  assert.deepEqual(o.options.get("as"), { sym: "e" });
+  // A modifier opens no block; an `if` at the start of a statement does.
+  const src = sourceOf("return if x\nfoo unless y\nif z\n  bar\nend\nbaz\n");
+  assert.deepEqual(readStatements(src, 0, 6).map((s) => [s.line, Boolean(s.block)]), [[0, false], [1, false], [2, true], [5, false]]);
+});
+
+// --- judging routes against their controllers --------------------------------------------------------
+
+const DEVISE_APP = {
+  "config/routes.rb": draw("  devise_for :users\n  resources :notes"),
+  "app/controllers/application_controller.rb": ctrl("ApplicationController", "  before_action :authenticate_user!", "ActionController::Base"),
+};
+
+test("rails: Devise's authenticate_user! in ApplicationController protects every action; a skip for one action opens that one", () => {
+  const { routes, by } = judged({
+    ...DEVISE_APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `  skip_before_action :authenticate_user!, only: [:index]\n${actions("index", "show", "create")}`),
+  });
+  assert.deepEqual(routes, ["O GET /notes notes#index", "P POST /notes notes#create", "P GET /notes/:id notes#show"]);
+  assert.equal(by["GET /notes/:id"], "before_action Devise's `authenticate_user!` in ApplicationController");
+});
+
+test("rails: a guard with only: protects the actions it names, and no others", () => {
+  const { routes } = judged({
+    ...DEVISE_APP,
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :authenticate_user!, only: %i[create]\n${actions("index", "create")}`),
+  });
+  assert.deepEqual(routes, ["O GET /notes notes#index", "P POST /notes notes#create"]);
+});
+
+test("rails: added again with only:, an inherited callback runs for those actions alone, as Rails replaces it", () => {
+  const { routes } = judged({
+    ...DEVISE_APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :authenticate_user!, only: :show\n${actions("index", "show")}`),
+  });
+  assert.deepEqual(routes, ["O GET /notes notes#index", "P GET /notes/:id notes#show"]);
+});
+
+test("rails: a guard in a concern counts where the concern is included, and a subclass that skips it is open", () => {
+  const { routes, by } = judged({
+    "config/routes.rb": draw("  resources :notes, only: [:index]\n  resources :pages, only: [:index]"),
+    "app/controllers/concerns/authenticated.rb":
+      "module Authenticated\n  extend ActiveSupport::Concern\n  included do\n    before_action :require_login\n  end\n\n  private\n\n  def require_login\n    redirect_to login_path unless current_user\n  end\nend\n",
+    "app/controllers/application_controller.rb": ctrl("ApplicationController", "  include Authenticated", "ActionController::Base"),
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+    "app/controllers/pages_controller.rb": ctrl("PagesController", `  skip_before_action :require_login\n${actions("index")}`),
+  });
+  assert.deepEqual(routes, ["P GET /notes notes#index", "O GET /pages pages#index"]);
+  assert.match(by["GET /notes"], /`require_login` in Authenticated/);
+});
+
+test("rails: Rails 8's generated Authentication concern, with allow_unauthenticated_access expanded", () => {
+  const { routes } = judged({
+    "config/routes.rb": draw("  resource :session\n  resources :notes, only: [:index]"),
+    "app/controllers/concerns/authentication.rb": [
+      "module Authentication",
+      "  extend ActiveSupport::Concern",
+      "",
+      "  included do",
+      "    before_action :require_authentication",
+      "    helper_method :authenticated?",
+      "  end",
+      "",
+      "  class_methods do",
+      "    def allow_unauthenticated_access(**options)",
+      "      skip_before_action :require_authentication, **options",
+      "    end",
+      "  end",
+      "",
+      "  private",
+      "    def authenticated?",
+      "      resume_session",
+      "    end",
+      "",
+      "    def require_authentication",
+      "      resume_session || request_authentication",
+      "    end",
+      "",
+      "    def resume_session",
+      "      Current.session ||= find_session_by_cookie",
+      "    end",
+      "",
+      "    def request_authentication",
+      "      session[:return_to_after_authenticating] = request.url",
+      "      redirect_to new_session_path",
+      "    end",
+      "end",
+    ].join("\n"),
+    "app/controllers/application_controller.rb": ctrl("ApplicationController", "  include Authentication", "ActionController::Base"),
+    "app/controllers/sessions_controller.rb": ctrl("SessionsController", `  allow_unauthenticated_access only: %i[ new create ]\n${actions("new", "create", "destroy")}`),
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+  });
+  assert.deepEqual(routes, ["O POST /session sessions#create", "O GET /session/new sessions#new", "P DELETE /session sessions#destroy", "P GET /notes notes#index"]);
+});
+
+test("rails: Clearance's redirect unless signed in counts; the same callback under another condition is not checked", () => {
+  const app = {
+    "config/routes.rb": draw("  resources :notes, only: [:index, :show]"),
+    "app/controllers/application_controller.rb": ctrl(
+      "ApplicationController",
+      '  include Clearance::Controller\n\n  def redirect_to_signin\n    response.headers["Cache-Control"] = "private"\n    redirect_to sign_in_path\n  end',
+      "ActionController::Base"
+    ),
+  };
+  const ok = judged({ ...app, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :redirect_to_signin, unless: :signed_in?\n${actions("index", "show")}`) });
+  assert.deepEqual(ok.routes, ["P GET /notes notes#index", "P GET /notes/:id notes#show"]);
+  assert.match(ok.by["GET /notes"], /`redirect_to_signin` unless: :signed_in\? in NotesController/);
+  const odd = judged({ ...app, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :redirect_to_signin, unless: :beta?\n${actions("index")}`) });
+  assert.deepEqual(odd.routes, []);
+  assert.match(odd.unread[0], /^GET \/notes \(config\/routes\.rb:2, notes#index\): before_action `redirect_to_signin` unless: :beta\? in NotesController refuses only under a condition this check does not evaluate$/);
+});
+
+test("rails: a guard under if:, or skipped under one, is not checked; unless: :devise_controller? is the guard as written", () => {
+  const cases = [
+    ["  before_action :authenticate_user!, if: :private_mode?", /runs only when \(private_mode\?\)/],
+    ["  before_action :authenticate_user!\n  skip_before_action :authenticate_user!, if: :public?", /is skipped when \(public\?\)/],
+    ["  before_action :authenticate_user!, only: ACTIONS", /an `only:`\/`except:` this check does not read/],
+  ];
+  for (const [line, why] of cases) {
+    const { routes, unread } = judged({ ...DEVISE_APP, "app/controllers/application_controller.rb": APP, "app/controllers/notes_controller.rb": ctrl("NotesController", `${line}\n${actions("index")}`) });
+    assert.deepEqual(routes, [], line);
+    assert.match(unread.find((u) => /notes#index/.test(u)), why, line);
+  }
+  const { routes } = judged({
+    ...DEVISE_APP,
+    "app/controllers/application_controller.rb": ctrl("ApplicationController", "  before_action :authenticate_user!, unless: :devise_controller?", "ActionController::Base"),
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+  });
+  assert.deepEqual(routes, ["P GET /notes notes#index"]);
+});
+
+test("rails: a class chain that leaves the project, a missing controller, and an undefined guard are not checked", () => {
+  const { routes, unread } = judged({
+    "config/routes.rb": draw("  resources :sessions, only: :new\n  resources :ghosts, only: :index\n  resources :notes, only: :index\n  resources :tasks, only: :index"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/sessions_controller.rb": ctrl("SessionsController", actions("new"), "Devise::SessionsController"),
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :require_admin_login\n${actions("index")}`),
+    // A callback that says nothing about the caller, defined nowhere, changes nothing.
+    "app/controllers/tasks_controller.rb": ctrl("TasksController", `  before_action :set_locale_from_gem\n${actions("index")}`),
+  });
+  assert.deepEqual(routes, ["O GET /tasks tasks#index"]);
+  assert.deepEqual(unread, [
+    "GET /sessions/new (config/routes.rb:2, sessions#new): SessionsController inherits from Devise::SessionsController, which is not in this project, so what runs before its actions is not known here",
+    "GET /ghosts (config/routes.rb:3, ghosts#index): no ghosts_controller.rb in this project",
+    "GET /notes (config/routes.rb:4, notes#index): `require_admin_login` is not defined in this project, so whether it refuses a caller is not known here",
+  ]);
+});
+
+test("rails: Devise's authenticate_<scope>! counts only for a scope devise_for declares", () => {
+  const files = (routes) => ({
+    "config/routes.rb": draw(routes),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :authenticate_admin!\n${actions("index")}`),
+  });
+  assert.deepEqual(judged(files("  devise_for :admins\n  resources :notes, only: :index")).routes, ["P GET /notes notes#index"]);
+  const none = judged(files("  resources :notes, only: :index"));
+  assert.deepEqual(none.routes, []);
+  assert.match(none.unread[0], /`authenticate_admin!` is not defined in this project/);
+});
+
+test("rails: an action with no method and no template is not an endpoint; a template makes it one; a private method does not", () => {
+  const { routes } = judged({
+    "config/routes.rb": draw("  resources :notes"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `${actions("index")}\n\n  private\n\n  def destroy\n    Note.delete_all\n  end`),
+    "app/views/notes/show.html.erb": "<%= @note %>\n",
+    "app/views/notes/_form.html.erb": "partial\n",
+  });
+  assert.deepEqual(routes, ["O GET /notes notes#index", "O GET /notes/:id notes#show"]);
+});
+
+test("rails: a callback that sets the user and never refuses is not a guard", () => {
+  const { routes } = judged({
+    "config/routes.rb": draw("  resources :notes, only: :index"),
+    "app/controllers/application_controller.rb": ctrl(
+      "ApplicationController",
+      "  before_action :authenticate\n\n  def authenticate\n    @user = User.find_by(token: params[:token])\n  end",
+      "ActionController::Base"
+    ),
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+  });
+  assert.deepEqual(routes, ["O GET /notes notes#index"]);
+});
+
+test("rails: lambdas, HTTP authentication, http_basic_authenticate_with, a raising check and a return-if guard", () => {
+  const base = { "config/routes.rb": draw("  resources :notes, only: [:index, :show]"), "app/controllers/application_controller.rb": APP };
+  const cases = [
+    ["  before_action -> { doorkeeper_authorize! :read }", ["P", "P"]],
+    // Doorkeeper only when a token was sent: anyone without one passes.
+    ["  before_action -> { authorize_if_got_token! :read }\n\n  def authorize_if_got_token!(*scopes)\n    doorkeeper_authorize!(*scopes) if doorkeeper_token\n  end", ["O", "O"]],
+    ["  before_action :api_token\n\n  def api_token\n    authenticate_or_request_with_http_token do |token, _|\n      ApiKey.exists?(token: token)\n    end\n  end", ["P", "P"]],
+    ["  http_basic_authenticate_with name: 'a', password: ENV['P'], except: :index", ["O", "P"]],
+    ["  before_action :verify_hook\n\n  def verify_hook\n    Rotator.new(ENV.fetch('HOOK_ID')).secure_compare!(params[:hook_id])\n  end", ["P", "P"]],
+    [
+      "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    body = request.body.read\n    return if key.valid_signature?(sig, body)\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
+      ["P", "P"],
+    ],
+    ["  before_action :check_beta\n\n  def check_beta\n    return if beta?\n    render plain: 'no', status: :forbidden\n  end", ["O", "O"]],
+    // with_options hands its only: to each callback inside it.
+    ["  with_options only: :show do\n    before_action :set_role\n    before_action :verify_access\n  end\n\n  def set_role\n    @role = Role.find(params[:id])\n  end\n\n  def verify_access\n    @role.policy.verify_access!(@jwt)\n  end", ["O", "P"]],
+    // A bang method named for verifying a credential raises when it fails.
+    ["  before_action :verify_webhook_signature!\n\n  def verify_webhook_signature!\n    Webhook.decode!(request.raw_post, ENV.fetch('HOOK_KEY'))\n  end", ["P", "P"]],
+    // The same body under a name that says nothing about a credential is not credited.
+    ["  before_action :load_payload!\n\n  def load_payload!\n    Webhook.decode!(request.raw_post, ENV.fetch('HOOK_KEY'))\n  end", ["O", "O"]],
+    // A bare return ahead of the check lets those requests through to the action.
+    ["  before_action :authenticate_user\n\n  def authenticate_user\n    return if request.format.json?\n    redirect_to login_path unless current_user\n  end", ["O", "O"]],
+    ["  before_action :authenticate_user\n\n  def authenticate_user\n    redirect_to login_path unless current_user\n  end", ["P", "P"]],
+  ];
+  for (const [body, want] of cases) {
+    const { routes } = judged({ ...base, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
+    assert.deepEqual(routes.map((r) => r[0]), want, body);
+  }
+});
+
+test("rails: an action that begins with Pundit's authorize is not checked; one that answers every request with an error is left out", () => {
+  const { routes, unread } = judged({
+    "config/routes.rb": draw("  resources :notes, only: [:index, :show, :destroy]"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": ctrl(
+      "NotesController",
+      "  def index\n    authorize :note, :index?\n    @notes = Note.all\n  end\n\n  def show\n    render plain: 'gone', status: :gone\n  end\n\n  def destroy\n    raise ActionController::RoutingError, 'no'\n  end"
+    ),
+  });
+  assert.deepEqual(routes, []);
+  assert.deepEqual(unread, ["GET /notes (config/routes.rb:2, notes#index): the action begins with `authorize`, and whether its policy refuses a caller who is not signed in is not read here"]);
+});
+
+test("rails: a Sinatra before filter in the same project protects no Rails route", () => {
+  const { routes } = judged({
+    "config/routes.rb": draw("  resources :notes, only: :index"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+    "lib/side.rb": "before do\n  halt 401 unless authenticate(request)\nend\n\nget '/side' do\n  'x'\nend\n",
+  });
+  assert.deepEqual(routes, ["O GET /notes notes#index", "P GET /side"]);
+});
+
+// --- the report -----------------------------------------------------------------------------------
+
+test("rails: open routes block with their action named and the Rails fix; unresolved ones are a not-checked advisory", () => {
+  const files = {
+    ...DEVISE_APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", `  skip_before_action :authenticate_user!, only: :index\n${actions("index", "show")}`),
+  };
+  const { failures, advisories } = run(files, authenticationFailures);
+  const open = failures.find((f) => /accept requests from anyone/.test(f));
+  assert.match(open, /^authentication: 1 of 2 endpoint\(s\) accept requests from anyone who can reach the service — GET \/notes \(config\/routes\.rb:3, notes#index\)\./);
+  assert.match(open, /Devise's `before_action :authenticate_user!`.*no `skip_before_action` taking it away for the route's action/);
+  assert.equal(advisories.length, 1, advisories.join("\n"));
+  assert.match(
+    advisories[0],
+    /^authentication: Rails routing is not read for 1 route\(s\) or route declaration\(s\), so they were not checked — \(config\/routes\.rb:2\): the routes Devise generates for :users .*a person has to judge them\.$/
+  );
+});
+
+test("rails: a project whose only routes are unresolved gets the specific advisory, not the general no-routes one", () => {
+  const { failures, advisories } = run(
+    { "config/routes.rb": draw("  resources :reports, only: :index"), "app/controllers/admin_controller.rb": ctrl("AdminController", "  before_action :authenticate_user!") },
+    authenticationFailures
+  );
+  assert.deepEqual(failures, []);
+  assert.equal(advisories.length, 1, advisories.join("\n"));
+  assert.match(advisories[0], /^authentication: Rails routing is not read for 1 route\(s\).*GET \/reports \(config\/routes\.rb:2, reports#index\): no reports_controller\.rb in this project/);
+});
+
+test("rails: a large routes file and controller tree are read in one pass", () => {
+  const n = 1500;
+  const files = {
+    "config/routes.rb": draw("  devise_for :users\n" + Array.from({ length: n }, (_, i) => `  resources :things${i}, only: [:index, :show] do\n    member do\n      post :touch\n    end\n  end`).join("\n")),
+    "app/controllers/application_controller.rb": ctrl("ApplicationController", "  before_action :authenticate_user!", "ActionController::Base"),
+  };
+  for (let i = 0; i < 200; i++) files[`app/controllers/things${i}_controller.rb`] = ctrl(`Things${i}Controller`, actions("index", "show", "touch"));
+  const t = Date.now();
+  const { report } = judged(files);
+  const ms = Date.now() - t;
+  assert.equal(report.routes.length, 600);
+  assert.equal(report.unread.length, (n - 200) * 3 + 1);
+  assert.ok(ms < 8000, `${ms} ms`);
+});

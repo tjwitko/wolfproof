@@ -1,6 +1,6 @@
 {
   "about": "Real applications whose routes the authentication check reads, each pinned to a full commit or a published package, with the counts it gives them frozen. See calibration/routes.mjs.",
-  "measured": "2026-12-17",
+  "measured": "2026-12-19",
   "apps": [
     {
       "name": "bitwarden",
@@ -116,10 +116,10 @@
       "name": "mastodon",
       "from": "manifest",
       "expected": {
-        "routes": 4,
-        "open": 3,
-        "exempt": 2,
-        "unread": 6,
+        "routes": 311,
+        "open": 33,
+        "exempt": 3,
+        "unread": 363,
         "blocking": 2
       }
     },
@@ -171,22 +171,22 @@
       "name": "railsgoat",
       "from": "manifest",
       "expected": {
-        "routes": 0,
-        "open": 0,
-        "exempt": 0,
-        "unread": 1,
-        "blocking": 1
+        "routes": 49,
+        "open": 17,
+        "exempt": 3,
+        "unread": 0,
+        "blocking": 2
       }
     },
     {
       "name": "rubygems.org",
       "from": "manifest",
       "expected": {
-        "routes": 0,
-        "open": 0,
+        "routes": 194,
+        "open": 77,
         "exempt": 0,
-        "unread": 1,
-        "blocking": 1
+        "unread": 24,
+        "blocking": 2
       }
     },
     {
