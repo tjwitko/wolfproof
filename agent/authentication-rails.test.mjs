@@ -614,3 +614,82 @@ test("rails: routes appended or prepended in an initializer are read", () => {
   });
   assert.deepEqual(routes.sort(), ["O GET /notes notes#index", "O GET /notes/:id notes#show", "O GET /status status#show"]);
 });
+
+// --- what a credential check is, read from its body ------------------------------------------------
+
+test("rails: a callback named for verifying a token is judged by its body, not credited by its name", () => {
+  const cases = [
+    ["  before_action :verify_api_token!\n\n  def verify_api_token!(opts = {})\n    @x = 1\n  end", ["O", "O"]],
+    ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    raise 'x' if Rails.env.test?\n  end", ["O", "O"]],
+    ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    @post = Post.find_by!(id: params[:id])\n  end", ["O", "O"]],
+    ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    ApiToken.verify!(request.headers['X-Token'])\n  end", ["P", "P"]],
+    // A rescue clause that answers nothing lets every request through.
+    ["  before_action :verify_signature\n\n  def verify_signature\n    Hooks.verify_webhook_signature!(request.raw_post)\n  rescue Hooks::Error\n    logger.warn 'bad'\n  end", ["O", "O"]],
+    ["  before_action :verify_signature\n\n  def verify_signature\n    Hooks.verify_webhook_signature!(request.raw_post)\n  rescue Hooks::Error\n    head :unauthorized\n  end", ["P", "P"]],
+    // A rescue clause that calls a method answering 401 in every format refuses.
+    ["  before_action :require_authentication\n\n  def require_authentication\n    validate_signature!\n  rescue Error => e\n    authentication_error\n  end\n\n  def authentication_error\n    respond_to do |format|\n      format.json { head 401 }\n    end\n  end\n\n  def validate_signature!\n    Linzer.verify!(request.rack_request)\n  end", ["P", "P"]],
+    // A captcha proves a person, not who they are.
+    ["  before_action :verify_captcha_token\n\n  def verify_captcha_token\n    head :forbidden unless valid_captcha_token?(params[:token])\n  end", ["O", "O"]],
+    // The session, or anything the request says: anyone can say it.
+    ["  before_action :require_login\n\n  def require_login\n    @user = User.find_by(id: session[:user_id] || params[:user_id])\n    redirect_to login_path unless @user\n  end", ["O", "O"]],
+  ];
+  for (const [body, want] of cases) {
+    const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
+    assert.deepEqual(routes.map((r) => r[0]), want, body);
+  }
+});
+
+test("rails: a long chain of calls in a callback is read in linear time", () => {
+  const chain = `a${".b(1)".repeat(40)}`;
+  const t = Date.now();
+  const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :verify_signature\n\n  def verify_signature\n    ${chain}\n  end\n${actions("index", "show")}`) });
+  assert.ok(Date.now() - t < 2000, `${Date.now() - t} ms`);
+  assert.deepEqual(routes.map((r) => r[0]), ["O", "O"]);
+});
+
+test("rails: an alias made public after it is an action", () => {
+  const { routes } = judged({
+    "config/routes.rb": draw("  get 'list', to: 'notes#list'"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", "  private\n\n  def secret\n    render plain: 'x'\n  end\n  alias_method :list, :secret\n  public :list"),
+  });
+  assert.deepEqual(routes, ["O GET /list notes#list"]);
+});
+
+test("rails: a class macro that skips in a way this check does not read leaves the guard not checked", () => {
+  const macros = [
+    "  def self.public_actions(*names)\n    names.each { |n| skip_before_action :authenticate_user!, only: n }\n  end",
+    "  def self.without_guards(*callbacks, **opts)\n    skip_before_action(*callbacks, **opts)\n  end",
+  ];
+  const uses = ["  public_actions :index", "  without_guards :authenticate_user!, only: :index"];
+  for (const [k, macro] of macros.entries()) {
+    const { routes, unread } = judged({
+      ...DEVISE_APP,
+      "app/controllers/application_controller.rb": ctrl("ApplicationController", `  before_action :authenticate_user!\n\n${macro}`, "ActionController::Base"),
+      "app/controllers/notes_controller.rb": ctrl("NotesController", `${uses[k]}\n${actions("index", "show")}`),
+    });
+    assert.ok(!routes.includes("P GET /notes notes#index"), `${macro}: ${routes}`);
+    assert.ok(unread.some((u) => /notes#index\): .*which this check does not read/.test(u)), `${macro}: ${unread.join("\n")}`);
+  }
+});
+
+test("rails: a skip from outside a class, on a receiver that is not its name, leaves every guard not checked", () => {
+  const outside = [
+    "Rails.application.config.to_prepare do\n  [NotesController].each { |c| c.skip_before_action :authenticate_user! }\nend\n",
+    "Rails.application.config.to_prepare do\n  'NotesController'.constantize.skip_before_action :authenticate_user!\nend\n",
+    "Rails.application.config.to_prepare do\n  Object.const_get('NotesController').send(:skip_before_action, :authenticate_user!)\nend\n",
+    // An on_load block reaches every controller, after a class_eval of another class or not.
+    "PagesController.class_eval do\n  helper_method :x\nend\n\nActiveSupport.on_load(:action_controller) do\n  skip_before_action :authenticate_user!\nend\n",
+  ];
+  for (const text of outside) {
+    const { routes } = judged({ ...DEVISE_APP, "config/initializers/open.rb": text, "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")) });
+    assert.deepEqual(routes, [], text);
+  }
+  // A skip in a class body is that class's own, read where it is.
+  const own = judged({
+    ...DEVISE_APP,
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+    "app/controllers/pages_controller.rb": ctrl("PagesController", `  skip_before_action :authenticate_user!\n${actions("index")}`),
+  });
+  assert.deepEqual(own.routes, ["P GET /notes notes#index"]);
+});

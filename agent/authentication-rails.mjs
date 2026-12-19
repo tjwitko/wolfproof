@@ -355,6 +355,7 @@ export function parseOptions(text, masked = maskRuby(text)) {
   const options = new Map();
   const shorthand = [];
   let splat = false;
+  let posSplat = false; // `*names`, not `**options`
   for (const [a, b] of splitTop(masked)) {
     const part = text.slice(a, b);
     const mpart = masked.slice(a, b);
@@ -373,10 +374,14 @@ export function parseOptions(text, masked = maskRuby(text)) {
       else shorthand.push([key, value]);
       continue;
     }
-    if (/^\s*\*\*?/.test(mpart)) { splat = true; continue; }
+    if (/^\s*\*\*?/.test(mpart)) {
+      splat = true;
+      if (/^\s*\*(?!\*)/.test(mpart)) posSplat = true;
+      continue;
+    }
     positional.push(parseValue(part.slice(lead), mpart.slice(lead)));
   }
-  return { positional, options, shorthand, splat };
+  return { positional, options, shorthand, splat, posSplat };
 }
 
 /**
@@ -854,6 +859,7 @@ const FRAMEWORK_BASES = new Set(["ActionController::Base", "ActionController::AP
  */
 export function indexRuby(files) {
   const index = new Map();
+  const bodies = new Map(); // file -> [[from, to]] lines inside a class or module body
   for (const f of files) {
     if (!/\b(?:class|module)\s+[A-Z]/.test(f.text)) continue;
     const src = sourceOf(f.text);
@@ -876,12 +882,14 @@ export function indexRuby(files) {
         // Ruby resolves a constant in the lexical scopes open where it is written: each enclosing
         // module, then the top level.
         entry.decls.push({ file: f.rel, src, stmts: body, nesting: [...nesting, fqn], broken: st.broken, line: st.line + 1 });
+        if (!bodies.has(f.rel)) bodies.set(f.rel, []);
+        bodies.get(f.rel).push([st.block.from, st.block.to]);
         visit(body, [...nesting, fqn]);
       }
     };
     visit(readStatements(src, 0, src.lines.length), []);
   }
-  index.fromOutside = fromOutside(files);
+  index.fromOutside = fromOutside(files, bodies);
   return index;
 }
 
@@ -896,10 +904,11 @@ const CHANGED_FROM_OUTSIDE = /\b((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)\s*\.\s*(skip_(?
  * Map(name -> "`text` (file:line)"). `*` holds `ActiveSupport.on_load(:action_controller)` blocks
  * that skip a callback, which reach every controller.
  */
-function fromOutside(files) {
+function fromOutside(files, bodies = new Map()) {
   const out = new Map();
+  const global = (why) => { if (!out.has("*")) out.set("*", why); };
   for (const f of files) {
-    if (!/[A-Z]\w*\s*\.\s*(?:skip_|reset_|class_|module_|instance_|send|public_send|__send__|include|prepend)|on_load/.test(f.text)) continue;
+    if (!/[A-Z]\w*\s*\.\s*(?:skip_|reset_|class_|module_|instance_|send|public_send|__send__|include|prepend)|on_load/.test(f.text) && !SKIP_WORDS.test(f.text)) continue;
     const masked = maskRuby(f.text);
     const where = (at) => {
       const line = masked.slice(0, at).split("\n").length;
@@ -910,7 +919,28 @@ function fromOutside(files) {
       if (!out.has(name)) out.set(name, where(m.index));
     }
     const load = /\bon_load\s*\(\s*:action_controller(?:_base|_api)?\b/.exec(masked);
-    if (load && SKIP_WORDS.test(f.text) && !out.has("*")) out.set("*", where(load.index));
+    if (load && SKIP_WORDS.test(f.text)) global(where(load.index));
+    // Any other skip that is not a class's own line: on a receiver that is not a class's name as
+    // written (`c.skip_before_action` in a loop, `"X".constantize.skip_before_action`), named as a
+    // symbol or string (`.send(:skip_before_action)`), or written outside every class body. Which
+    // controllers it reaches is not known here, so it may reach any of them.
+    if (!SKIP_WORDS.test(f.text)) continue;
+    const text = f.text.replace(/^[ \t]*#.*$/gm, (c) => " ".repeat(c.length));
+    const ranges = bodies.get(f.rel) || [];
+    const evals = [...masked.matchAll(/\b[A-Z][\w:]*\s*\.\s*(?:class_eval|class_exec|module_eval|instance_eval)\b/g)].map((m) => m.index);
+    for (const m of text.matchAll(new RegExp(SKIP_WORDS.source, "g"))) {
+      const before = text.slice(Math.max(0, m.index - 200), m.index);
+      const line = text.slice(0, m.index).split("\n").length - 1;
+      const inClass = ranges.some(([a, b]) => line >= a && line < b);
+      const dot = /\.\s*$/.test(before);
+      const quoted = /[:"'%]\s*$/.test(before);
+      if (!dot && !quoted && inClass) continue; // the class's own; read with it
+      if (dot && /(?:^|[^\w.:])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\s*\.\s*$/.test(before)) continue; // `NotesController.skip_...`, keyed above
+      if (quoted && /(?:^|[^\w.:])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\s*\.\s*(?:send|public_send|__send__)\s*\(\s*[:"']$/.test(before)) continue;
+      if (quoted && inClass) continue; // `send(:skip_before_action)` in a class body: read with it
+      if (!dot && !quoted && evals.some((at) => at < m.index)) continue; // inside `NotesController.class_eval`
+      global(where(m.index));
+    }
   }
   return out;
 }
@@ -975,7 +1005,7 @@ function chainOf(index, fqn, seen = new Set()) {
   // whose original is not in the project is an action of unknown body.
   for (const a of out.aliases.splice(0).reverse()) {
     const orig = out.defs.find((d) => d.name === a.of);
-    out.defs.unshift({ ...(orig || { visibility: "public", body: "" }), name: a.name, owner: fqn, file: a.file, line: a.line });
+    out.defs.unshift({ ...(orig || { visibility: "public", body: "" }), name: a.name, owner: fqn, file: a.file, line: a.line, ...(a.visibility ? { visibility: a.visibility } : {}) });
   }
   out.classes.unshift(fqn);
   // Written `NotesController` inside `module Admin` it may be Admin::NotesController: a name the class's
@@ -1042,6 +1072,7 @@ function collect(index, decl, stmts, owner, out, own, cond, seen, extra = null) 
       for (const n of args.positional.map(val).filter(Boolean)) {
         const d = own.find((x) => x.name === n);
         if (d) d.visibility = call.name;
+        for (const a of out.aliases) if (a.name === n) a.visibility = call.name;
       }
       continue;
     }
@@ -1152,16 +1183,79 @@ const SELF_REFUSING_CALL = /^(?:authenticate_or_request_with_http_(?:basic|token
 // `authorize` or CanCanCan's `authorize!`: a policy decides, and Mastodon's let an anonymous caller
 // read public posts, so crediting them took 206 of its 248 open routes away.
 const HTTP_AUTH_STATEMENT = /^\s*(?:authenticate_or_request_with_http_(?:basic|token|digest)|request_http_(?:basic|token|digest)_authentication)(?=[\s(]|$)/;
-// A receiver expression at the start of a statement, its result assigned or not:
-// `Rotator.new(ENV.fetch("ID")).`, `@jwt.`, `x = Hooks.`.
-const RECEIVER = String.raw`^\s*(?:[@\w]+\s*=\s*)?[@\w:]+(?:\s*(?:\.\s*\w+[?!]?|\([^\n]*?\)|\[[^\n]*?\]))*?\.\s*`;
+/**
+ * The methods a statement calls on a receiver, when the statement is one chain of calls from its
+ * start, its result assigned or not: `Rotator.new(ENV.fetch("ID")).secure_compare!(x)` gives
+ * ["new", "secure_compare!"]. Read in one pass, brackets by depth, so a long chain costs its length.
+ */
+function chainCalls(masked) {
+  let i = /^\s*(?:[@\w]+\s*=(?![=~>])\s*)?/.exec(masked)[0].length;
+  const primary = /^[@\w:]+/.exec(masked.slice(i, i + 200));
+  if (!primary) return [];
+  i += primary[0].length;
+  const names = [];
+  while (i < masked.length) {
+    while (masked[i] === " " || masked[i] === "\t") i++;
+    const ch = masked[i];
+    if (ch === "." || (ch === "&" && masked[i + 1] === ".")) {
+      i += ch === "." ? 1 : 2;
+      while (masked[i] === " ") i++;
+      const m = /^\w+[?!]?/.exec(masked.slice(i, i + 200));
+      if (!m) break;
+      names.push(m[0]);
+      i += m[0].length;
+    } else if (ch === "(" || ch === "[") {
+      const close = ch === "(" ? ")" : "]";
+      let depth = 0;
+      for (; i < masked.length; i++) {
+        if (masked[i] === ch) depth++;
+        else if (masked[i] === close && --depth === 0) break;
+      }
+      i++;
+    } else break;
+  }
+  return names;
+}
 // A raising check whose name says it verifies a credential.
-const CREDENTIAL_BANG = new RegExp(`${RECEIVER}(?:secure_compare|verify_\\w*(?:signature|token|hmac|jwt|digest|password|secret)\\w*)!\\s*\\(`);
-// `@jwt.verify!(jwks)`: a bare `verify!`, credited only in a callback whose name says it checks one.
-const BARE_VERIFY_BANG = new RegExp(`${RECEIVER}verify!\\s*\\(`);
-/** Does the statement refuse by itself, whatever the caller sent? */
-const refusesItself = (masked, bareVerify = false) =>
-  !hasModifier(masked) && !/\srescue\b/.test(masked) && (HTTP_AUTH_STATEMENT.test(masked) || CREDENTIAL_BANG.test(masked) || (bareVerify && BARE_VERIFY_BANG.test(masked)));
+const CREDENTIAL_BANG = /^(?:secure_compare|verify_\w*(?:signature|token|hmac|jwt|digest|password|secret)\w*)!$/;
+// What a method named for verifying a credential (`verify_api_token!`) may raise through: a call
+// that decodes or verifies, not a finder (`find_by!`) or a write (`save!`).
+const VERIFYING_BANG = /^(?:decode|verify\w*|authenticate\w*|secure_compare|(?:validate|check)_\w*(?:signature|token|hmac|jwt|digest|secret)\w*)!$/;
+/**
+ * Does the statement refuse by itself, whatever the caller sent? `bareVerify` takes `@jwt.verify!`,
+ * and `named` any decoding or verifying bang, for a callback named for checking a credential.
+ */
+const refusesItself = (masked, bareVerify = false, named = false) => {
+  if (hasModifier(masked) || /\srescue\b/.test(masked)) return false;
+  if (HTTP_AUTH_STATEMENT.test(masked)) return true;
+  const calls = chainCalls(masked);
+  return calls.some((n) => CREDENTIAL_BANG.test(n) || (bareVerify && n === "verify!") || (named && VERIFYING_BANG.test(n)));
+};
+/**
+ * A method's statements before its own `rescue`/`else`/`ensure`, and whether a `rescue` clause lets
+ * the request through: one that neither refuses nor raises again.
+ */
+function guardedPart(stmts, refuses = refusal) {
+  const src = stmts[0]?.src;
+  if (!src) return { stmts, swallows: false };
+  // The method's own clauses sit at the indentation of its `def`, outside any statement read.
+  const inside = new Set();
+  for (const st of stmts) for (let l = st.line; l <= (st.block ? st.block.to : st.line); l++) inside.add(l);
+  const clauses = [];
+  src.masked.forEach((l, n) => {
+    const m = /^\s*(rescue|else|ensure)\b/.exec(l);
+    if (m && n > 0 && !inside.has(n)) clauses.push({ line: n, kind: m[1] });
+  });
+  if (!clauses.length) return { stmts, swallows: false };
+  let swallows = false;
+  for (const [k, c] of clauses.entries()) {
+    if (c.kind !== "rescue") continue;
+    const next = clauses[k + 1]?.line ?? Infinity;
+    const section = stmts.filter((st) => st.line > c.line && st.line < next);
+    if (!section.some((st) => !hasModifier(st.masked) && refuses(st.text.trim()))) swallows = true;
+  }
+  return { stmts: stmts.filter((st) => st.line < clauses[0].line), swallows };
+}
 /** A modifier `if`/`unless` at the statement's top level. */
 const hasModifier = (masked) => {
   let depth = 0;
@@ -1185,7 +1279,7 @@ function topStatements(body) {
   // The last line is the method's own `end`.
   let last = src.masked.length - 1;
   while (last > first && !src.masked[last].trim()) last--;
-  return readStatements(src, first, /^\s*end\b/.test(src.masked[last]) ? last : last + 1).map((st) => ({ text: st.head, masked: st.mhead, block: st.block, src }));
+  return readStatements(src, first, /^\s*end\b/.test(src.masked[last]) ? last : last + 1).map((st) => ({ text: st.head, masked: st.mhead, block: st.block, src, line: st.line }));
 }
 
 /** Does the statement only refuse: redirect, render a 4xx, head a 4xx, raise? */
@@ -1197,7 +1291,6 @@ const refusal = (text) => RAILS_REFUSAL.test(text);
  */
 function judgeName(ctx, chain, name, depth) {
   const def = chain.defs.find((d) => d.name === name);
-  if (def && VERIFY_BANG.test(name) && (RAILS_REFUSAL.test(def.body) || /\b\w+!\s*\(/.test(def.body))) return { reason: `\`${name}\` in ${def.owner}` };
   if (def) return judgeBody(ctx, chain, def.body, name, depth, def.owner);
   const devise = /^authenticate_(\w+)!$/.exec(name);
   if (devise && ctx.deviseScopes.has(devise[1])) return { reason: `Devise's \`${name}\`` };
@@ -1208,6 +1301,8 @@ function judgeName(ctx, chain, name, depth) {
   return null;
 }
 
+// The session or a value from the request, either serving: `session[:user_id] || params[:user_id]`.
+const SESSION_OR_REQUEST = /(?:\bsession\s*\[|\bcookies\b|current_user)[^;\n]{0,200}?(?:\|\||\bor\b)[^;\n]{0,200}?\b(?:params|request\.(?:params|query_parameters|request_parameters|headers))\b|\b(?:params|request\.(?:params|query_parameters|request_parameters))\b[^;\n]{0,200}?(?:\|\||\bor\b)[^;\n]{0,200}?(?:\bsession\s*\[|\bcookies\b)/;
 // A callback named for checking a secret: `validate_secret_scanning_key`, `verify_webhook_token`.
 const VERIFY_NAME = /^(?:verify|validate|check)_\w*(?:signature|token|hmac|key|secret)/;
 const authNamed = (name) => Boolean(name) && (AUTH_NAME.test(name) || VERIFY_NAME.test(name));
@@ -1217,7 +1312,13 @@ function judgeBody(ctx, chain, body, name, depth, owner) {
   // A block is shown by what it says: `-> { doorkeeper_authorize! :read }`.
   const said = body.split("\n").slice(1, -1).join(" ").replace(/\s+/g, " ").trim();
   const label = name ? `\`${name}\`${owner ? ` in ${owner}` : ""}` : `\`-> { ${said.length > 60 ? `${said.slice(0, 57)}...` : said} }\`${owner ? ` in ${owner}` : ""}`;
-  const stmts = topStatements(body);
+  // A captcha proves a person, not who they are; an identity the request may supply is no identity.
+  if (/captcha|turnstile/i.test(name || "") || /captcha|turnstile/i.test(body)) return null;
+  // Read a line at a time; a line too long to read that way earns no credit.
+  if (maskRuby(body).split("\n").some((l) => l.length > 2000 || SESSION_OR_REQUEST.test(l))) return null;
+  const guarded = guardedPart(topStatements(body), (t) => refusesCall(ctx, chain, t, depth + 1));
+  if (guarded.swallows) return null;
+  const stmts = guarded.stmts;
   // A bare `return` ahead of the first refusal ends the callback for whoever it lets through: in a
   // handler it answers with nothing, in a callback it lets the action run.
   const firstRefusal = stmts.findIndex((st) => refusal(st.text));
@@ -1249,7 +1350,7 @@ function judgeBody(ctx, chain, body, name, depth, owner) {
     // `return` ahead of the guard, conditional or not, is a way around it.
     if (/^return\b/.test(t) && !refusesCall(ctx, chain, t.replace(/^return\s+/, "").replace(/\s+(?:if|unless)\s[\s\S]*$/, ""), depth + 1)) return null;
     const call = asCall(st.text, st.masked);
-    if (refusesItself(st.masked, authNamed(name))) return { reason: label };
+    if (refusesItself(st.masked, authNamed(name), Boolean(name) && VERIFY_BANG.test(name))) return { reason: label };
     if (call && !call.modifier && !call.recv) {
       if (call.name === "super") {
         const up = chain.defs.filter((d) => d.name === name)[1];
@@ -1276,7 +1377,15 @@ function refusesCall(ctx, chain, text, depth) {
   const def = chain.defs.find((d) => d.name === c[1]);
   if (!def) return false;
   const stmts = topStatements(def.body);
-  return stmts.some((s) => refusesCall(ctx, chain, s.text.trim(), depth + 1)) && stmts.every((s) => quiet(s.text) || refusesCall(ctx, chain, s.text.trim(), depth + 1));
+  const refuses = (s) => refusesCall(ctx, chain, s.text.trim(), depth + 1) || respondsRefusing(s);
+  return stmts.some(refuses) && stmts.every((s) => quiet(s.text) || refuses(s));
+}
+
+/** `respond_to do |format| format.json { head 401 } end`: a refusal in every format it answers. */
+function respondsRefusing(st) {
+  if (!st.block || !/^\s*respond_to\b/.test(st.masked)) return false;
+  const lines = st.src.lines.slice(st.block.from, st.block.to).filter((l) => /^\s*format\./.test(l));
+  return lines.length > 0 && lines.every((l) => refusal(l));
 }
 
 // An assignment, a flash or log line, a response header: nothing a caller could want done.
@@ -1303,9 +1412,11 @@ function callbackLines(chain, s, state) {
     if (inner.length && inner.every((c) => c && !c.recv && IS_CALLBACK(c.name))) {
       return inner.map((c) => {
         const own = parseOptions(c.args, c.margs);
-        return { name: c.name, args: { positional: own.positional, options: own.splat ? new Map([...s.args.options, ...own.options]) : own.options, shorthand: [], splat: false } };
+        return { name: c.name, args: { positional: own.positional, options: own.splat ? new Map([...s.args.options, ...own.options]) : own.options, shorthand: [], splat: false, posSplat: own.posSplat } };
       });
     }
+    // A macro that skips in a way not expanded here (in a loop, say) may take any guard away.
+    if (SKIP_WORDS.test(macro.body)) return [{ name: "unread skip", why: `\`${name}\` (${s.file}:${s.line}), a class macro that skips callbacks` }];
   }
   if (AUTH_NAME.test(name) && !NOT_A_GUARD_MACRO.test(name)) {
     state.set(`macro:${s.file}:${s.line}`, { maybe: `\`${name}\` in ${s.owner}, a class macro this check does not ${macro ? "expand" : "read"}` });
@@ -1320,7 +1431,11 @@ function callbackLines(chain, s, state) {
 function judgeAction(ctx, chain, action) {
   const state = new Map(); // key -> { cb, stmt, cond, skipCond, unknown } | { maybe } | { reason } | null
   for (const s of chain.stmts) {
-    for (const { name, args } of callbackLines(chain, s, state)) {
+    for (const { name, args, why } of callbackLines(chain, s, state)) {
+      if (why) {
+        for (const [k, cur] of state) if (cur?.cb) state.set(k, { ...cur, skipUnread: why });
+        continue;
+      }
       const s2 = { ...s, args };
       const takes = filterTakes(args, action);
       const cond = conditionOf(args) || (s.cond ? (s.call.modifier ? `${s.call.modifier.kind} ${s.call.modifier.cond}` : "a condition around it") : null);
@@ -1336,7 +1451,7 @@ function judgeAction(ctx, chain, action) {
         }
         continue;
       }
-      if (args.splat || args.positional.some((v) => val(v) === undefined)) {
+      if (args.splat || args.posSplat || args.positional.some((v) => val(v) === undefined)) {
         // `skip_before_action(*PUBLIC_CALLBACKS)`: which callbacks it names is not read here.
         for (const [k, cur] of state) if (cur?.cb) state.set(k, { ...cur, skipUnread: `\`${name}\` with callbacks named at run time (${s.file}:${s.line})` });
         continue;
@@ -1497,7 +1612,8 @@ function judgeRoute(ctx, r, routesRel) {
     if (ext) return [{ ...base, unresolved: `${where()}: no method or template for the action in this project, and ${ext.owner} includes ${ext.mod}, which is not in this project and may define it` }];
     return []; // Rails answers 404: not an endpoint
   }
-  const stmts = def ? topStatements(def.body) : [];
+  const whole = def ? guardedPart(topStatements(def.body), (t) => refusesCall(ctx, chain, t, 1)) : { stmts: [], swallows: false };
+  const stmts = whole.stmts;
   // An action that answers every request with an error serves nothing: Mastodon's catch-all route to
   // `raise_not_found`, rubygems.org's retired `api_keys#show` (410).
   if (stmts.length && stmts.every((st) => ALWAYS_REFUSES.test(st.text) && !hasModifier(st.masked))) return [];
@@ -1508,7 +1624,7 @@ function judgeRoute(ctx, r, routesRel) {
     // before it. Listed as a check inside the handler, for a person to confirm.
     for (const st of stmts) {
       const call = asCall(st.text, st.masked);
-      if (refusesItself(st.masked)) {
+      if (!whole.swallows && refusesItself(st.masked)) {
         return [{ ...base, auth: `\`${st.text.trim().split(/[\s(]/)[0]}\` at the top of the action`, inHandler: true }];
       }
       // Pundit's `authorize`, CanCanCan's `authorize!`: a policy decides, and whether it refuses a

@@ -460,7 +460,11 @@ Devise's `authenticate_<scope>!` for a scope `devise_for` declares, Doorkeeper's
 `doorkeeper_authorize!`, Clearance's `require_login`, `http_basic_authenticate_with`,
 `authenticate_or_request_with_http_basic` or `_token`, and a check that raises, not rescued, whose
 name says it verifies a credential (`secure_compare!`, `verify_signature!`, and a bare `verify!` in a
-callback named for checking one). An action that refuses only under a condition (`head :forbidden if
+callback named for checking one). A method named for verifying a credential (`verify_api_token!`) is
+read like any other, and counts when it raises through a call that decodes or verifies (`decode!`,
+`verify!`), not a finder such as `find_by!`. A method whose own `rescue` clause neither refuses nor
+raises again refuses nobody. A captcha check is not a sign-in check, and neither is one that takes
+the user from the session or from the request (`session[:user_id] || params[:user_id]`). An action that refuses only under a condition (`head :forbidden if
 ...`) still serves when the condition is false, so it is a route. A route inside a Devise `authenticate :user do` block in the routes is protected.
 A routing constraint written as a hash or a regular expression is read through; a constraint that may
 decide who reaches a route is not. A redirect route runs no controller and is left out.
@@ -471,8 +475,9 @@ the project, a guard that runs or is skipped under `if:` or `unless:` (Devise's
 an `only:` the check cannot read, an authentication-named callback that is not defined in the
 project, an action that begins with Pundit's `authorize` (its policy may or may not let an anonymous
 caller through), a guard a skip this check does not read may take away (a skip in a loop, through
-`send` or with a splat of names, or the class changed from outside its body, in an initializer's
-`to_prepare` or an `on_load` block), a mounted engine or Rack application, `devise_for` and `use_doorkeeper`, a route
+`send` or with a splat of names, in a class macro that skips that way, or the class changed from
+outside its body, in an initializer's `to_prepare` or an `on_load` block; a skip outside every class
+body, or on a receiver that is not a class's name as written, may reach every controller), a mounted engine or Rack application, `devise_for` and `use_doorkeeper`, a route
 built at run time or in a loop, and a call in the routes file that may declare routes
 (`mount_avo`).
 
