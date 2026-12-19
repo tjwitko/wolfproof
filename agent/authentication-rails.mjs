@@ -1289,7 +1289,7 @@ function collect(index, decl, stmts, owner, out, own, cond, seen, extra = null) 
       continue;
     }
     if (extra) args.options = new Map([...extra, ...args.options]);
-    out.stmts.push({ call, args, block: st.block ? decl.src.lines.slice(st.block.from, st.block.to).join("\n") : null, owner, line: st.line + 1, file: decl.file, cond: cond || Boolean(call.modifier), src: decl.src });
+    out.stmts.push({ call, args, block: st.block ? decl.src.lines.slice(st.block.from, st.block.to).join("\n") : null, text: decl.src.lines.slice(st.line, st.block ? st.block.to + 1 : st.end + 1).join("\n"), owner, line: st.line + 1, file: decl.file, cond: cond || Boolean(call.modifier), src: decl.src });
   }
 }
 
@@ -1474,20 +1474,47 @@ const EXPAND_CHARS = 200_000;
 const ivarMemo = new WeakMap();
 
 /**
- * Every assignment to an instance variable in the chain's methods, by name. Another callback may
- * fill the variable a guard reads: `@current_user = User.find_by(id: params[:uid])`.
+ * What fills each instance variable, by name: every assignment to it in the chain's methods and in
+ * its class-level statements, so callbacks written as lambdas or blocks too (`before_action -> {
+ * @current_user = ... }`), a multiple assignment, and `self.x =` for an attribute writer. `unproven`
+ * holds the variables set or read by `instance_variable_set`/`instance_variable_get` with their name
+ * written out; `all` is set when one is called with a name that is not, which may be any variable.
  */
 function ivarsOf(chain) {
   let out = ivarMemo.get(chain);
   if (out) return out;
-  out = new Map();
-  for (const d of chain.defs) {
-    for (const line of d.body.split("\n")) {
-      const a = /^\s*(@[A-Za-z_]\w*)\s*(?:\|\||&&)?=(?![=~>])\s*(.+)$/.exec(line);
-      if (a) out.set(a[1], [...(out.get(a[1]) || []), a[2]]);
+  out = { assigned: new Map(), unproven: new Set(), all: null };
+  const add = (name, rhs) => out.assigned.set(name, [...(out.assigned.get(name) || []), rhs]);
+  const texts = [...chain.defs.map((d) => d.body), ...chain.stmts.map((st) => st.text || "")];
+  for (const text of texts) {
+    for (const line of text.split("\n")) {
+      // `@a = x`, `@a ||= x`, `@a, @b = x, y`, `self.a = x`, with `->{` or `do` and the like ahead.
+      for (const a of line.matchAll(/(?:^|[;{(]|\bdo\b|\bthen\b|->\s*\{?)\s*((?:@[A-Za-z_]\w*|self\s*\.\s*[a-z_]\w*|[a-z_]\w*)(?:\s*,\s*(?:@[A-Za-z_]\w*|self\s*\.\s*[a-z_]\w*|[a-z_]\w*))*)\s*(?:\|\||&&|[-+*\/])?=(?![=~>])\s*(.+)$/g)) {
+        for (const lhs of a[1].split(",")) {
+          const t = lhs.trim();
+          const self = /^self\s*\.\s*([a-z_]\w*)$/.exec(t);
+          if (t.startsWith("@")) add(t, a[2]);
+          else if (self) add(`@${self[1]}`, a[2]);
+        }
+      }
+      for (const m of line.matchAll(/\binstance_variable_(?:set|get)\s*\(?\s*(?::(@[A-Za-z_]\w*)|["'](@[A-Za-z_]\w*)["'])?/g)) {
+        const name = m[1] ?? m[2];
+        if (name) out.unproven.add(name);
+        else out.all ||= line.trim().slice(0, 80);
+      }
     }
   }
   ivarMemo.set(chain, out);
+  return out;
+}
+
+// Attribute readers of the chain: `attr_reader :current_user` reads `@current_user`.
+function attrReadersOf(chain) {
+  const out = new Set();
+  for (const st of chain.stmts) {
+    if (!/^attr_(?:reader|accessor)$/.test(st.call.name)) continue;
+    for (const v of st.args.positional) if (v.sym !== undefined) out.add(v.sym);
+  }
   return out;
 }
 
@@ -1504,7 +1531,8 @@ function expandCondition(chain, before, cond) {
     if (a) assigned.set(a[1], [...(assigned.get(a[1]) || []), a[2]]);
   }
   const ivars = ivarsOf(chain);
-  const expandable = (name) => assigned.has(name) || (name.startsWith("@") ? ivars.has(name) : chain.defs.some((d) => d.name === name));
+  const readers = attrReadersOf(chain);
+  const expandable = (name) => assigned.has(name) || (name.startsWith("@") ? ivars.assigned.has(name) : chain.defs.some((d) => d.name === name) || readers.has(name));
   const names = (text) => new Set(maskRuby(text).match(/@?[A-Za-z_]\w*[?!]?/g) || []);
   let text = cond;
   let frontier = cond;
@@ -1517,8 +1545,11 @@ function expandCondition(chain, before, cond) {
       if (seen.has(name)) continue;
       seen.add(name);
       for (const rhs of assigned.get(name) || []) next += `\n${rhs}`;
-      if (name.startsWith("@")) {
-        for (const rhs of ivars.get(name) || []) next += `\n${rhs}`;
+      // A variable set by name, or any when one is set by a name not written out: not proven.
+      const ivar = name.startsWith("@") ? name : !chain.defs.some((d) => d.name === name) && readers.has(name) ? `@${name}` : null;
+      if (ivar) {
+        if (ivars.all || ivars.unproven.has(ivar)) unread = true;
+        for (const rhs of ivars.assigned.get(ivar) || []) next += `\n${rhs}`;
         continue;
       }
       const def = chain.defs.find((d) => d.name === name);
@@ -1538,7 +1569,7 @@ function expandCondition(chain, before, cond) {
 // Request input: parameters, the query, headers, the Rack env, cookies. `request.` is required for
 // headers and env, which name other things too (`response.headers`).
 const REQUEST_INPUT =
-  /\b(?:(?:request\s*\.\s*)?(params|query_parameters|request_parameters|cookies)|request\s*\.\s*(headers|env))\b(?:\s*\.\s*(signed|encrypted|permanent))?(?:\s*\.\s*(signed|encrypted))?(?:\s*\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\])?|\s*\.\s*(?:fetch|dig|expect|require|\[\])\s*\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\))?)?/g;
+  /\b(?:(?:request\s*\.\s*)?(params|query_parameters|request_parameters|cookies|cookie_jar)|request\s*\.\s*(headers|env|parameters|path_parameters|filtered_parameters|GET|POST|query_string))\b(?:\s*\.\s*(signed_or_encrypted|signed|encrypted|permanent))?(?:\s*\.\s*(signed_or_encrypted|signed|encrypted))?(?:\s*\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\])?|\s*\.\s*(?:fetch|dig|expect|require|\[\])\s*\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\))?)?/g;
 /**
  * The request input in the text: { at, end, credential } each. Only two are credentials: the
  * Authorization header, and a signed or encrypted cookie, which the caller cannot forge. A parameter
@@ -1549,7 +1580,7 @@ function requestInputs(text) {
   for (const m of text.matchAll(REQUEST_INPUT)) {
     const key = m[5] ?? m[6] ?? m[7] ?? m[8];
     // Sealed by the accessor it is read through, `cookies.signed[...]`, never by its key.
-    const sealed = m[1] === "cookies" && [m[3], m[4]].some((a) => a === "signed" || a === "encrypted");
+    const sealed = (m[1] === "cookies" || m[1] === "cookie_jar") && [m[3], m[4]].some((a) => a === "signed" || a === "encrypted" || a === "signed_or_encrypted");
     const authorization = m[2] === "headers" && key !== undefined && /^(?:HTTP_)?AUTHORIZATION$/i.test(key);
     out.push({ at: m.index, end: m.index + m[0].length, credential: sealed || authorization });
   }
@@ -1899,7 +1930,9 @@ const controllerPathOf = (fqn) =>
 function controllerFor(ctx, controllerPath, routesRel) {
   const want = `app/controllers/${controllerPath}_controller.rb`;
   const exact = path.posix.join(appRootOf(routesRel), want);
-  const file = ctx.byRel.has(exact) ? exact : ctx.rels.find((r) => r === want || r.endsWith(`/${want}`));
+  // Only in the app the routes file belongs to: another app's controller of the same name (an
+  // engine's, say) is not the one this route reaches.
+  const file = ctx.byRel.has(exact) ? exact : null;
   if (!file) return null;
   // The class the file declares whose name ends in the controller's own.
   const last = controllerPath.split("/").pop().replace(/(?:^|_)(\w)/g, (_, c) => c.toUpperCase()).toLowerCase() + "controller";
@@ -1960,7 +1993,7 @@ function judgeRoute(ctx, r, routesRel) {
   if (r.auth) return [{ ...base, auth: r.auth }];
   if (!r.controller) return [{ ...base, unresolved: `${where()}: ${r.why || "not resolved to a controller"}` }];
   const found = controllerFor(ctx, r.controller, routesRel);
-  if (!found) return [{ ...base, unresolved: `${where()}: no ${r.controller}_controller.rb in this project` }];
+  if (!found) return [{ ...base, unresolved: `${where()}: no ${path.posix.join(appRootOf(routesRel), `app/controllers/${r.controller}_controller.rb`)} declaring its controller in the app this routes file belongs to` }];
   const chain = chainOf(ctx.index, found.fqn);
   if (chain.unresolved) return [{ ...base, unresolved: `${where()}: ${chain.unresolved}, so what runs before its actions is not known here` }];
   const found0 = chain.defs.find((d) => d.name === r.action);

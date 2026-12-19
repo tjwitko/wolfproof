@@ -401,7 +401,7 @@ test("rails: a class chain that leaves the project, a missing controller, and an
   assert.deepEqual(routes, ["O GET /tasks tasks#index"]);
   assert.deepEqual(unread, [
     "GET /sessions/new (config/routes.rb:2, sessions#new): SessionsController inherits from Devise::SessionsController, which is not in this project, so what runs before its actions is not known here",
-    "GET /ghosts (config/routes.rb:3, ghosts#index): no ghosts_controller.rb in this project",
+    "GET /ghosts (config/routes.rb:3, ghosts#index): no app/controllers/ghosts_controller.rb declaring its controller in the app this routes file belongs to",
     "GET /notes (config/routes.rb:4, notes#index): `require_admin_login` is not defined in this project, so whether it refuses a caller is not known here",
   ]);
 });
@@ -524,7 +524,7 @@ test("rails: a project whose only routes are unresolved gets the specific adviso
   );
   assert.deepEqual(failures, []);
   assert.equal(advisories.length, 1, advisories.join("\n"));
-  assert.match(advisories[0], /^authentication: Rails routing is not read for 1 route\(s\).*GET \/reports \(config\/routes\.rb:2, reports#index\): no reports_controller\.rb in this project/);
+  assert.match(advisories[0], /^authentication: Rails routing is not read for 1 route\(s\).*GET \/reports \(config\/routes\.rb:2, reports#index\): no app\/controllers\/reports_controller\.rb declaring its controller in the app this routes file belongs to/);
 });
 
 test("rails: a large routes file and controller tree are read in one pass", () => {
@@ -1011,12 +1011,54 @@ test("rails: what a condition rests on is read to a limit, and a condition read 
   assert.deepEqual(m(ivar("session[:uid]")), ["P", "P"]);
 });
 
+test("rails: a route is judged by a controller in its own app only, not another app's of the same name", () => {
+  const files = {
+    "config/routes.rb": draw("  resources :posts, only: [:index]"),
+    "app/controllers/application_controller.rb": APP,
+    "lib/posts_controller.rb": ctrl("PostsController", actions("index")),
+    "config/initializers/posts.rb": "require Rails.root.join('lib/posts_controller')\n",
+    "engines/admin/config/routes.rb": "Admin::Engine.routes.draw do\n  resources :posts, only: [:index]\nend\n",
+    "engines/admin/app/controllers/posts_controller.rb": "class PostsController < ActionController::Base\n  before_action :authenticate\n\n  def authenticate\n    redirect_to '/login' unless session[:user_id]\n  end\n\n  def index\n    render plain: 'x'\n  end\nend\n",
+  };
+  const { routes, unread } = judged(files);
+  assert.ok(unread.some((u) => /^GET \/posts \(config\/routes\.rb:2, posts#index\): no app\/controllers\/posts_controller\.rb declaring its controller in the app this routes file belongs to$/.test(u)), unread.join("\n"));
+  assert.ok(!routes.some((r) => /config\/routes\.rb/.test(r) && r.startsWith("P")), routes.join("\n"));
+  // The engine's own route is judged by the engine's controller.
+  const direct = railsRoutes(Object.values(files), Object.keys(files), "").map((r) => `${r.rel} ${r.auth ? "P" : r.unresolved ? "U" : "O"}`);
+  assert.deepEqual(direct, ["config/routes.rb U", "engines/admin/config/routes.rb P"]);
+  const none = { ...files };
+  delete none["lib/posts_controller.rb"];
+  assert.ok(judged(none).unread.some((u) => /^GET \/posts \(config\/routes\.rb:2, posts#index\): no app\/controllers\/posts_controller\.rb/.test(u)));
+});
+
+test("rails: an instance variable set by name, in a lambda callback, or through several targets is read, or not proven", () => {
+  const m = (body) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
+  const guard = "  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless @current_user\n  end";
+  const reader = "  before_action :prepare\n  attr_reader :current_user\n\n  def prepare\n    redirect_to login_path unless current_user\n  end";
+  for (const [fill, want] of [
+    ["  before_action :load\n\n  def load\n    instance_variable_set(:@current_user, User.find_by(id: params[:uid]))\n  end", "U"],
+    ["  before_action :load\n\n  def load\n    instance_variable_set(:@current_user, User.find_by(id: session[:uid]))\n  end", "U"],
+    ["  before_action :load\n\n  def load\n    instance_variable_set(\"@#{KEY}\", User.find_by(id: session[:uid]))\n  end", "U"],
+    ["  before_action :load\n\n  def load\n    instance_variable_get(:@current_user)\n  end", "U"],
+    ["  before_action -> { @current_user = User.find_by(id: params[:uid]) }", "U"],
+    ["  before_action -> { @current_user = User.find_by(id: session[:uid]) }", "P"],
+    ["  before_action do\n    @current_user = User.find_by(id: params[:uid])\n  end", "U"],
+    ["  before_action :load\n\n  def load\n    @other, @current_user = nil, User.find_by(id: params[:uid])\n  end", "U"],
+    ["  before_action :load\n\n  def load\n    @current_user = User.find_by(id: session[:uid])\n  end", "P"],
+  ]) {
+    assert.deepEqual(m(`${fill}\n${guard}`), [want, want], fill);
+  }
+  // An attribute reader reads its variable, and `self.x =` writes it.
+  assert.deepEqual(m(`  before_action :load\n  attr_writer :current_user\n\n  def load\n    self.current_user = User.find_by(id: params[:uid])\n  end\n${reader}`), ["U", "U"]);
+  assert.deepEqual(m(`  before_action :load\n  attr_writer :current_user\n\n  def load\n    self.current_user = User.find_by(id: session[:uid])\n  end\n${reader}`), ["P", "P"]);
+});
+
 test("rails: a cookie is sealed by the accessor read through, cookies.signed or cookies.encrypted, never by its key", () => {
   const m = (cookie) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :prepare\n\n  def prepare\n    redirect_to "/login" unless User.find_by(token: ${cookie})\n  end\n${actions("index", "show")}`) });
-  for (const cookie of ["cookies[:signed_token]", 'cookies["unsigned_token"]', "cookies.fetch(:encrypted_id)", "cookies[:encrypted]", "request.cookies['signed']"]) {
+  for (const cookie of ["cookies[:signed_token]", 'cookies["unsigned_token"]', "cookies.fetch(:encrypted_id)", "cookies[:encrypted]", "request.cookies['signed']", "request.cookie_jar[:user_id]", "request.cookie_jar.permanent[:user_id]", "request.parameters[:uid]", "request.GET['uid']", "request.path_parameters[:uid]"]) {
     assert.deepEqual(m(cookie), ["U", "U"], cookie);
   }
-  for (const cookie of ["cookies.signed[:token]", "cookies.encrypted[:token]", "cookies.permanent.signed[:token]", "cookies.permanent.encrypted.fetch(:token)", "cookies.signed[:unsigned]"]) {
+  for (const cookie of ["cookies.signed[:token]", "cookies.encrypted[:token]", "cookies.permanent.signed[:token]", "cookies.permanent.encrypted.fetch(:token)", "cookies.signed[:unsigned]", "request.cookie_jar.signed[:user_id]", "cookies.signed_or_encrypted[:user_id]"]) {
     assert.deepEqual(m(cookie), ["P", "P"], cookie);
   }
   assert.deepEqual(m("cookies.permanent[:signed]"), ["U", "U"]);

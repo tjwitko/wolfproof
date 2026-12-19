@@ -4865,10 +4865,10 @@ test("rails: routes.rb is not read as Sinatra, and a route whose controller is n
   assert.deepEqual(report.routes, []);
   assert.deepEqual(report.exempt.map((r) => `${r.method} ${r.route} ${r.why}`), ["GET /health probe"]);
   assert.equal(report.unread.length, 7, report.unread.join("\n"));
-  assert.ok(report.unread.every((u) => /^[A-Z]+ \/reports[^ ]* \(config\/routes\.rb:6, reports#\w+\): no reports_controller\.rb in this project$/.test(u)), report.unread.join("\n"));
+  assert.ok(report.unread.every((u) => /^[A-Z]+ \/reports[^ ]* \(config\/routes\.rb:6, reports#\w+\): no app\/controllers\/reports_controller\.rb declaring its controller in the app this routes file belongs to$/.test(u)), report.unread.join("\n"));
   const { failures, advisories } = run(RAILS_APP, authenticationFailures);
   assert.deepEqual(failures, []);
-  assert.match(advisories[0], /^authentication: Rails routing is not read for 7 route\(s\) or route declaration\(s\), so they were not checked — GET \/reports \(config\/routes\.rb:6, reports#index\): no reports_controller\.rb/);
+  assert.match(advisories[0], /^authentication: Rails routing is not read for 7 route\(s\) or route declaration\(s\), so they were not checked — GET \/reports \(config\/routes\.rb:6, reports#index\): no app\/controllers\/reports_controller\.rb/);
   assert.match(advisories[1], /^authentication: the only routes identified are exempt by name/);
 });
 

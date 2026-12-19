@@ -444,8 +444,10 @@ A Rails route is read from `config/routes.rb` and the files it draws from `confi
 `resources` and `resource` with `only:`/`except:`, nested resources, `member`, `collection`, the
 verbs with `to:` or `=>`, `match ... via:`, `root`, `namespace`, `scope` (`module:`, `path:`,
 `controller:`), `controller`, `concern`/`concerns:`, `with_options` and `draw`. Routes added with `Rails.application.routes.append` or `prepend`, in an initializer say, are read too.
-Each route is followed to the controller file Rails would load
-(`app/controllers/admin/users_controller.rb` for `admin/users#index`). Its action is a public method,
+Each route is followed to the controller file Rails would load, in the app its routes file belongs
+to (`app/controllers/admin/users_controller.rb` for `admin/users#index`); a controller of the same
+name elsewhere, in an engine or under `lib/`, is not it, and a route with none in its own app is not
+checked. Its action is a public method,
 one made by `alias` or `alias_method`, or a view template found under the controller path of any class
 in its chain (`admin/pages`, `admin/base`, `application`), which Rails renders without running a method
 that is not public. An action with none of these is a 404, so not a route, unless the controller
@@ -462,15 +464,20 @@ renders 401 or 403, or `head`s one, and that refusal is guarded by a check that 
 a sign-in or credential check, read as a handler's guard is read. That is the caller (`current_user`,
 a session key that names the user), a signature or secret verified, a raising call named for
 verifying a credential (`verify_signature!`, `secure_compare!`, not a bare `verify!`), or a record
-found from the `Authorization` header or a cookie read through `cookies.signed` or
-`cookies.encrypted` (a cookie is sealed by how it is read, never by its name). `refuse unless check`,
+found from the `Authorization` header or a cookie read through `cookies.signed`,
+`cookies.encrypted` or `cookies.signed_or_encrypted`, on `cookies` or `request.cookie_jar` (a cookie
+is sealed by how it is read, never by its name). `refuse unless check`,
 `check || refuse`, and `return if check` before the refusal are all read as that guard; a condition
 about the request (`unless request.get?`) is not one. The check is read through the values assigned
-before it, what the controller's methods assign to an instance variable it reads (an earlier callback
-may fill `@current_user`), and the project methods it calls, four steps and sixteen methods deep; a
-check with more left to read at that depth is not proven. It earns nothing when any of that reads request input
-other than a credential: parameters, `request.params`, a header other than `Authorization`,
-`request.env`, or a cookie that is not signed or encrypted. `session[:user_id] || params[:user_id]`
+before it, what the controller's methods and its callbacks written as lambdas or blocks assign to an
+instance variable it reads (an earlier callback may fill `@current_user`, as may `self.current_user =`
+for an attribute), and the project methods it calls, four steps and sixteen methods deep; a check with
+more left to read at that depth is not proven, and nor is one that reads a variable the chain sets or
+reads with `instance_variable_set` or `instance_variable_get`, or any variable when one of those is
+given a name that is not written out. It earns nothing when any of that reads request input
+other than a credential: parameters (`params`, `request.params`, `request.parameters`,
+`request.GET`, `request.POST`, the query string), a header other than `Authorization`, `request.env`,
+or any other cookie read. `session[:user_id] || params[:user_id]`
 lets the caller choose, and so does a remember-me lookup on a plain cookie,
 `User.find_by(auth_token: cookies[:auth_token])`, whatever the column is called. A method whose own
 `rescue` clause neither refuses nor raises again refuses nobody.
