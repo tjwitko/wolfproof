@@ -414,7 +414,8 @@ So that a clean verdict is read for what it is:
 - **Blocking infrastructure policy beyond Terraform on AWS and Kubernetes.** Other clouds and
   formats get advisories only.
 - **Helm templates, until rendered.** The manifest checks skip a file with an unquoted `{{ … }}`
-  where YAML expects a value, and name it; run `helm template` and gate the output.
+  where YAML expects a value, and name it; run `helm template` and gate the output. An ERB file that
+  is not YAML until rendered is skipped and named the same way; render it with `erb`.
 - **Files the secret scan does not read.** Third-party trees, images, fonts, Office files, PDFs,
   `.exe`, gems, rule files, archives, and anything else it takes for a binary file. In
   [factory mode](docs/factory-mode.md#where-the-checks-do-not-look) a change that writes one of these
