@@ -1967,6 +1967,11 @@ function judgeAction(ctx, chain, action) {
       continue;
     }
     const by = entry.stmt ? `${entry.stmt.call.name} ${verdict.reason}` : verdict.reason;
+    // An around callback runs the action where it yields, after any refusal that does not return.
+    if (entry.stmt && /^around_/.test(entry.stmt.call.name) && entry.cb) {
+      const body = entry.cb.name ? chain.defs.find((d) => d.name === entry.cb.name)?.body : entry.cb.body;
+      if (body && !aroundHoldsBack(body)) { maybe ||= `${by} may run the action after it refuses (a \`yield\` past a refusal that does not return)`; continue; }
+    }
     // Run only for a caller it has identified, a guard never refuses an unknown one, whichever actions
     // it runs for and whether or not it is skipped.
     if (entry.cond && entry.cb && onlyIdentified(entry.cond)) continue;
@@ -1978,6 +1983,60 @@ function judgeAction(ctx, chain, action) {
     return { reason: entry.stmt && entry.stmt.owner && !verdict.reason.includes(" in ") ? `${by} in ${entry.stmt.owner}` : by };
   }
   return maybe ? { maybe } : null;
+}
+
+/**
+ * Does an around callback keep the action from a caller it refuses? An around callback runs the action
+ * where it yields (`yield`, or `block.call` for its `&block`), whatever it rendered first, so a refusal
+ * that does not return, followed by a yield, lets everyone in. It holds back when every yield comes
+ * after the refusals, each refusal returns or raises (`return redirect_to ... unless current_user`,
+ * `head :unauthorized and return`), or the yield and the refusal sit in the two branches of one
+ * `if`/`unless`, the yield where the condition holds. One that never yields never runs the action.
+ */
+export function aroundHoldsBack(body) {
+  const src = sourceOf(body);
+  const sig = src.masked[0] || "";
+  const amp = /&\s*(\w+)/.exec(sig);
+  // A block or lambda callback's parameters are not kept: any `x.call` in it may run the action.
+  const callee = amp ? amp[1].replace(/[$]/g, "") : /^\s*def\s+callback\s*$/.test(sig) ? "[a-z_]\\w*" : null;
+  const runs = new RegExp(`\\byield\\b${callee ? `|\\b${callee}\\s*(?:&?\\.\\s*(?:call\\b|\\()|\\[)` : ""}`);
+  const first = src.masked.findIndex((l, n) => n > 0 && l.trim());
+  if (first < 0) return true;
+  let last = src.masked.length - 1;
+  while (last > first && !src.masked[last].trim()) last--;
+  const stmts = readStatements(src, first, /^\s*end\b/.test(src.masked[last]) ? last : last + 1);
+  let refused = false; // a refusal has been passed
+  let open = false; // one that went on past itself
+  for (const st of stmts) {
+    const to = st.block ? Math.min(st.block.to + 1, src.masked.length) : st.end + 1;
+    const lines = src.masked.slice(st.line, to);
+    const full = lines.join("\n");
+    const refuses = RAILS_REFUSAL.test(full);
+    const yields = runs.test(full);
+    if (!refuses) {
+      if (yields && (!refused || open)) return false;
+      continue;
+    }
+    if (yields) {
+      // Both in one statement: an if/unless with the yield in one branch and the refusal in the other.
+      if (!st.block || !/^(?:if|unless)$/.test(st.opener || "")) return false;
+      const indent = /^\s*/.exec(src.masked[st.line])[0].length;
+      const inner = src.masked.slice(st.block.from, st.block.to);
+      const at = inner.findIndex((l) => /^\s*(?:else|elsif)\b/.test(l) && /^\s*/.exec(l)[0].length === indent);
+      if (at < 0 || /^\s*elsif\b/.test(inner[at]) || inner.slice(at + 1).some((l) => /^\s*(?:else|elsif)\b/.test(l) && /^\s*/.exec(l)[0].length === indent)) return false;
+      const head = src.masked[st.line];
+      const [held, refusing] = st.opener === "if" ? [[head, ...inner.slice(0, at)], inner.slice(at + 1)] : [inner.slice(at + 1), [head, ...inner.slice(0, at)]];
+      const heldText = held.join("\n").replace(/^\s*if\b/, "");
+      if (RAILS_REFUSAL.test(heldText) || runs.test(refusing.join("\n")) || !RAILS_REFUSAL.test(refusing.join("\n"))) return false;
+      if (open) return false;
+      refused = true;
+      continue;
+    }
+    if (open && yields) return false;
+    refused = true;
+    if (!/(?:^|[\s;(])return\b|\braise\b/.test(full)) open = true;
+  }
+  return true;
 }
 
 /** Does the condition hold only for a caller identified by a sign-in check? */
@@ -2063,7 +2122,9 @@ export function railsRoutes(texts, rels, root) {
   const read = roots.map((f) => readRoutes(files, f.rel));
   for (const r of read) for (const s of r.deviseScopes) ctx.deviseScopes.add(s);
   const out = [];
-  if (read.some((r) => r.routes.length)) ctx.index = indexRuby(files.filter((f) => !roots.includes(f)));
+  // Every Ruby file is indexed, the routes files too: one that also reopens a controller or reaches
+  // into it (`class PostsController ... skip_before_action`, beside `routes.append`) is read for that.
+  if (read.some((r) => r.routes.length)) ctx.index = indexRuby(files);
   for (const [n, r] of read.entries()) {
     for (const route of r.routes) out.push(...judgeRoute(ctx, route, roots[n].rel));
   }

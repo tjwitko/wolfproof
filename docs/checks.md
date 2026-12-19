@@ -455,7 +455,11 @@ includes a module from outside the project, which may define it: then the route 
 signed in, replayed as Rails runs them: through the class chain and included concerns (an
 `included do` block, a `class_methods` macro such as Rails 8's `allow_unauthenticated_access`),
 `only:` and `except:`, a callback added again replacing the earlier one, and `skip_before_action`
-taking it away for the actions it names. A library guard counts by its name: Devise's
+taking it away for the actions it names. An `around_action` counts only when the action cannot run past
+its refusal: it runs where the callback yields (`yield`, `block.call`), so a refusal must return or
+raise before a later yield, or sit in the other branch of the `if` the yield is in; otherwise the
+route is not checked. Every Ruby file is read for what it does to a controller, a file that also
+declares routes (`Rails.application.routes.append`) included. A library guard counts by its name: Devise's
 `authenticate_<scope>!` for a scope `devise_for` declares, Doorkeeper's `doorkeeper_authorize!`,
 Clearance's `require_login`, `http_basic_authenticate_with`, and
 `authenticate_or_request_with_http_basic` or `_token`. A callback the project defines earns nothing

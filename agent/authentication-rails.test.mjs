@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { checkAuthentication, authenticationFailures } from "./authentication.mjs";
-import { readRoutes, maskRuby, parseOptions, readStatements, sourceOf, railsRoutes } from "./authentication-rails.mjs";
+import { readRoutes, maskRuby, parseOptions, readStatements, sourceOf, railsRoutes, aroundHoldsBack } from "./authentication-rails.mjs";
 
 function run(files, fn) {
   const dir = mkdtempSync(path.join(tmpdir(), "auth-rails-"));
@@ -1137,6 +1137,68 @@ test("rails: a session key is read through what the chain writes to it", () => {
   for (const write of ["    session[:user_id] = params[:uid]", "    session['user_id'] ||= request.headers['X-User']", "    session[key] = params[:v]", "    session.update(user_id: params[:uid])"]) {
     assert.deepEqual(m(write), ["U", "U"], write);
   }
+});
+
+test("rails: a file that declares routes is read as Ruby too, for what it does to a controller", () => {
+  const guarded = ctrl("PostsController", `  before_action :require_login\n\n  def require_login\n    redirect_to login_path unless current_user\n  end\n${actions("index")}`);
+  const files = (more) => ({
+    "config/routes.rb": draw("  get 'home', to: 'home#show'"),
+    "app/controllers/application_controller.rb": APP,
+    "app/controllers/posts_controller.rb": guarded,
+    "config/initializers/extra.rb": `Rails.application.routes.append do\n  resources :posts, only: [:index]\nend\n${more}`,
+  });
+  const posts = (f) => railsRoutes(Object.values(f), Object.keys(f), "").filter((r) => r.route === "/posts").map((r) => (r.auth ? "P" : r.unresolved ? "U" : "O"));
+  assert.deepEqual(posts(files("")), ["P"]);
+  assert.deepEqual(posts(files("class PostsController\n  skip_before_action :require_login\nend\n")), ["O"]);
+  for (const more of ["PostsController.class_eval { skip_before_action :require_login }\n", "Rails.application.config.to_prepare { PostsController.skip_before_action :require_login }\n"]) {
+    assert.deepEqual(posts(files(more)), ["U"], more);
+  }
+});
+
+test("rails: an around callback counts only when the action cannot run past its refusal", () => {
+  const m = (body, add = "around_action :require_login") => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  ${add}\n\n  def require_login${body}\n  end\n${actions("index", "show")}`) });
+  for (const body of [
+    "\n    redirect_to '/login' unless current_user\n    yield",
+    "(&block)\n    redirect_to '/login' unless current_user\n    block.call",
+    "(&blk)\n    head :unauthorized unless current_user\n    blk.()",
+    "\n    yield\n    redirect_to '/login' unless current_user",
+    "\n    unless current_user\n      redirect_to '/login'\n    end\n    yield",
+    "\n    Time.use_zone('UTC') { yield }\n    redirect_to '/login' unless current_user",
+  ]) assert.deepEqual(m(body), ["U", "U"], body);
+  for (const body of [
+    "\n    if current_user\n      yield\n    else\n      redirect_to '/login'\n    end",
+    "\n    unless current_user\n      redirect_to '/login'\n    else\n      yield\n    end",
+    "\n    return redirect_to('/login') unless current_user\n    yield",
+    "\n    head(:unauthorized) and return unless current_user\n    yield",
+    "\n    raise ActionController::NotAuthorized unless current_user\n    yield",
+    "\n    unless current_user\n      redirect_to '/login'\n      return\n    end\n    Time.use_zone('UTC') { yield }",
+    "(&block)\n    return head(:unauthorized) unless current_user\n    block.call",
+  ]) assert.deepEqual(m(body), ["P", "P"], body);
+  // Refusing only the caller it identified, the guard is pointed the other way: open.
+  assert.deepEqual(m("\n    if current_user\n      redirect_to '/login'\n    else\n      yield\n    end"), ["O", "O"]);
+  // A block callback: any `x.call` in it may run the action.
+  assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  around_action do |c, action|\n    redirect_to '/login' unless current_user\n    action.call\n  end\n${actions("index", "show")}`) }), ["U", "U"]);
+  assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  around_action do |c, action|\n    next redirect_to('/login') unless current_user\n    action.call\n  end\n${actions("index", "show")}`) }), ["U", "U"]);
+  // Under a condition of its own, an around callback is held to the same.
+  assert.deepEqual(m("\n    redirect_to '/login'\n    yield", "around_action :require_login, unless: :user_signed_in?"), ["U", "U"]);
+  assert.deepEqual(m("\n    redirect_to '/login'", "around_action :require_login, unless: :user_signed_in?"), ["P", "P"]);
+  // A before_action is not held to it: Rails halts the chain once it has redirected.
+  assert.deepEqual(m("\n    redirect_to '/login' unless current_user", "before_action :require_login"), ["P", "P"]);
+});
+
+test("rails: what an around callback runs is read statement by statement", () => {
+  const def = (body, sig = "") => `def guard${sig}\n${body}\nend`;
+  assert.equal(aroundHoldsBack(def("  redirect_to '/l' unless current_user")), true);
+  assert.equal(aroundHoldsBack(def("  yield\n  return redirect_to('/l') unless current_user")), false);
+  assert.equal(aroundHoldsBack(def("  log\n  return redirect_to('/l') unless current_user\n  yield")), true);
+  assert.equal(aroundHoldsBack(def("  if current_user\n    yield\n  else\n    redirect_to '/l'\n  end")), true);
+  assert.equal(aroundHoldsBack(def("  if current_user\n    yield\n    redirect_to '/x'\n  else\n    redirect_to '/l'\n  end")), false);
+  assert.equal(aroundHoldsBack(def("  if current_user\n    yield\n  else\n    redirect_to '/l'\n    yield\n  end")), false);
+  assert.equal(aroundHoldsBack(def("  if current_user\n    yield\n  else\n    log\n  end")), false);
+  assert.equal(aroundHoldsBack(def("  if current_user\n    yield\n    redirect_to '/l' if late?\n  end")), false);
+  assert.equal(aroundHoldsBack(def("  if current_user\n    yield\n  elsif admin?\n    yield\n  else\n    redirect_to '/l'\n  end")), false);
+  assert.equal(aroundHoldsBack(def("  redirect_to '/l' unless current_user\n  if current_user\n    yield\n  else\n    redirect_to '/l'\n  end")), false);
+  assert.equal(aroundHoldsBack(def("  case x\n  when 1 then yield\n  else redirect_to '/l'\n  end")), false);
 });
 
 test("rails: a callback object runs code not read here, so no instance variable a guard reads is proven", () => {
