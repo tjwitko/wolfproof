@@ -453,24 +453,45 @@ includes a module from outside the project, which may define it: then the route 
 signed in, replayed as Rails runs them: through the class chain and included concerns (an
 `included do` block, a `class_methods` macro such as Rails 8's `allow_unauthenticated_access`),
 `only:` and `except:`, a callback added again replacing the earlier one, and `skip_before_action`
-taking it away for the actions it names. A callback refuses when it redirects, renders 401 or 403,
-or `head`s one unless the caller is signed in or a credential checks out (a condition about the request,
-such as `unless request.get?`, does not count), or when it is one of:
-Devise's `authenticate_<scope>!` for a scope `devise_for` declares, Doorkeeper's
-`doorkeeper_authorize!`, Clearance's `require_login`, `http_basic_authenticate_with`,
-`authenticate_or_request_with_http_basic` or `_token`, and a check that raises, not rescued, whose
-name says it verifies a credential (`secure_compare!`, `verify_signature!`, and a bare `verify!` in a
-callback named for checking one). A method named for verifying a credential (`verify_api_token!`) is
-read like any other, and counts when it raises through a call that decodes or verifies (`decode!`,
-`verify!`), not a finder such as `find_by!`. A method whose own `rescue` clause neither refuses nor
-raises again refuses nobody. A captcha check is not a sign-in check, and neither is one that takes
-the user from the session or from the request (`session[:user_id] || params[:user_id]`). An action that refuses only under a condition (`head :forbidden if
-...`) still serves when the condition is false, so it is a route. A route inside a Devise `authenticate :user do` block in the routes is protected.
+taking it away for the actions it names. A library guard counts by its name: Devise's
+`authenticate_<scope>!` for a scope `devise_for` declares, Doorkeeper's `doorkeeper_authorize!`,
+Clearance's `require_login`, `http_basic_authenticate_with`, and
+`authenticate_or_request_with_http_basic` or `_token`. A callback the project defines earns nothing
+by its name (`authenticate`, `require_login`, `verify_api_token!`): it counts when it redirects,
+renders 401 or 403, or `head`s one, and that refusal is guarded by a check that is, by its structure,
+a sign-in or credential check, read as a handler's guard is read. That is the caller (`current_user`,
+a session key that names the user), a signature or secret verified, a raising call named for
+verifying a credential (`verify_signature!`, `secure_compare!`, not a bare `verify!`), or a record
+found from the `Authorization` header or a signed or encrypted cookie. `refuse unless check`,
+`check || refuse`, and `return if check` before the refusal are all read as that guard; a condition
+about the request (`unless request.get?`) is not one. The check is read through the values assigned
+before it and the project methods it calls, and earns nothing when any of that reads request input
+other than a credential: parameters, `request.params`, a header other than `Authorization`,
+`request.env`, or a cookie that is not signed or encrypted. `session[:user_id] || params[:user_id]`
+lets the caller choose, and so does a remember-me lookup on a plain cookie,
+`User.find_by(auth_token: cookies[:auth_token])`, whatever the column is called. A method whose own
+`rescue` clause neither refuses nor raises again refuses nobody.
+
+A callback that refuses access (a redirect, 401 or 403, HTTP authentication, or a raise of anything
+but a not-found or bad-request error) under a condition this check cannot prove is about the caller
+is not checked, not open, and its line names what the condition rests on when that is request input.
+Open is kept for a callback that refuses no unknown caller: one with no refusal in it, one whose
+refusal says there is no such thing (a 404 for a record not found, a 410), one that refuses only a
+caller it has identified (`redirect_to root_path if signed_in?`), and one added only for a signed-in
+caller (`before_action :require_functional!, if: :user_signed_in?`). An action that refuses only under a
+condition (`head :forbidden if ...`) still serves when the condition is false, so it is a route. A route inside a Devise `authenticate :user do` block in the routes is protected.
 A routing constraint written as a hash or a regular expression is read through; a constraint that may
 decide who reaches a route is not. A redirect route runs no controller and is left out.
 
 Reported as not checked, each route by name with the reason: a controller whose class chain leaves
-the project, a guard that runs or is skipped under `if:` or `unless:` (Devise's
+the project, a controller whose constant other code uses outside its own body, in any file (a call
+on it such as `PostsController.alias_method`, `X = PostsController`, or passing it as a value, as in
+`[PostsController].each`), together with its subclasses, unless the use is one of the class methods
+that only read it (`renderer`, `helpers`, `controller_path`, `action_methods`, `render`); every
+controller, when code anywhere mentions `_process_action_callbacks` or `__callbacks`, or
+`set_callback` or `reset_callbacks` other than for a chain named by a literal symbol other than
+`:process_action` (`set_callback :handle, ...` in a class of the project's own); a callback that
+refuses under a condition not proven about the caller, as above; a guard that runs or is skipped under `if:` or `unless:` (Devise's
 `unless: :devise_controller?` is read as no condition, since it holds in every project controller),
 an `only:` the check cannot read (a list in a constant, or options passed in a splat such as
 `**GUARD`), a file with a string or other literal that does not close (what follows it was not read),

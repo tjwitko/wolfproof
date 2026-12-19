@@ -2214,16 +2214,24 @@ through the class chain, concerns, `only:`/`except:` and `skip_before_action` (t
 not-checked advisory can now exit 1**, with each open route named with its `controller#action`. What
 the project's code does not decide (a library's controller, a guard under an `if:` condition, an
 action that begins with Pundit's `authorize`, a mounted engine) stays in the `auth-rails-unread`
-advisory, now one entry per route with the reason, where it was one per file. On the calibration
-projects: RailsGoat goes from the advisory to 49 routes, 17 open (its password-reset, sign-up and
-tutorial pages, and the two mobile API reads), 3 exempt and none not checked. rubygems.org goes to 194
-routes, 78 open (the public gem API, search, and the sign-up and password flows among them) and 24 not
-checked: 11 in its controller that inherits Clearance's, 8 engines and `mount_avo`, 4 under a condition,
-and one that begins with `authorize`. Mastodon goes from 4 routes to 311, 33 open (30 Rails routes: its public pages,
-`.well-known` endpoints and the instance API; 3 in its streaming server, as before), 3 exempt with
-its `/health`, and 368 not checked: 206 actions that begin with
-`authorize`, 152 whose sign-in guard runs only under a setting such as
-`disallow_unauthenticated_api_access?`, and ten others. All three still block.
+advisory, now one entry per route with the reason, where it was one per file. So does a callback
+that refuses only under a condition this check cannot prove is about the caller: a project's own
+callback counts only when its refusal is guarded by a sign-in or credential check, never by its name,
+and not when the check rests on a parameter, a header other than `Authorization`, or a cookie that is
+not signed or encrypted. On the calibration projects: RailsGoat goes from the advisory to 19 routes,
+17 open (its password-reset, sign-up and tutorial pages, and the two mobile API reads), 3 exempt, and
+30 not checked, because its sign-in check also accepts an unsigned `auth_token` cookie. rubygems.org
+goes to 175 routes, 61 open (the public gem API and the sign-up and password flows among them) and 43
+not checked: 11 in its controller that inherits Clearance's, 8 engines and `mount_avo`, 10 pages
+whose pagination check redirects on a parameter, 9 email-confirmation, WebAuthn, MFA and
+dashboard steps, 3 webhook and token-exchange endpoints whose signature or token check is not one
+this check reads, one that begins with `authorize`, and one under a condition. Mastodon goes from 4
+routes to 293, 26 open (23 Rails routes: its public pages, `.well-known` endpoints and the instance
+API; 3 in its streaming server, as before), 3 exempt with its `/health`, and 386 not checked: 198
+actions that begin with `authorize`, 128 whose sign-in guard runs or is skipped only under a setting
+such as `disallow_unauthenticated_api_access?`, 31 behind its redirect of anonymous callers to
+permalinks, 9 ActivityPub inbox and FASP endpoints whose signature check is not one this check
+reads, and 20 others. All three still block.
 
 ## Keeping current
 

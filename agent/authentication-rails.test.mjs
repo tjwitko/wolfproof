@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { checkAuthentication, authenticationFailures } from "./authentication.mjs";
-import { readRoutes, maskRuby, parseOptions, readStatements, sourceOf } from "./authentication-rails.mjs";
+import { readRoutes, maskRuby, parseOptions, readStatements, sourceOf, railsRoutes } from "./authentication-rails.mjs";
 
 function run(files, fn) {
   const dir = mkdtempSync(path.join(tmpdir(), "auth-rails-"));
@@ -37,6 +37,17 @@ const judged = (files) => {
     exempt: report.exempt,
     report,
   };
+};
+
+// Each declared route in order: P protected, O open, U not checked, - neither.
+const marks = (files) => {
+  const { report, unread } = judged(files);
+  const by = new Map(report.routes.map((r) => [`${r.method} ${r.route}`, r.protectedBy ? "P" : "O"]));
+  for (const u of unread) {
+    const m = /^(\S+) (\S+) \(/.exec(u);
+    if (m) by.set(`${m[1]} ${m[2]}`, "U");
+  }
+  return declared(files).map((d) => by.get(d.split(" ").slice(0, 2).join(" ")) ?? "-");
 };
 
 const APP = "class ApplicationController < ActionController::Base\nend\n";
@@ -310,6 +321,10 @@ test("rails: Rails 8's generated Authentication concern, with allow_unauthentica
       "      Current.session ||= find_session_by_cookie",
       "    end",
       "",
+      "    def find_session_by_cookie",
+      "      Session.find_by(id: cookies.signed[:session_id]) if cookies.signed[:session_id]",
+      "    end",
+      "",
       "    def request_authentication",
       "      session[:return_to_after_authenticating] = request.url",
       "      redirect_to new_session_path",
@@ -338,6 +353,21 @@ test("rails: Clearance's redirect unless signed in counts; the same callback und
   const odd = judged({ ...app, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :redirect_to_signin, unless: :beta?\n${actions("index")}`) });
   assert.deepEqual(odd.routes, []);
   assert.match(odd.unread[0], /^GET \/notes \(config\/routes\.rb:2, notes#index\): before_action `redirect_to_signin` unless: :beta\? in NotesController refuses only under a condition this check does not evaluate$/);
+  // Whatever the callback is called: a refusal under a condition not proven about the caller is not
+  // open either.
+  const bounce = judged({ ...app, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :bounce, if: :closed?
+${actions("index")}
+
+  private
+
+  def bounce
+    redirect_to root_path
+  end`) });
+  assert.deepEqual(bounce.routes, []);
+  assert.match(bounce.unread[0], /before_action `bounce` if: :closed\? in NotesController refuses only under a condition this check does not evaluate$/);
+  const preview = judged({ ...app, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :redirect_to_signin, unless: -> { params[:preview] }
+${actions("index")}`) });
+  assert.match(preview.unread[0], /refuses, on a condition that rests on `params\[:preview\]`, request input that is not a credential$/);
 });
 
 test("rails: a guard under if:, or skipped under one, is not checked; unless: :devise_controller? is the guard as written", () => {
@@ -421,24 +451,28 @@ test("rails: lambdas, HTTP authentication, http_basic_authenticate_with, a raisi
     ["  before_action :api_token\n\n  def api_token\n    authenticate_or_request_with_http_token do |token, _|\n      ApiKey.exists?(token: token)\n    end\n  end", ["P", "P"]],
     ["  http_basic_authenticate_with name: 'a', password: ENV['P'], except: :index", ["O", "P"]],
     ["  before_action :verify_hook\n\n  def verify_hook\n    Rotator.new(ENV.fetch('HOOK_ID')).secure_compare!(params[:hook_id])\n  end", ["P", "P"]],
+    // `return if C` then a refusal is read as `unless C ... refuse`, credited when C is a credential
+    // check by its structure: a signature verified, not a predicate the project names valid_signature?.
     [
-      "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    body = request.body.read\n    return if key.valid_signature?(sig, body)\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
+      "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    return if verify_signature(sig, request.raw_post)\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
       ["P", "P"],
     ],
-    ["  before_action :check_beta\n\n  def check_beta\n    return if beta?\n    render plain: 'no', status: :forbidden\n  end", ["O", "O"]],
+    [
+      "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    body = request.body.read\n    return if key.valid_signature?(sig, body)\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
+      ["U", "U"],
+    ],
+    ["  before_action :check_beta\n\n  def check_beta\n    return if beta?\n    render plain: 'no', status: :forbidden\n  end", ["U", "U"]],
     // with_options hands its only: to each callback inside it.
     ["  with_options only: :show do\n    before_action :set_role\n    before_action :verify_access\n  end\n\n  def set_role\n    @role = Role.find(params[:id])\n  end\n\n  def verify_access\n    @role.policy.verify_access_token!(@jwt)\n  end", ["O", "P"]],
-    // A bang method named for verifying a credential raises when it fails.
-    ["  before_action :verify_webhook_signature!\n\n  def verify_webhook_signature!\n    Webhook.decode!(request.raw_post, ENV.fetch('HOOK_KEY'))\n  end", ["P", "P"]],
-    // The same body under a name that says nothing about a credential is not credited.
+    // A callback's name earns nothing: what it runs is judged, and `decode!` is not a credential check.
+    ["  before_action :verify_webhook_signature!\n\n  def verify_webhook_signature!\n    Webhook.decode!(request.raw_post, ENV.fetch('HOOK_KEY'))\n  end", ["O", "O"]],
     ["  before_action :load_payload!\n\n  def load_payload!\n    Webhook.decode!(request.raw_post, ENV.fetch('HOOK_KEY'))\n  end", ["O", "O"]],
     // A bare return ahead of the check lets those requests through to the action.
-    ["  before_action :authenticate_user\n\n  def authenticate_user\n    return if request.format.json?\n    redirect_to login_path unless current_user\n  end", ["O", "O"]],
+    ["  before_action :authenticate_user\n\n  def authenticate_user\n    return if request.format.json?\n    redirect_to login_path unless current_user\n  end", ["U", "U"]],
     ["  before_action :authenticate_user\n\n  def authenticate_user\n    redirect_to login_path unless current_user\n  end", ["P", "P"]],
   ];
   for (const [body, want] of cases) {
-    const { routes } = judged({ ...base, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
-    assert.deepEqual(routes.map((r) => r[0]), want, body);
+    assert.deepEqual(marks({ ...base, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) }), want, body);
   }
 });
 
@@ -516,17 +550,16 @@ test("rails: a bang method that verifies something other than a credential is no
   const cases = [
     ["  before_action :load_order\n\n  def load_order\n    @order = Order.find(params[:id])\n    @order.verify_stock!(1)\n  end", ["O", "O"]],
     ["  before_action :check_token\n\n  def check_token\n    @user.verify_email!(params[:token])\n  end", ["O", "O"]],
-    // A bare verify! counts only in a callback named for checking a credential.
+    // A bare verify! counts under no name: what it verifies is not read.
     ["  before_action :load_payload\n\n  def load_payload\n    @jwt.verify!(keys)\n  end", ["O", "O"]],
-    ["  before_action :verify_signature\n\n  def verify_signature\n    @jwt.verify!(keys)\n  end", ["P", "P"]],
+    ["  before_action :verify_signature\n\n  def verify_signature\n    @jwt.verify!(keys)\n  end", ["O", "O"]],
     // After `return if <check>`, a refusal that is itself conditional refuses only some callers.
-    ["  before_action :verify_signature\n\n  def verify_signature\n    return if valid_signature?\n    head :unauthorized if request.post?\n  end", ["O", "O"]],
+    ["  before_action :verify_signature\n\n  def verify_signature\n    return if current_user\n    head :unauthorized if request.post?\n  end", ["U", "U"]],
     // Rescued, a raising check refuses nobody.
     ["  before_action :verify_signature\n\n  def verify_signature\n    Webhook.verify_signature!(request.raw_post) rescue nil\n  end", ["O", "O"]],
   ];
   for (const [body, want] of cases) {
-    const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
-    assert.deepEqual(routes.map((r) => r[0]), want, body);
+    assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) }), want, body);
   }
   const { report } = judged({
     ...PLAIN,
@@ -547,15 +580,14 @@ test("rails: an action that refuses only under a condition serves its template o
   }
 });
 
-test("rails: a guard that refuses under a condition about the request, not the caller, is no guard", () => {
+test("rails: a guard that refuses under a condition about the request, not the caller, is not checked", () => {
   const cases = [
     "  before_action :require_login\n\n  def require_login\n    redirect_to login_path unless request.get?\n  end",
     "  before_action :authenticate\n\n  def authenticate\n    return if request.get?\n    head :unauthorized\n  end",
     "  before_action :authenticate\n\n  def authenticate\n    request.format.json? || redirect_to(login_path)\n  end",
   ];
   for (const body of cases) {
-    const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
-    assert.deepEqual(routes.map((r) => r[0]), ["O", "O"], body);
+    assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) }), ["U", "U"], body);
   }
 });
 
@@ -596,7 +628,9 @@ test("rails: a skip this check cannot read leaves the guard not checked, not cre
   for (const [line, extra] of cases) {
     const { routes, unread } = judged({ ...DEVISE_APP, ...extra, "app/controllers/notes_controller.rb": ctrl("NotesController", `${line}\n${actions("index", "show")}`) });
     assert.ok(!routes.includes("P GET /notes notes#index"), `${line || JSON.stringify(extra)}: ${routes}`);
-    assert.ok(unread.some((u) => /^GET \/notes \(config\/routes\.rb:3, notes#index\): .*which this check does not read/.test(u)), `${line || JSON.stringify(extra)}: ${unread.join("\n")}`);
+    // A skip on the class from outside makes the whole class not checked, as any use of it there does.
+    const why = extra["config/initializers/public.rb"]?.includes("NotesController.") ? /NotesController is used outside its own body at `NotesController\.\w+/ : /which this check does not read/;
+    assert.ok(unread.some((u) => /^GET \/notes \(config\/routes\.rb:3, notes#index\): /.test(u) && why.test(u)), `${line || JSON.stringify(extra)}: ${unread.join("\n")}`);
   }
   // A skip of something else, written the same way, takes nothing away from the guard.
   const other = judged({ ...DEVISE_APP, "app/controllers/notes_controller.rb": ctrl("NotesController", `  send(:helper_method, :x)\n${actions("index")}`) });
@@ -627,22 +661,24 @@ test("rails: routes appended or prepended in an initializer are read", () => {
 test("rails: a callback named for verifying a token is judged by its body, not credited by its name", () => {
   const cases = [
     ["  before_action :verify_api_token!\n\n  def verify_api_token!(opts = {})\n    @x = 1\n  end", ["O", "O"]],
-    ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    raise 'x' if Rails.env.test?\n  end", ["O", "O"]],
+    ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    raise 'x' if Rails.env.test?\n  end", ["U", "U"]],
     ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    @post = Post.find_by!(id: params[:id])\n  end", ["O", "O"]],
-    ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    ApiToken.verify!(request.headers['X-Token'])\n  end", ["P", "P"]],
+    // A bare `verify!` says nothing about what it verifies, under any callback name.
+    ["  before_action :verify_api_token!\n\n  def verify_api_token!\n    ApiToken.verify!(request.headers['X-Token'])\n  end", ["O", "O"]],
     // A rescue clause that answers nothing lets every request through.
     ["  before_action :verify_signature\n\n  def verify_signature\n    Hooks.verify_webhook_signature!(request.raw_post)\n  rescue Hooks::Error\n    logger.warn 'bad'\n  end", ["O", "O"]],
     ["  before_action :verify_signature\n\n  def verify_signature\n    Hooks.verify_webhook_signature!(request.raw_post)\n  rescue Hooks::Error\n    head :unauthorized\n  end", ["P", "P"]],
-    // A rescue clause that calls a method answering 401 in every format refuses.
-    ["  before_action :require_authentication\n\n  def require_authentication\n    validate_signature!\n  rescue Error => e\n    authentication_error\n  end\n\n  def authentication_error\n    respond_to do |format|\n      format.json { head 401 }\n    end\n  end\n\n  def validate_signature!\n    Linzer.verify!(request.rack_request)\n  end", ["P", "P"]],
+    // A rescue clause that calls a method answering 401 in every format refuses, when what raises is
+    // a credential check: `verify_request_signature!`, not a project method's bare `verify!`.
+    ["  before_action :require_authentication\n\n  def require_authentication\n    validate_signature!\n  rescue Error => e\n    authentication_error\n  end\n\n  def authentication_error\n    respond_to do |format|\n      format.json { head 401 }\n    end\n  end\n\n  def validate_signature!\n    Signer.verify_request_signature!(request.rack_request)\n  end", ["P", "P"]],
+    ["  before_action :require_authentication\n\n  def require_authentication\n    validate_signature!\n  rescue Error => e\n    authentication_error\n  end\n\n  def authentication_error\n    respond_to do |format|\n      format.json { head 401 }\n    end\n  end\n\n  def validate_signature!\n    Linzer.verify!(request.rack_request)\n  end", ["U", "U"]],
     // A captcha proves a person, not who they are.
-    ["  before_action :verify_captcha_token\n\n  def verify_captcha_token\n    head :forbidden unless valid_captcha_token?(params[:token])\n  end", ["O", "O"]],
+    ["  before_action :verify_captcha_token\n\n  def verify_captcha_token\n    head :forbidden unless valid_captcha_token?(params[:token])\n  end", ["U", "U"]],
     // The session, or anything the request says: anyone can say it.
-    ["  before_action :require_login\n\n  def require_login\n    @user = User.find_by(id: session[:user_id] || params[:user_id])\n    redirect_to login_path unless @user\n  end", ["O", "O"]],
+    ["  before_action :require_login\n\n  def require_login\n    @user = User.find_by(id: session[:user_id] || params[:user_id])\n    redirect_to login_path unless @user\n  end", ["U", "U"]],
   ];
   for (const [body, want] of cases) {
-    const { routes } = judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
-    assert.deepEqual(routes.map((r) => r[0]), want, body);
+    assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) }), want, body);
   }
 });
 
@@ -704,7 +740,7 @@ test("rails: a skip from outside a class, on a receiver that is not its name, le
 // --- options and text this check cannot see ----------------------------------------------------------
 
 test("rails: a guard whose only:/except: comes in a splat is not credited for every action", () => {
-  for (const line of ["  GUARD = { only: :index }.freeze\n  before_action :authenticate_user!, **GUARD", "  before_action :authenticate_user!, *GUARD_ARGS"]) {
+  for (const line of ["  GUARD = { only: :index }.freeze\n  before_action :authenticate_user!, **GUARD", "  before_action :authenticate_user!, *GUARD_ARGS", "  GUARD = { only: :index }.freeze\n  http_basic_authenticate_with name: 'a', password: ENV['P'], **GUARD"]) {
     const { routes, unread } = judged({ ...DEVISE_APP, "app/controllers/application_controller.rb": APP, "app/controllers/notes_controller.rb": ctrl("NotesController", `${line}\n${actions("index", "show")}`) });
     assert.ok(!routes.some((r) => r.startsWith("P")), `${line}: ${routes}`);
     assert.ok(unread.some((u) => /notes#show\): .*an `only:`\/`except:` this check does not read/.test(u)), `${line}: ${unread.join("\n")}`);
@@ -744,4 +780,186 @@ test("rails: a controller with a string that never closes is not read past it, a
   });
   assert.deepEqual(routes, []);
   assert.ok(unread.some((u) => /notes#index\): .*a string or literal that does not close/.test(u)), unread.join("\n"));
+});
+
+// --- what other code may do to a controller ---------------------------------------------------------
+
+test("rails: a controller whose constant is used outside its own body is not checked, and nor are its subclasses", () => {
+  const app = {
+    ...DEVISE_APP,
+    "config/routes.rb": draw("  devise_for :users\n  resources :notes, only: :index\n  resources :pages, only: :index"),
+    "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index")),
+    "app/controllers/pages_controller.rb": ctrl("PagesController", actions("index"), "NotesController"),
+  };
+  const outside = [
+    ["config/initializers/x.rb", "X = NotesController\nX.skip_before_action :authenticate_user!\n"],
+    ["config/initializers/x.rb", "[NotesController].each { |c| c.skip_before_action :authenticate_user! }\n"],
+    ["config/initializers/x.rb", "klass = NotesController\n"],
+    ["lib/patch.rb", "NotesController.alias_method :index, :show\n"],
+    ["lib/patch.rb", "NotesController.define_method(:index) { render plain: 'x' }\n"],
+    ["lib/patch.rb", "NotesController.instance_variable_set(:@x, 1)\n"],
+    ["lib/patch.rb", "module Patch\n  def self.apply = ::NotesController.prepend(self)\nend\n"],
+    // A constant inside it is a use of it too.
+    ["lib/limits.rb", "class Limits\n  MAX = NotesController::PER_PAGE\nend\n"],
+    // In its own file, but outside its body.
+    ["app/controllers/notes_controller.rb", `${ctrl("NotesController", actions("index"))}NotesController.skip_before_action :authenticate_user!\n`],
+  ];
+  for (const [rel, text] of outside) {
+    const { routes, unread } = judged({ ...app, [rel]: text });
+    assert.deepEqual(routes, [], text);
+    for (const path of ["notes", "pages"]) {
+      assert.ok(unread.some((u) => new RegExp(`^GET /${path} .*NotesController is used outside its own body at .*by code that may change it, so what runs before its actions is not known here$`).test(u)), `${text}\n${unread.join("\n")}`);
+    }
+  }
+  // Read-only class methods, a reopening, a subclass line, a comment and a test change nothing.
+  const fine = [
+    ["lib/mailer.rb", "class Mailer\n  def body = NotesController.renderer.render(plain: 'x')\nend\n"],
+    ["lib/mailer.rb", "class Mailer\n  def path = NotesController.controller_path\n  def h = NotesController.helpers.number_to_currency(1)\nend\n"],
+    ["app/controllers/notes_extra.rb", "class NotesController\n  def extra = 1\nend\n"],
+    // Its own body may name it.
+    ["app/controllers/notes_controller.rb", ctrl("NotesController", `  PER_PAGE = 10\n\n  def index\n    render plain: NotesController::PER_PAGE.to_s\n  end`)],
+    ["lib/x.rb", "# NotesController.skip_before_action :authenticate_user! is how not to do it\nmodule X; end\n"],
+    ["spec/controllers/notes_controller_spec.rb", "RSpec.describe NotesController do\n  before { NotesController.skip_before_action :authenticate_user! }\nend\n"],
+    ["test/controllers/notes_controller_test.rb", "class NotesControllerTest < ActionDispatch::IntegrationTest\n  X = NotesController\nend\n"],
+  ];
+  for (const [rel, text] of fine) {
+    const { routes } = judged({ ...app, [rel]: text });
+    assert.deepEqual(routes, ["P GET /notes notes#index", "P GET /pages pages#index"], text);
+  }
+  // Used outside, the subclass alone: its parent is still checked.
+  const sub = judged({ ...app, "lib/patch.rb": "PagesController.class_eval { skip_before_action :authenticate_user! }\n" });
+  assert.deepEqual(sub.routes, ["P GET /notes notes#index"]);
+});
+
+test("rails: what reaches into the callback chain itself leaves every controller not checked", () => {
+  const app = { ...DEVISE_APP, "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index", "show")) };
+  for (const text of [
+    "module Opener\n  def self.call(c) = c._process_action_callbacks.clear\nend\n",
+    "module Opener\n  def self.call(c) = c.send(\"__callbacks\")[:process_action].clear\nend\n",
+    "module Opener\n  def self.call(c, name) = c.reset_callbacks(name)\nend\n",
+    "module Opener\n  def self.call(c) = c.set_callback(:process_action, :before) { }\nend\n",
+  ]) {
+    const { routes, unread } = judged({ ...app, "lib/opener.rb": text });
+    assert.deepEqual(routes, [], text);
+    assert.ok(unread.some((u) => /^GET \/notes .*\(lib\/opener\.rb:2\) reaches into the callback chain, which may change any controller's/.test(u)), `${text}\n${unread.join("\n")}`);
+  }
+  const quiet = judged({ ...app, "lib/opener.rb": "# set_callback and reset_callbacks are not used here\nmodule Opener; end\n" });
+  assert.ok(quiet.routes.includes("P GET /notes notes#index"));
+  // The authentication check hands its files over with comments taken out; read directly, a
+  // mention in a comment is still none, and one in a string is.
+  const direct = (text) => {
+    const files = { ...app, "lib/opener.rb": text };
+    return railsRoutes(Object.values(files), Object.keys(files), "").map((r) => `${r.auth ? "P" : r.unresolved ? "U" : "O"} ${r.to}`);
+  };
+  assert.ok(direct("x = 1 # set_callback is not used here\nmodule Opener; end\n").includes("P notes#index"));
+  assert.ok(direct("NAME = 'set_callback'\nmodule Opener; end\n").includes("U notes#index"));
+  // A chain of the project's own, named by a literal symbol, is not the one run before an action.
+  for (const text of [
+    "class AddOwner < BaseAction\n  set_callback :handle, :before, :check\nend\n",
+    "class AddOwner < BaseAction\n  reset_callbacks :handle\nend\n",
+    "class AddOwner < BaseAction\n  set_callback(:handle, :after) { log }\nend\n",
+  ]) {
+    assert.ok(judged({ ...app, "app/avo/add_owner.rb": text }).routes.includes("P GET /notes notes#index"), text);
+  }
+  for (const text of [
+    "class AddOwner < BaseAction\n  reset_callbacks :process_action\nend\n",
+    "class AddOwner < BaseAction\n  set_callback \"handle\", :before, :check\nend\n",
+    "class AddOwner < BaseAction\n  set_callback CHAIN, :before, :check\nend\n",
+    "class AddOwner < BaseAction\n  set_callback :handle, :before, :check\n  _process_action_callbacks.clear\nend\n",
+  ]) {
+    const { routes, unread } = judged({ ...app, "app/avo/add_owner.rb": text });
+    assert.deepEqual(routes, [], text);
+    assert.ok(unread.some((u) => /reaches into the callback chain/.test(u)), text);
+  }
+});
+
+// --- a guard is credited by its structure, not its name -----------------------------------------------
+
+test("rails: a project callback earns nothing by its name; its refusal must be guarded by a sign-in or credential check", () => {
+  const cases = [
+    // Named for authenticating, refusing on something that is not the caller.
+    ["  before_action :authenticate\n\n  def authenticate\n    head :unauthorized unless verified_request?\n  end", ["U", "U"]],
+    ["  before_action :verify_csrf_token!\n\n  def verify_csrf_token!\n    head :forbidden unless form_authenticity_token_valid?\n  end", ["U", "U"]],
+    ["  before_action :require_login\n\n  def require_login\n    redirect_to login_path unless human?\n  end", ["U", "U"]],
+    ["  before_action :authenticate\n\n  def authenticate\n    turnstile_ok? || head(:forbidden)\n  end", ["U", "U"]],
+    ["  before_action :check_access\n\n  def check_access\n    return if request.get?\n    head :forbidden\n  end", ["U", "U"]],
+    // The same refusals guarded by the caller, under names that say nothing.
+    ["  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless current_user\n  end", ["P", "P"]],
+    ["  before_action :prepare\n\n  def prepare\n    current_user || redirect_to(login_path)\n  end", ["P", "P"]],
+    ["  before_action :prepare\n\n  def prepare\n    return if current_user\n    redirect_to login_path\n  end", ["P", "P"]],
+    // The other way round it turns away the signed-in caller and lets everyone else through.
+    ["  before_action :prepare\n\n  def prepare\n    return unless current_user\n    redirect_to login_path\n  end", ["O", "O"]],
+    ["  before_action :prepare\n\n  def prepare\n    head :unauthorized unless session[:user_id]\n  end", ["P", "P"]],
+  ];
+  for (const [body, want] of cases) {
+    assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) }), want, body);
+  }
+});
+
+test("rails: a callback that refuses under a condition not proven about the caller says what the condition rests on", () => {
+  const reason = (body) => judged({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index")}`) }).unread.join("\n");
+  assert.match(
+    reason("  before_action :authenticated\n\n  def authenticated\n    redirect_to root_path unless current_user\n  end\n\n  def current_user\n    User.find_by(auth_token: cookies[:auth_token].to_s) || User.find_by(id: session[:user_id].to_s)\n  end"),
+    /^GET \/notes \(config\/routes\.rb:\d+, notes#index\): `authenticated` in NotesController refuses, but on a condition that rests on `cookies\[:auth_token\]`, request input that is not a credential$/
+  );
+  assert.match(reason("  before_action :check\n\n  def check\n    return if beta?\n    head :forbidden\n  end"), /`check` in NotesController refuses only under a condition this check cannot prove is about the caller$/);
+  // What the condition rests on is named, not other input the callback reads.
+  assert.match(reason("  before_action :check\n\n  def check\n    @note = Note.find(params[:id])\n    head :forbidden unless @note.open?\n  end"), /`check` in NotesController refuses, but on a condition that rests on `params\[:id\]`/);
+  assert.match(reason("  before_action :check\n\n  def check\n    @note = Note.find(params[:id])\n    head :forbidden unless beta?\n  end"), /`check` in NotesController refuses only under a condition/);
+  assert.match(reason("  before_action :check\n\n  def check\n    head :forbidden unless Confirmation.find_by(token: params.expect(:token))\n  end"), /rests on `params\.expect\(:token\)`, request input/);
+  // A callback with no refusal in it is open; one that refuses every time is left to how it is added.
+  assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :load\n\n  def load\n    @note = Note.find_by(id: params[:id])\n  end\n${actions("index", "show")}`) }), ["O", "O"]);
+  assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :check, if: :closed?\n\n  def check\n    head :forbidden unless beta?\n  end\n${actions("index", "show")}`) }), ["U", "U"]);
+});
+
+test("rails: open is kept for a callback that refuses no unknown caller: a lookup's 404, or a refusal of the identified caller only", () => {
+  const m = (body) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
+  // An answer that there is no such thing is not a refusal of access.
+  assert.deepEqual(m("  before_action :find_note\n\n  def find_note\n    @note = Note.find_by(slug: params[:id])\n    return if @note\n    render plain: 'missing', status: :not_found\n  end"), ["O", "O"]);
+  assert.deepEqual(m("  before_action :find_note\n\n  def find_note\n    raise ActiveRecord::RecordNotFound unless Note.exists?(params[:id])\n  end"), ["O", "O"]);
+  assert.deepEqual(m("  before_action :closing\n\n  def closing\n    return unless closing_down?\n    render 'errors/gone', status: 410\n  end"), ["O", "O"]);
+  assert.deepEqual(m("  before_action :find_note\n\n  def find_note\n    raise ActionController::RoutingError, 'no' unless PAGES.include?(params[:id])\n  end"), ["O", "O"]);
+  // A raise of anything else, a 403 or a redirect, is.
+  assert.deepEqual(m("  before_action :find_note\n\n  def find_note\n    raise NotPermittedError unless Note.find(params[:id]).public?\n  end"), ["U", "U"]);
+  assert.deepEqual(m("  before_action :find_note\n\n  def find_note\n    head :forbidden unless Note.find(params[:id]).public?\n  end"), ["U", "U"]);
+  // Refusing only a caller it identified, however it identified them, lets an unknown caller in.
+  assert.deepEqual(
+    m("  before_action :has_info\n\n  def has_info\n    redirect = false\n    if current_user\n      redirect = true unless current_user.profile\n    end\n    redirect_to home_path if redirect\n  end\n\n  def current_user\n    User.find_by(auth_token: cookies[:auth_token].to_s)\n  end"),
+    ["O", "O"]
+  );
+  assert.deepEqual(m("  before_action :redirect_to_root, if: :signed_in?\n\n  def redirect_to_root\n    redirect_to root_path\n  end\n\n  def signed_in?\n    session[:user_id].present?\n  end"), ["O", "O"]);
+  // Added only for a signed-in caller, a callback that refuses some of them never refuses an unknown one.
+  assert.deepEqual(m("  before_action :require_functional!, if: :user_signed_in?\n\n  def require_functional!\n    return if current_user.functional?\n    redirect_to setup_path\n  end\n\n  def user_signed_in?\n    current_user.present?\n  end"), ["O", "O"]);
+  assert.deepEqual(m("  before_action :check_beta, if: :user_signed_in?\n\n  def check_beta\n    return if beta?\n    redirect_to setup_path\n  end\n\n  def user_signed_in?\n    current_user.present?\n  end"), ["O", "O"]);
+  assert.deepEqual(m("  before_action :check_beta, unless: :user_signed_in?\n\n  def check_beta\n    return if beta?\n    redirect_to setup_path\n  end\n\n  def user_signed_in?\n    current_user.present?\n  end"), ["U", "U"]);
+  assert.deepEqual(m("  before_action :check_beta, if: :user_signed_in?\n  skip_before_action :check_beta, only: :show, unless: :beta?\n\n  def check_beta\n    return if beta?\n    redirect_to setup_path\n  end\n\n  def user_signed_in?\n    current_user.present?\n  end"), ["O", "O"]);
+  assert.deepEqual(m("  before_action :require_functional!, if: :user_signed_in?\n  skip_before_action :require_functional!, only: :show, unless: :beta?\n\n  def require_functional!\n    return if current_user.functional?\n    redirect_to setup_path\n  end\n\n  def user_signed_in?\n    current_user.present?\n  end"), ["O", "O"]);
+  // A callback under a condition that refuses with a 404 says there is no such thing.
+  assert.deepEqual(m("  before_action :not_found, unless: :listed?\n\n  def not_found\n    head :not_found\n  end"), ["O", "O"]);
+  assert.deepEqual(m("  before_action :forbidden, unless: :listed?\n\n  def forbidden\n    head :forbidden\n  end"), ["U", "U"]);
+  assert.deepEqual(m("  before_action :require_functional!, if: :beta?\n\n  def require_functional!\n    return if current_user.functional?\n    redirect_to setup_path\n  end"), ["U", "U"]);
+});
+
+test("rails: request input that is not a credential is a way past a guard, read across lines and through helpers", () => {
+  const cases = [
+    // An alternative to the session, on the line before the check.
+    ["  before_action :prepare\n\n  def prepare\n    uid = session[:user_id] || params[:user_id]\n    @user = User.find_by(id: uid)\n    redirect_to login_path unless @user\n  end", ["U", "U"]],
+    ["  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless current_user\n  end\n\n  def current_user\n    @current_user ||= User.find_by(id: session[:user_id]) || User.find_by(id: request.headers['X-User-Id'])\n  end", ["U", "U"]],
+    ["  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless request.env['HTTP_X_REMOTE_USER']\n  end", ["U", "U"]],
+    ["  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless current_user\n  end\n\n  def current_user\n    User.find_by(auth_token: cookies[:remember_token]) || User.find_by(id: session[:user_id])\n  end", ["U", "U"]],
+    // A helper the condition calls, through a conditional callback: not credited, so not checked.
+    ["  before_action :redirect_to_login, unless: :signed_in?\n\n  def redirect_to_login\n    redirect_to login_path\n  end\n\n  def signed_in?\n    session[:user_id].present? || params[:preview].present?\n  end", ["U", "U"]],
+    // The same with the session alone, a signed cookie, or the Authorization header.
+    ["  before_action :redirect_to_login, unless: :signed_in?\n\n  def redirect_to_login\n    redirect_to login_path\n  end\n\n  def signed_in?\n    session[:user_id].present?\n  end", ["P", "P"]],
+    ["  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless current_user\n  end\n\n  def current_user\n    User.find_by(id: cookies.signed[:user_id]) || User.find_by(id: session[:user_id])\n  end", ["P", "P"]],
+    ["  before_action :prepare\n\n  def prepare\n    digest = Digest::SHA256.hexdigest(request.headers['Authorization'] || '')\n    @key = ApiKey.find_by(hashed: digest)\n    return head(:unauthorized) unless @key\n  end", ["P", "P"]],
+    ["  before_action :prepare\n\n  def prepare\n    head :unauthorized unless ApiKey.find_by(token: request.authorization)\n  end", ["P", "P"]],
+    // Refusing when the credential checks out is no guard.
+    ["  before_action :prepare\n\n  def prepare\n    head :unauthorized if ApiKey.find_by(token: request.headers['Authorization'])\n  end", ["O", "O"]],
+    // Another header is not the Authorization header, whatever it is called.
+    ["  before_action :prepare\n\n  def prepare\n    digest = Digest::SHA256.hexdigest(request.headers['X-Api-Key'] || '')\n    @key = ApiKey.find_by(hashed: digest)\n    return head(:unauthorized) unless @key\n  end", ["U", "U"]],
+  ];
+  for (const [body, want] of cases) {
+    assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) }), want, body);
+  }
 });

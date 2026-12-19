@@ -250,7 +250,11 @@ not settle. Each is listed as `METHOD /path (file:line, controller#action): why`
 the controller inherits from a library's controller (Devise's or Clearance's), whose callbacks are
 not in the project; the guard runs only `if:` a condition, or is skipped `if:` one, which this check
 does not evaluate; the action begins with Pundit's `authorize`, whose policy may let an anonymous
-caller through; or the route is a mounted engine or `devise_for`. Judge those by hand. In factory
+caller through; a callback refuses, but under a condition not proven to be about the caller, such
+as one that rests on a parameter, a header other than `Authorization` or an unsigned cookie; other
+code uses the controller's class outside its own body, or reaches into the callback chain
+(`set_callback :process_action`, `_process_action_callbacks`), which this check does not follow; or
+the route is a mounted engine or `devise_for`. Judge those by hand. In factory
 mode the advisory blocks until the policy drops `auth-rails-unread`.
 
 **Routes "exempt by name"** — the authentication check leaves probe paths (`/health`, `/ping`,

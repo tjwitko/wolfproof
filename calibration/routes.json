@@ -116,10 +116,10 @@
       "name": "mastodon",
       "from": "manifest",
       "expected": {
-        "routes": 311,
-        "open": 33,
+        "routes": 293,
+        "open": 26,
         "exempt": 3,
-        "unread": 368,
+        "unread": 386,
         "blocking": 2
       }
     },
@@ -171,10 +171,10 @@
       "name": "railsgoat",
       "from": "manifest",
       "expected": {
-        "routes": 49,
+        "routes": 19,
         "open": 17,
         "exempt": 3,
-        "unread": 0,
+        "unread": 30,
         "blocking": 2
       }
     },
@@ -182,10 +182,10 @@
       "name": "rubygems.org",
       "from": "manifest",
       "expected": {
-        "routes": 194,
-        "open": 78,
+        "routes": 175,
+        "open": 61,
         "exempt": 0,
-        "unread": 24,
+        "unread": 43,
         "blocking": 2
       }
     },

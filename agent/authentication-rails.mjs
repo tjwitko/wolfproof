@@ -919,14 +919,72 @@ export function indexRuby(files) {
         // module, then the top level.
         entry.decls.push({ file: f.rel, src, stmts: body, nesting: [...nesting, fqn], broken: st.broken, line: st.line + 1, unclosed: src.unclosed });
         if (!bodies.has(f.rel)) bodies.set(f.rel, []);
-        bodies.get(f.rel).push([st.block.from, st.block.to]);
+        bodies.get(f.rel).push([st.block.from, st.block.to, fqn]);
         visit(body, [...nesting, fqn]);
       }
     };
     visit(readStatements(src, 0, src.lines.length), []);
   }
   index.fromOutside = fromOutside(files, bodies);
+  Object.assign(index, usedOutside(files, bodies));
   return index;
+}
+
+// What reaches into the callback chain itself. A mention anywhere, a string included, may change any
+// controller's chain, except `set_callback`/`reset_callbacks` naming a chain other than
+// `:process_action` by a literal symbol (`set_callback :handle, ...` in an admin action class), which
+// is not the one Rails runs before an action.
+const OTHER_CHAIN = /^(?:set|reset)_callbacks?\s*\(?\s*:(?!process_action\b)\w/;
+const CALLBACK_INTERNALS = /\b(?:_process_action_callbacks|__callbacks|set_callback|reset_callbacks)\b/g;
+// Class methods that read a controller and change nothing: `ApplicationController.renderer`.
+const READ_ONLY_USE = /^\s*\.\s*(?:renderer|helpers|controller_path|action_methods|render)\b(?!\s*=[^=~>])/;
+
+/**
+ * Where a class's constant is used outside its own body, by the name it is written with: called on
+ * (`PostsController.alias_method`), assigned (`X = PostsController`) or passed as a value
+ * (`[PostsController].each`). What such code does to the class is not read, so the class and its
+ * subclasses are not checked. Its own body, a reopening of it, a `class ... < PostsController` line
+ * and the read-only class methods above do not count. `internals` is the first mention of what
+ * changes the callback chain directly, which may reach any controller.
+ */
+function usedOutside(files, bodies) {
+  const used = new Map();
+  let internals = null;
+  for (const f of files) {
+    const masked = maskRuby(f.text);
+    const lineAt = (at) => masked.slice(0, at).split("\n").length;
+    const where = (at) => `\`${f.text.split("\n")[lineAt(at) - 1].trim().slice(0, 80)}\` (${f.rel}:${lineAt(at)})`;
+    if (!internals) {
+      for (const m of f.text.matchAll(CALLBACK_INTERNALS)) {
+        // In code or in a string, not in a comment: the masked run the mention sits in starts at `#`.
+        if (masked.slice(m.index, m.index + m[0].length) !== m[0]) {
+          let k = m.index;
+          while (k > 0 && masked[k - 1] === " " && f.text[k - 1] !== "\n") k--;
+          while (k < m.index && /[ \t]/.test(f.text[k])) k++;
+          if (f.text[k] === "#" || /^(?:=begin|__END__)/.test(f.text.slice(k))) continue;
+        }
+        if (OTHER_CHAIN.test(f.text.slice(m.index))) continue;
+        internals = where(m.index);
+        break;
+      }
+    }
+    const ranges = bodies.get(f.rel) || [];
+    for (const m of masked.matchAll(/(?<![\w:@$.])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*/g)) {
+      const before = masked.slice(masked.lastIndexOf("\n", m.index - 1) + 1, m.index);
+      if (/^\s*(?:class|module)\s+$/.test(before) || /^\s*class\s+(?:::)?[A-Z][\w:]*\s*<\s*$/.test(before)) continue;
+      if (READ_ONLY_USE.test(masked.slice(m.index + m[0].length, m.index + m[0].length + 40))) continue;
+      const line = lineAt(m.index) - 1;
+      const path = m[0].replace(/^::/, "");
+      const parts = path.split("::");
+      // `Api::BaseController::LIMIT` uses Api::BaseController too: each leading part of the path.
+      for (let k = 1; k <= parts.length; k++) {
+        const name = parts.slice(0, k).join("::");
+        const own = ranges.some(([a, b, fqn]) => line >= a && line < b && (fqn === name || fqn.endsWith(`::${name}`)));
+        if (!own && !used.has(name)) used.set(name, where(m.index));
+      }
+    }
+  }
+  return { usedOutside: used, callbackInternals: internals };
 }
 
 // What can take a callback away: a skip, or a reset of the chain.
@@ -998,7 +1056,6 @@ const AUTH_NAME = /authenticat|authoriz|signed_?in|sign_?in|logged_?in|log_?in|l
 // A method named for verifying a secret, ending in `!`: Ruby's convention for one that raises when the
 // check fails (`validate_signature!`, `verify_webhook_token!`). Not `verify_authenticity_token`,
 // which is Rails' CSRF check and does not end in `!`.
-const VERIFY_BANG = /^(?:verify|validate|check|authenticate)_\w*(?:signature|token|hmac|api_key|secret|password|jwt|digest)\w*!$/;
 
 /**
  * A controller's class-level statements in the order Rails runs them, through its superclasses and
@@ -1050,6 +1107,12 @@ function chainOf(index, fqn, seen = new Set()) {
   const parts = fqn.split("::");
   const outside = parts.map((_, k) => index.fromOutside?.get(parts.slice(k).join("::"))).find(Boolean) || index.fromOutside?.get("*");
   if (outside && !out.unreadSkips.includes(outside)) out.unreadSkips.push(outside);
+  // A class whose constant other code uses is changed, or may be, by code not read here.
+  if (cls.kind === "class") {
+    const used = parts.map((_, k) => index.usedOutside?.get(parts.slice(k).join("::"))).find(Boolean);
+    if (index.callbackInternals) out.unresolved ||= `${index.callbackInternals} reaches into the callback chain, which may change any controller's`;
+    else if (used) out.unresolved ||= `${fqn} is used outside its own body at ${used}, by code that may change it`;
+  }
   return out;
 }
 
@@ -1177,11 +1240,6 @@ function filterTakes(args, action) {
   return true;
 }
 
-// A condition that names the caller.
-const CALLER_CONDITION = /signed_?in|logged_?in|current_user|authenticated|api_key|token|session/i;
-// A condition that names the caller or a credential the request carries: what a guard refuses on.
-const CREDENTIAL_CONDITION = new RegExp(`${CALLER_CONDITION.source}|\\bauthenticat|signature|hmac|\\bjwt\\b|password|credential|secure_compare|\\bsigned_|(?:\\b|_)(?:user|account|actor|admin|api_key|session|key)\\b`, "i");
-
 /**
  * The condition text of an `if:`/`unless:` option as Ruby, or null for none. `unless:
  * :devise_controller?`, which Devise's docs pair with authenticate_user! in ApplicationController, is
@@ -1255,18 +1313,15 @@ function chainCalls(masked) {
 }
 // A raising check whose name says it verifies a credential.
 const CREDENTIAL_BANG = /^(?:secure_compare|verify_\w*(?:signature|token|hmac|jwt|digest|password|secret)\w*)!$/;
-// What a method named for verifying a credential (`verify_api_token!`) may raise through: a call
-// that decodes or verifies, not a finder (`find_by!`) or a write (`save!`).
-const VERIFYING_BANG = /^(?:decode|verify\w*|authenticate\w*|secure_compare|(?:validate|check)_\w*(?:signature|token|hmac|jwt|digest|secret)\w*)!$/;
 /**
- * Does the statement refuse by itself, whatever the caller sent? `bareVerify` takes `@jwt.verify!`,
- * and `named` any decoding or verifying bang, for a callback named for checking a credential.
+ * Does the statement refuse by itself, whatever the caller sent: HTTP authentication, or a raising
+ * call named for verifying a credential, as handlerGuard reads `verify_signature(...)`.
  */
-const refusesItself = (masked, bareVerify = false, named = false) => {
+const refusesItself = (masked) => {
   if (hasModifier(masked) || /\srescue\b/.test(masked)) return false;
   if (HTTP_AUTH_STATEMENT.test(masked)) return true;
   const calls = chainCalls(masked);
-  return calls.some((n) => CREDENTIAL_BANG.test(n) || (bareVerify && n === "verify!") || (named && VERIFYING_BANG.test(n)));
+  return calls.some((n) => CREDENTIAL_BANG.test(n));
 };
 /**
  * A method's statements before its own `rescue`/`else`/`ensure`, and whether a `rescue` clause lets
@@ -1319,8 +1374,93 @@ function topStatements(body) {
   return readStatements(src, first, /^\s*end\b/.test(src.masked[last]) ? last : last + 1).map((st) => ({ text: st.head, masked: st.mhead, block: st.block, src, line: st.line }));
 }
 
+// --- what a condition rests on ------------------------------------------------------------------------
+//
+// A refusal counts when the condition it is guarded by is, by its structure, a sign-in or credential
+// check: handlerGuard credits it, or what it rests on is a credential the request carries. What it
+// rests on is read through the assignments before it and the project methods it calls, a few steps
+// deep, so `unless @api_key` reads `@api_key = ApiKey.find_by_hashed_key(...)` and the header that
+// came from, and `unless signed_in?` reads the project's `signed_in?`.
+
+/** The condition with what its names were assigned before it and the bodies of the methods it calls. */
+function expandCondition(chain, before, cond) {
+  let text = cond;
+  let frontier = cond;
+  const seen = new Set();
+  let defs = 0;
+  for (let round = 0; round < 4 && frontier; round++) {
+    let next = "";
+    for (const name of new Set(maskRuby(frontier).match(/@?[A-Za-z_]\w*[?!]?/g) || [])) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const esc = name.replace(/[?!]/g, "\\$&");
+      for (const st of before) {
+        const a = new RegExp(`^\\s*${esc}\\s*(?:\\|\\|)?=(?![=~>])\\s*([\\s\\S]+)$`).exec(st.text);
+        if (a) next += `\n${a[1]}`;
+      }
+      const def = !name.startsWith("@") && defs < 16 && chain.defs.find((d) => d.name === name);
+      if (def) {
+        defs++;
+        next += `\n${def.body.split("\n").slice(1, -1).join("\n")}`;
+      }
+    }
+    text += next;
+    frontier = next;
+  }
+  return text;
+}
+
+// Request input: parameters, the query, headers, the Rack env, cookies. `request.` is required for
+// headers and env, which name other things too (`response.headers`).
+const REQUEST_INPUT =
+  /\b(?:(?:request\s*\.\s*)?(params|query_parameters|request_parameters|cookies)|request\s*\.\s*(headers|env))\b(?:\s*\.\s*(signed|encrypted|permanent))?(?:\s*\.\s*(?:signed|encrypted))?(?:\s*\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\])?|\s*\.\s*(?:fetch|dig|expect|require|\[\])\s*\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\))?)?/g;
+/**
+ * The request input in the text: { at, end, credential } each. Only two are credentials: the
+ * Authorization header, and a signed or encrypted cookie, which the caller cannot forge. A parameter
+ * or another header is not, whatever it is called.
+ */
+function requestInputs(text) {
+  const out = [];
+  for (const m of text.matchAll(REQUEST_INPUT)) {
+    const key = m[4] ?? m[5] ?? m[6] ?? m[7];
+    const sealed = m[1] === "cookies" && /signed|encrypted/.test(m[0]);
+    const authorization = m[2] === "headers" && key !== undefined && /^(?:HTTP_)?AUTHORIZATION$/i.test(key);
+    out.push({ at: m.index, end: m.index + m[0].length, credential: sealed || authorization });
+  }
+  for (const m of text.matchAll(/\brequest\s*\.\s*authorization\b/g)) out.push({ at: m.index, end: m.index + m[0].length, credential: true });
+  return out;
+}
+
+/**
+ * Does what the condition rests on, read through its assignments and the project methods it calls,
+ * include request input that is not a credential? Then the caller may supply it, and the condition
+ * may let them through on it: `session[:user_id] || params[:user_id]`, `User.find_by(id: params[:id])`.
+ */
+const wayThrough = (expanded) => requestInputs(expanded).some((r) => !r.credential);
+
+/**
+ * Is a refusal guarded by `cond` a sign-in or credential check? `before` are the statements ahead of
+ * it, `refuseWhenTrue` the refusal's direction (`refuse if cond`, or `unless cond`).
+ */
+function conditionGuards(ctx, chain, before, cond, refuseWhenTrue, soundInput = true) {
+  const expanded = expandCondition(chain, before, cond);
+  if (soundInput && wayThrough(expanded)) return false;
+  const block = `def callback\n${before.map((x) => x.text).join("\n")}\n  ${refuseWhenTrue ? "if" : "unless"} (${cond.replace(/\n/g, " ")})\n    head :unauthorized\n  end\nend`;
+  if (handlerGuard([block], "ruby", { callback: RAILS_REFUSAL })) return true;
+  // Refused unless the condition holds, and what it holds on came from a credential the request
+  // carries: `@api_key = ApiKey.find_by_hashed_key(digest(request.headers["Authorization"]))`.
+  if (refuseWhenTrue) return false;
+  return requestInputs(expanded).some((r) => r.credential);
+}
+
 /** Does the statement only refuse: redirect, render a 4xx, head a 4xx, raise? */
 const refusal = (text) => RAILS_REFUSAL.test(text);
+// A refusal of access, not an answer that there is no such thing: a redirect, 401 or 403, HTTP
+// authentication, or a raise of anything but a not-found or bad-request error. A 404, 410 or 400
+// under a condition is a lookup or a check of the input, not a guard.
+const ACCESS_REFUSAL =
+  /\bredirect_to\b|\bhead\s*\(?\s*(?::(?:unauthorized|forbidden)|40[13])\b|\brender\b[^\n]*\bstatus:\s*(?::(?:unauthorized|forbidden)|40[13]|\w*(?:failure|unauthorized|forbidden|denied)\w*)\b|\braise\b(?!\s*\(?\s*(?:[\w:]*::)?(?:RoutingError|RecordNotFound|NotFound\w*|BadRequest|ParameterMissing|UnknownFormat)\b)|\brequest_http_(?:basic|token|digest)_authentication\b/;
+const accessRefusal = (text) => ACCESS_REFUSAL.test(text);
 
 /**
  * Judge a project-defined or library callback by name. Returns { reason } for a guard, { maybe } for
@@ -1338,21 +1478,66 @@ function judgeName(ctx, chain, name, depth) {
   return null;
 }
 
-// The session or a value from the request, either serving: `session[:user_id] || params[:user_id]`.
-const SESSION_OR_REQUEST = /(?:\bsession\s*\[|\bcookies\b|current_user)[^;\n]{0,200}?(?:\|\||\bor\b)[^;\n]{0,200}?\b(?:params|request\.(?:params|query_parameters|request_parameters|headers))\b|\b(?:params|request\.(?:params|query_parameters|request_parameters))\b[^;\n]{0,200}?(?:\|\||\bor\b)[^;\n]{0,200}?(?:\bsession\s*\[|\bcookies\b)/;
-// A callback named for checking a secret: `validate_secret_scanning_key`, `verify_webhook_token`.
-const VERIFY_NAME = /^(?:verify|validate|check)_\w*(?:signature|token|hmac|key|secret)/;
-const authNamed = (name) => Boolean(name) && (AUTH_NAME.test(name) || VERIFY_NAME.test(name));
 
-function judgeBody(ctx, chain, body, name, depth, owner) {
-  if (depth > 4) return null;
-  // A block is shown by what it says: `-> { doorkeeper_authorize! :read }`.
+/** How a callback is named in a reason: `name` in Owner, or the block by what it says. */
+function labelOf(body, name, owner) {
   const said = body.split("\n").slice(1, -1).join(" ").replace(/\s+/g, " ").trim();
-  const label = name ? `\`${name}\`${owner ? ` in ${owner}` : ""}` : `\`-> { ${said.length > 60 ? `${said.slice(0, 57)}...` : said} }\`${owner ? ` in ${owner}` : ""}`;
-  // A captcha proves a person, not who they are; an identity the request may supply is no identity.
-  if (/captcha|turnstile/i.test(name || "") || /captcha|turnstile/i.test(body)) return null;
-  // Read a line at a time; a line too long to read that way earns no credit.
-  if (maskRuby(body).split("\n").some((l) => l.length > 2000 || SESSION_OR_REQUEST.test(l))) return null;
+  return name ? `\`${name}\`${owner ? ` in ${owner}` : ""}` : `\`-> { ${said.length > 60 ? `${said.slice(0, 57)}...` : said} }\`${owner ? ` in ${owner}` : ""}`;
+}
+
+/**
+ * Judge a callback body: { reason } when it is a guard, { maybe } when it refuses but under a
+ * condition this check cannot prove is about the caller, null when it refuses no one. Open is kept
+ * for a callback with no refusal in it at all.
+ */
+function judgeBody(ctx, chain, body, name, depth, owner) {
+  const r = creditBody(ctx, chain, body, name, depth, owner);
+  if (r || depth > 4 || body.split("\n").some((l) => l.length > 2000)) return r;
+  return undecided(ctx, chain, body, labelOf(body, name, owner), depth);
+}
+
+/**
+ * A callback that refuses only under a condition, where the condition was not credited: undecided,
+ * with what the condition rests on named when it is request input that is not a credential. A body
+ * that refuses every time is left to its caller, which reads the condition it is added with.
+ */
+function undecided(ctx, chain, body, label, depth) {
+  const stmts = topStatements(body);
+  const lines = maskRuby(body).split("\n").slice(1, -1);
+  const refuser = (l) => l.trim().replace(/^return\s+/, "").replace(/\s+(?:if|unless)\s[\s\S]*$/, "").replace(/^[\s\S]*?(?:\|\||\bor\b)\s*/, "");
+  const refusing = lines.some((l) => accessRefusal(l) || refusesCall(ctx, chain, refuser(l), depth + 1, accessRefusal));
+  const always = (st) => !hasModifier(st.masked) && !/\|\||\bor\b/.test(st.masked) && refusesCall(ctx, chain, st.text.trim(), depth + 1);
+  if (!refusing || (stmts.some(always) && stmts.every((st) => quiet(st.text) || always(st)))) return null;
+  // The condition of the first refusal written as one: `refuse unless C`, `C || refuse`,
+  // `return if C` before a refusal, `unless C ... refuse ... end`.
+  // `refuseWhenTrue` is the refusal's direction: it runs when the condition holds.
+  let cond = null;
+  let before = [];
+  let refuseWhenTrue = false;
+  for (const [k, st] of stmts.entries()) {
+    const t = st.text.trim();
+    const m = /^return\s+(if|unless)\s+([\s\S]+)$/.exec(t) || /^(if|unless)\s+([^\n]+)/.exec(t) || /^[\s\S]+?\s+(unless|if)\s+([\s\S]+)$/.exec(t) || /^()([\s\S]+?)\s*(?:\|\||\bor\b)\s*[\s\S]+$/.exec(t);
+    if (m) {
+      cond = m[2];
+      before = stmts.slice(0, k);
+      refuseWhenTrue = t.startsWith("return") ? m[1] === "unless" : m[1] === "if";
+      break;
+    }
+  }
+  // A check of the caller pointed the other way, refusing only a caller it has identified, however
+  // it identified them, lets an unknown caller in: no refusal of one.
+  if (cond !== null && conditionGuards(ctx, chain, [], cond, !refuseWhenTrue, false)) return null;
+  const expanded = expandCondition(chain, before, cond ?? lines.join("\n"));
+  const input = requestInputs(expanded).find((x) => !x.credential);
+  if (input) return { maybe: `${label} refuses, but on a condition that rests on \`${expanded.slice(input.at, input.end).replace(/\s+/g, " ")}\`, request input that is not a credential` };
+  return { maybe: `${label} refuses only under a condition this check cannot prove is about the caller` };
+}
+
+function creditBody(ctx, chain, body, name, depth, owner) {
+  if (depth > 4) return null;
+  const label = labelOf(body, name, owner);
+  // A line too long to read earns no credit.
+  if (body.split("\n").some((l) => l.length > 2000)) return null;
   const guarded = guardedPart(topStatements(body), (t) => refusesCall(ctx, chain, t, depth + 1));
   if (guarded.swallows) return null;
   const stmts = guarded.stmts;
@@ -1361,33 +1546,32 @@ function judgeBody(ctx, chain, body, name, depth, owner) {
   const firstRefusal = stmts.findIndex((st) => refusal(st.text));
   const bypass = stmts.some((st, n) => (firstRefusal < 0 || n < firstRefusal) && /^\s*return\s*(?:$|\s(?:if|unless)\s)/.test(st.masked));
   // A check that the caller is signed in, or that a credential verifies, refusing when it fails.
-  const structural = !bypass && handlerGuard([body], "ruby", { callback: RAILS_REFUSAL });
+  const structural = !bypass && handlerGuard([body], "ruby", { callback: RAILS_REFUSAL }) && !wayThrough(expandCondition(chain, stmts, body.split("\n").slice(1, -1).join("\n")));
   if (structural) return { reason: label };
-  let passedOn = false; // a `return if <check>` read, waiting for the refusal after it
-  for (const st of stmts) {
+  // A refusal written as `refuse unless C`, `C || refuse`, or `return if C` then a refusal, where
+  // `refuse` may be a project method that does nothing else, is read as the block it amounts to,
+  // `unless C ... refuse ... end`, with the statements before it, and credited only when that block
+  // is: when C is, by its structure, a sign-in or credential check. What the callback is called
+  // earns nothing.
+  const asBlock = (k, cond, refuseWhenTrue) => conditionGuards(ctx, chain, stmts.slice(0, k), cond, refuseWhenTrue);
+  let passedOn = null; // `return if C` read: the refusal after it runs unless C
+  for (const [k, st] of stmts.entries()) {
     const t = st.text.trim();
-    // `return if @key.valid_github_signature?(sig, body)` then a refusal: the refusal runs unless the
-    // check holds, as `refuse unless check` would, in a callback named for checking the caller.
-    const ret = /^return\s+(?:if|unless)\s+([\s\S]+)$/.exec(t);
-    if (authNamed(name) && ret && CREDENTIAL_CONDITION.test(ret[1])) { passedOn = true; continue; }
+    const ret = /^return\s+(if|unless)\s+([\s\S]+)$/.exec(t);
+    if (ret && !passedOn) { passedOn = { k, cond: ret[2], refuseWhenTrue: ret[1] === "unless" }; continue; }
     if (passedOn) {
-      if (!hasModifier(st.masked) && refusesCall(ctx, chain, t, depth + 1)) return { reason: label };
+      if (!hasModifier(st.masked) && refusesCall(ctx, chain, t, depth + 1) && asBlock(passedOn.k, passedOn.cond, passedOn.refuseWhenTrue)) return { reason: label };
       if (quiet(t)) continue;
       return null;
     }
-    // A callback whose name says it authenticates, refusing unless something holds:
-    // `resume_session || request_authentication`, `return render_unauthorized unless @api_key`.
-    if (authNamed(name)) {
-      const or = /^(.+?)\s*(?:\|\||\bor\b)\s*(.+)$/s.exec(t);
-      const unless = /^(.+?)\s+unless\s+(.+)$/s.exec(t);
-      const [refuser, holds] = unless ? [unless[1], unless[2]] : or && !/^[\w@.[\]"'\s]+=[^=~>]/.test(or[1]) ? [or[2], or[1]] : [null, null];
-      // What lets the caller through has to be about the caller: `unless request.get?` is not.
-      if (refuser && CREDENTIAL_CONDITION.test(holds) && refusesCall(ctx, chain, refuser.replace(/^return\s+/, ""), depth + 1)) return { reason: label };
-    }
+    const or = /^(.+?)\s*(?:\|\||\bor\b)\s*(.+)$/s.exec(t);
+    const mod = /^(.+?)\s+(unless|if)\s+(.+)$/s.exec(t);
+    const [refuser, cond, whenTrue] = mod ? [mod[1], mod[3], mod[2] === "if"] : or && !/^[\w@.[\]"'\s]+=[^=~>]/.test(or[1]) ? [or[2], or[1], false] : [null, null, false];
+    if (refuser && refusesCall(ctx, chain, refuser.replace(/^return\s+/, ""), depth + 1) && asBlock(k, cond, whenTrue)) return { reason: label };
     // `return` ahead of the guard, conditional or not, is a way around it.
     if (/^return\b/.test(t) && !refusesCall(ctx, chain, t.replace(/^return\s+/, "").replace(/\s+(?:if|unless)\s[\s\S]*$/, ""), depth + 1)) return null;
     const call = asCall(st.text, st.masked);
-    if (refusesItself(st.masked, authNamed(name), Boolean(name) && VERIFY_BANG.test(name))) return { reason: label };
+    if (refusesItself(st.masked)) return { reason: label };
     if (call && !call.modifier && !call.recv) {
       if (call.name === "super") {
         const up = chain.defs.filter((d) => d.name === name)[1];
@@ -1406,23 +1590,23 @@ function judgeBody(ctx, chain, body, name, depth, owner) {
 }
 
 /** Is the text a refusal, or a call to a project method that does nothing but refuse? */
-function refusesCall(ctx, chain, text, depth) {
+function refusesCall(ctx, chain, text, depth, is = refusal) {
   if (depth > 4) return false;
-  if (refusal(text)) return true;
+  if (is(text)) return true;
   const c = /^\s*([a-z_]\w*[?!]?)\s*(?:\(|$|\s)/.exec(text);
   if (!c) return false;
   const def = chain.defs.find((d) => d.name === c[1]);
   if (!def) return false;
   const stmts = topStatements(def.body);
-  const refuses = (s) => refusesCall(ctx, chain, s.text.trim(), depth + 1) || respondsRefusing(s);
+  const refuses = (s) => refusesCall(ctx, chain, s.text.trim(), depth + 1, is) || respondsRefusing(s, is);
   return stmts.some(refuses) && stmts.every((s) => quiet(s.text) || refuses(s));
 }
 
 /** `respond_to do |format| format.json { head 401 } end`: a refusal in every format it answers. */
-function respondsRefusing(st) {
+function respondsRefusing(st, is = refusal) {
   if (!st.block || !/^\s*respond_to\b/.test(st.masked)) return false;
   const lines = st.src.lines.slice(st.block.from, st.block.to).filter((l) => /^\s*format\./.test(l));
-  return lines.length > 0 && lines.every((l) => refusal(l));
+  return lines.length > 0 && lines.every((l) => is(l));
 }
 
 // An assignment, a flash or log line, a response header: nothing a caller could want done.
@@ -1518,20 +1702,32 @@ function judgeAction(ctx, chain, action) {
         if (body && refusesOnlyBody(ctx, chain, body)) {
           const inner = body.split("\n").slice(1, -1).join("\n");
           const synthetic = `def callback\n  if ${entry.cond.replace(/\n/g, " ")}\n${inner}\n  end\nend`;
-          if (handlerGuard([synthetic], "ruby", { callback: RAILS_REFUSAL })) {
+          if (handlerGuard([synthetic], "ruby", { callback: RAILS_REFUSAL }) && !wayThrough(expandCondition(chain, [], entry.cond))) {
             return { reason: `${entry.stmt.call.name} \`${entry.cb.name || "a callback block"}\` ${conditionLabel(entry.stmt.args)} in ${entry.stmt.owner}` };
           }
-          // It refuses under a condition this check cannot prove is about the caller, and it reads as
-          // a sign-in check: undecided, not open and not protected.
-          if ((entry.cb.name && AUTH_NAME.test(entry.cb.name)) || CALLER_CONDITION.test(entry.cond)) {
-            maybe ||= `${entry.stmt.call.name} \`${entry.cb.name || "a callback block"}\` ${conditionLabel(entry.stmt.args)} in ${entry.stmt.owner} refuses only under a condition this check does not evaluate`;
-          }
+          // It refuses under a condition this check cannot prove is about the caller: undecided, not
+          // open and not protected, whatever it is called. Open when what it refuses is not access
+          // (a 404), or when the condition is a check of the caller pointed the other way.
+          const opposite = `def callback\n  unless ${entry.cond.replace(/\n/g, " ")}\n${inner}\n  end\nend`;
+          if (!refusesOnlyBody(ctx, chain, body, accessRefusal) || handlerGuard([opposite], "ruby", { callback: RAILS_REFUSAL })) continue;
+          const expanded = expandCondition(chain, [], entry.cond);
+          const input = requestInputs(expanded).find((x) => !x.credential);
+          const on = input ? `, on a condition that rests on \`${expanded.slice(input.at, input.end).replace(/\s+/g, " ")}\`, request input that is not a credential` : " only under a condition this check does not evaluate";
+          maybe ||= `${entry.stmt.call.name} \`${entry.cb.name || "a callback block"}\` ${conditionLabel(entry.stmt.args)} in ${entry.stmt.owner} refuses${on}`;
         }
       }
       continue;
     }
-    if (verdict.maybe) { maybe ||= verdict.maybe; continue; }
+    if (verdict.maybe) {
+      // Added only for a caller it has identified (`if: :user_signed_in?`), a callback that may refuse
+      // never refuses an unknown one.
+      if (!(entry.cond && entry.cb && onlyIdentified(entry.cond))) maybe ||= verdict.maybe;
+      continue;
+    }
     const by = entry.stmt ? `${entry.stmt.call.name} ${verdict.reason}` : verdict.reason;
+    // Run only for a caller it has identified, a guard never refuses an unknown one, whichever actions
+    // it runs for and whether or not it is skipped.
+    if (entry.cond && entry.cb && onlyIdentified(entry.cond)) continue;
     if (entry.unknown) { maybe ||= `${by} runs for actions named by an \`only:\`/\`except:\` this check does not read`; continue; }
     if (entry.skipCond) { maybe ||= `${by} is skipped when ${entry.skipCond}, a condition this check does not evaluate`; continue; }
     const unreadSkip = entry.skipUnread || chain.unreadSkips[0];
@@ -1542,15 +1738,19 @@ function judgeAction(ctx, chain, action) {
   return maybe ? { maybe } : null;
 }
 
+/** Does the condition hold only for a caller identified by a sign-in check? */
+const onlyIdentified = (cond) => Boolean(handlerGuard([`def callback\n  unless ${cond.replace(/\n/g, " ")}\n    head :unauthorized\n  end\nend`], "ruby", { callback: RAILS_REFUSAL }));
+
 function conditionLabel(args) {
   const text = (v) => (v.sym !== undefined ? `:${v.sym}` : shown(v));
   return ["if", "unless"].filter((k) => args.options.has(k)).map((k) => `${k}: ${text(args.options.get(k))}`).join(", ");
 }
 
 /** Does a callback body do nothing but refuse (with quiet lines around it)? */
-function refusesOnlyBody(ctx, chain, body) {
+function refusesOnlyBody(ctx, chain, body, is = refusal) {
   const stmts = topStatements(body);
-  return stmts.length > 0 && stmts.some((s) => refusesCall(ctx, chain, s.text.trim(), 1)) && stmts.every((s) => quiet(s.text) || refusesCall(ctx, chain, s.text.trim(), 1));
+  const refuses = (s) => refusesCall(ctx, chain, s.text.trim(), 1, is);
+  return stmts.length > 0 && stmts.some(refuses) && stmts.every((s) => quiet(s.text) || refuses(s));
 }
 
 // --- the routes judged ---------------------------------------------------------------------------

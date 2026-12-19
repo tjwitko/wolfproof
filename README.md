@@ -374,8 +374,12 @@ So that a clean verdict is read for what it is:
   its controller's action and judged by the `before_action` callbacks that run for it. A route is
   reported as not checked, by name, when its controller inherits from a class outside the project
   (Devise's or Clearance's own controllers), when its guard runs or is skipped under an `if:` or
-  `unless:` condition, when its action begins with Pundit's `authorize`, and for a mounted engine,
-  `devise_for`, or a route built at run time.
+  `unless:` condition, when its action begins with Pundit's `authorize`, when other code uses its
+  controller's class outside the class's own body, and for a mounted engine, `devise_for`, or a route
+  built at run time. A project's own callback counts only when its refusal is guarded by a sign-in or
+  credential check, never by its name, and not when the caller can get past that check with a
+  parameter, a header other than `Authorization`, or a cookie that is not signed; a callback that
+  refuses under a condition not proven about the caller is not checked rather than open.
 - **Injection through a call that cannot be pinned to one function** — a method on an object of
   unknown type, a name defined more than once — which is an advisory, and SSRF through any helper.
   Request data passed to a project helper that injects it, called in a way that can only mean that
