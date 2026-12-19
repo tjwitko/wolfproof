@@ -252,7 +252,8 @@ not in the project; the guard runs only `if:` a condition, or is skipped `if:` o
 does not evaluate; the action begins with Pundit's `authorize`, whose policy may let an anonymous
 caller through; a callback refuses, but under a condition not proven to be about the caller, such
 as one that rests on a parameter, a header other than `Authorization` or an unsigned cookie; other
-code uses the controller's class outside its own body, or reaches into the callback chain
+code uses the controller's class outside its own body (a lookup by name such as `const_get` or
+`constantize` included), or reaches into the callback chain
 (`set_callback :process_action`, `_process_action_callbacks`), which this check does not follow; or
 the route is a mounted engine or `devise_for`. Judge those by hand. In factory
 mode the advisory blocks until the policy drops `auth-rails-unread`.

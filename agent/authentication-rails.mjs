@@ -148,7 +148,15 @@ function maskRubyRead(text) {
       heredocs = [];
       continue;
     }
-    const before = text.slice(lineStart, i);
+    // What comes before on the line, as far as the tests on it read: the trailing whitespace and the
+    // dozen characters ahead of it. Copying the whole line for every character was quadratic in its
+    // length.
+    const before = () => {
+      let p = i;
+      while (p > lineStart && /\s/.test(text[p - 1])) p--;
+      const from = Math.max(lineStart, p - 12);
+      return (from > lineStart ? "\u0001" : "") + text.slice(from, i);
+    };
     if (c === "#") {
       const e = text.indexOf("\n", i);
       const stop = e < 0 ? n : e;
@@ -164,7 +172,7 @@ function maskRubyRead(text) {
       i = end;
       continue;
     }
-    if (c === "%" && LITERAL_AFTER.test(before)) {
+    if (c === "%" && LITERAL_AFTER.test(before())) {
       const m = /^%([qQwWiIrs]?)([^\w\s])/.exec(text.slice(i, i + 3));
       if (m) {
         const start = i + 1 + m[0].length - 1;
@@ -175,7 +183,7 @@ function maskRubyRead(text) {
         continue;
       }
     }
-    if (c === "/" && LITERAL_AFTER.test(before)) {
+    if (c === "/" && LITERAL_AFTER.test(before())) {
       const e = text.indexOf("\n", i);
       const lineEnd = e < 0 ? n : e;
       let k = i + 1;
@@ -195,10 +203,9 @@ function maskRubyRead(text) {
     }
     // `<<~ID`, `<<-ID` and `<<"ID"` after a space are heredocs even after a word (`long_desc <<-DESC`,
     // `raise <<~MSG`); a bare `<<ID` after a word or a bracket is a shift.
-    const heredocCan = /(?:^|[\s(,=])$/.test(before) || !/[\w)\]]\s*$/.test(before);
-    if (c === "<" && text[i + 1] === "<" && heredocCan) {
+    if (c === "<" && text[i + 1] === "<" && (/(?:^|[\s(,=])$/.test(before()) || !/[\w)\]]\s*$/.test(before()))) {
       const m = /^<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/.exec(text.slice(i, i + 80));
-      if (m && (m[1] || m[2] || (/^[A-Z_]+$/.test(m[3]) && !/[\w)\]]\s*$/.test(before)))) {
+      if (m && (m[1] || m[2] || (/^[A-Z_]+$/.test(m[3]) && !/[\w)\]]\s*$/.test(before())))) {
         heredocs.push(m[3]);
         i += m[0].length - 1;
       }
@@ -224,10 +231,17 @@ const EXPRESSION_START = /(?:[^=!<>]=|\(|\|\||&&|\[)\s*$/;
 function blockTokens(m) {
   const out = [];
   let loopLine = -1;
+  // Where the statement each keyword is in starts, found by one pass, and the part of it before the
+  // keyword the tests read: all of it when it is short enough to be a statement start, else its tail.
+  // Slicing the whole line for every keyword was quadratic in its length.
+  let lineStart = 0;
+  let scanned = 0;
   for (const t of m.matchAll(BLOCK_WORD)) {
     const w = t[1];
-    const lineStart = Math.max(m.lastIndexOf("\n", t.index - 1), m.lastIndexOf(";", t.index - 1)) + 1;
-    const before = m.slice(lineStart, t.index);
+    for (; scanned < t.index; scanned++) if (m[scanned] === "\n" || m[scanned] === ";") lineStart = scanned + 1;
+    let p = t.index;
+    while (p > lineStart && /\s/.test(m[p - 1])) p--;
+    const before = p - lineStart <= 40 ? m.slice(lineStart, t.index) : `\u0001${m.slice(p - 12, t.index)}`;
     if (w === "end") { out.push({ at: t.index, closes: true }); continue; }
     if (w === "do") {
       // `while x do` is one block, opened by `while`.
@@ -950,10 +964,45 @@ const READ_ONLY_USE = /^\s*\.\s*(?:renderer|helpers|controller_path|action_metho
 function usedOutside(files, bodies) {
   const used = new Map();
   let internals = null;
+  let lookup = null;
   for (const f of files) {
     const masked = maskRuby(f.text);
-    const lineAt = (at) => masked.slice(0, at).split("\n").length;
-    const where = (at) => `\`${f.text.split("\n")[lineAt(at) - 1].trim().slice(0, 80)}\` (${f.rel}:${lineAt(at)})`;
+    // Line starts, found once: counting lines from the top for every constant was quadratic.
+    const starts = [0];
+    for (let k = masked.indexOf("\n"); k >= 0; k = masked.indexOf("\n", k + 1)) starts.push(k + 1);
+    const lineAt = (at) => {
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= at) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo + 1;
+    };
+    let lines = null;
+    const where = (at) => {
+      lines ||= f.text.split("\n");
+      return `\`${lines[lineAt(at) - 1].trim().slice(0, 80)}\` (${f.rel}:${lineAt(at)})`;
+    };
+    // A constant looked up by name, `Object.const_get(:PostsController)` or
+    // `"PostsController".constantize`, is a use of the class it names; one looked up by a name that
+    // is not written out may reach any class. The method name must be code, not a comment or a string.
+    const isCode = (at, word) => masked.slice(at, at + word.length) === word;
+    for (const m of f.text.matchAll(/\bconst_get\b\s*\(?\s*/g)) {
+      if (!isCode(m.index, "const_get")) continue;
+      const rest = f.text.slice(m.index + m[0].length, m.index + m[0].length + 200);
+      const lit = /^(?::([A-Z]\w*)|(["'])((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)\2)\s*[,)\n;]/.exec(rest);
+      if (lit) { const name = (lit[1] ?? lit[3]).replace(/^::/, ""); if (!used.has(name)) used.set(name, where(m.index)); }
+      else if (changesLookedUp(f.text, masked, m.index, m.index + m[0].length + closeAt(rest))) lookup ||= where(m.index);
+    }
+    for (const m of f.text.matchAll(/\.\s*(?:safe_)?constantize\b/g)) {
+      const at = m.index + m[0].search(/(?:safe_)?constantize/);
+      if (!isCode(at, "constantize") && !isCode(at, "safe_constantize")) continue;
+      const lit = /(["'])((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)\1\s*$/.exec(f.text.slice(Math.max(0, m.index - 200), m.index));
+      if (lit) { const name = lit[2].replace(/^::/, ""); if (!used.has(name)) used.set(name, where(m.index)); }
+      else if (changesLookedUp(f.text, masked, m.index, m.index + m[0].length)) lookup ||= where(m.index);
+    }
     if (!internals) {
       for (const m of f.text.matchAll(CALLBACK_INTERNALS)) {
         // In code or in a string, not in a comment: the masked run the mention sits in starts at `#`.
@@ -970,7 +1019,9 @@ function usedOutside(files, bodies) {
     }
     const ranges = bodies.get(f.rel) || [];
     for (const m of masked.matchAll(/(?<![\w:@$.])(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*/g)) {
-      const before = masked.slice(masked.lastIndexOf("\n", m.index - 1) + 1, m.index);
+      // A class line is short ahead of the name it declares; a longer stretch is not one.
+      const ls = starts[lineAt(m.index) - 1];
+      const before = m.index - ls <= 200 ? masked.slice(ls, m.index) : "";
       if (/^\s*(?:class|module)\s+$/.test(before) || /^\s*class\s+(?:::)?[A-Z][\w:]*\s*<\s*$/.test(before)) continue;
       if (READ_ONLY_USE.test(masked.slice(m.index + m[0].length, m.index + m[0].length + 40))) continue;
       const line = lineAt(m.index) - 1;
@@ -984,7 +1035,37 @@ function usedOutside(files, bodies) {
       }
     }
   }
-  return { usedOutside: used, callbackInternals: internals };
+  return { usedOutside: used, callbackInternals: internals, lookupByName: lookup };
+}
+
+// A call that changes a class, or may: reopening it, defining or removing methods, mixing in, setting
+// its state, calling a private method by name, changing its callbacks.
+const CLASS_CHANGE = /^\s*&?\.\s*(?:class_eval|class_exec|module_eval|module_exec|instance_eval|instance_exec|define_method|define_singleton_method|alias_method|remove_method|undef_method|instance_variable_set|class_variable_set|const_set|prepend|include|extend|send|public_send|__send__|method|instance_method|tap|then|yield_self|skip_\w+|reset_callbacks|set_callback|\w*before_action|\w*around_action|before_filter)\b/;
+
+/** Where a call's argument list that starts at `rest` ends: after `(...)`, or 0 without parentheses. */
+function closeAt(rest) {
+  if (!rest.startsWith("(") && !/^[^\n]*\)/.test(rest)) return 0;
+  const end = rest.indexOf(")");
+  return end < 0 ? 0 : end + 1;
+}
+
+/**
+ * Is a class looked up by a name not written out changed: the lookup ending at `end` followed by a
+ * call in CLASS_CHANGE, or assigned on its own to a variable that receives one in the same file?
+ * `name.constantize.find_by(...)` and `klass = name.constantize; klass.new` read it and change
+ * nothing.
+ */
+function changesLookedUp(text, masked, at, end) {
+  if (CLASS_CHANGE.test(masked.slice(end, end + 80))) return true;
+  const lineStart = masked.lastIndexOf("\n", at - 1) + 1;
+  const lineEnd = masked.indexOf("\n", end) < 0 ? masked.length : masked.indexOf("\n", end);
+  const v = /^\s*(@{0,2}[a-z_]\w*)\s*(?:\|\|)?=(?![=~>])/.exec(masked.slice(lineStart, at));
+  if (!v || masked.slice(end, lineEnd).trim()) return false;
+  const esc = v[1].replace(/\$/g, "\\$");
+  for (const u of masked.matchAll(new RegExp(`(?<![\\w@])${esc}\\b`, "g"))) {
+    if (CLASS_CHANGE.test(masked.slice(u.index + v[1].length, u.index + v[1].length + 80))) return true;
+  }
+  return false;
 }
 
 // What can take a callback away: a skip, or a reset of the chain.
@@ -1111,6 +1192,7 @@ function chainOf(index, fqn, seen = new Set()) {
   if (cls.kind === "class") {
     const used = parts.map((_, k) => index.usedOutside?.get(parts.slice(k).join("::"))).find(Boolean);
     if (index.callbackInternals) out.unresolved ||= `${index.callbackInternals} reaches into the callback chain, which may change any controller's`;
+    else if (index.lookupByName) out.unresolved ||= `${index.lookupByName} changes a class it looks up by a name this check does not read, which may be any controller`;
     else if (used) out.unresolved ||= `${fqn} is used outside its own body at ${used}, by code that may change it`;
   }
   return out;
@@ -1382,38 +1464,81 @@ function topStatements(body) {
 // deep, so `unless @api_key` reads `@api_key = ApiKey.find_by_hashed_key(...)` and the header that
 // came from, and `unless signed_in?` reads the project's `signed_in?`.
 
-/** The condition with what its names were assigned before it and the bodies of the methods it calls. */
+// An assignment statement: the name assigned and what it is given.
+const ASSIGN = /^\s*(@?[A-Za-z_]\w*[?!]?)\s*(?:\|\||&&)?=(?![=~>])\s*([\s\S]+)$/;
+// How far a condition is read: rounds of names, project methods, and characters. Past any of them
+// the condition is not proven, never credited.
+const EXPAND_ROUNDS = 4;
+const EXPAND_DEFS = 16;
+const EXPAND_CHARS = 200_000;
+const ivarMemo = new WeakMap();
+
+/**
+ * Every assignment to an instance variable in the chain's methods, by name. Another callback may
+ * fill the variable a guard reads: `@current_user = User.find_by(id: params[:uid])`.
+ */
+function ivarsOf(chain) {
+  let out = ivarMemo.get(chain);
+  if (out) return out;
+  out = new Map();
+  for (const d of chain.defs) {
+    for (const line of d.body.split("\n")) {
+      const a = /^\s*(@[A-Za-z_]\w*)\s*(?:\|\||&&)?=(?![=~>])\s*(.+)$/.exec(line);
+      if (a) out.set(a[1], [...(out.get(a[1]) || []), a[2]]);
+    }
+  }
+  ivarMemo.set(chain, out);
+  return out;
+}
+
+/**
+ * The condition with what its names were assigned before it, what fills the instance variables it
+ * reads anywhere in the chain, and the bodies of the project methods it calls: { text, unread }.
+ * `unread` when the reading stopped at one of its limits with something left to read, so the
+ * condition is not proven.
+ */
 function expandCondition(chain, before, cond) {
+  const assigned = new Map();
+  for (const st of before) {
+    const a = ASSIGN.exec(st.text);
+    if (a) assigned.set(a[1], [...(assigned.get(a[1]) || []), a[2]]);
+  }
+  const ivars = ivarsOf(chain);
+  const expandable = (name) => assigned.has(name) || (name.startsWith("@") ? ivars.has(name) : chain.defs.some((d) => d.name === name));
+  const names = (text) => new Set(maskRuby(text).match(/@?[A-Za-z_]\w*[?!]?/g) || []);
   let text = cond;
   let frontier = cond;
+  let unread = false;
   const seen = new Set();
   let defs = 0;
-  for (let round = 0; round < 4 && frontier; round++) {
+  for (let round = 0; round < EXPAND_ROUNDS && frontier; round++) {
     let next = "";
-    for (const name of new Set(maskRuby(frontier).match(/@?[A-Za-z_]\w*[?!]?/g) || [])) {
+    for (const name of names(frontier)) {
       if (seen.has(name)) continue;
       seen.add(name);
-      const esc = name.replace(/[?!]/g, "\\$&");
-      for (const st of before) {
-        const a = new RegExp(`^\\s*${esc}\\s*(?:\\|\\|)?=(?![=~>])\\s*([\\s\\S]+)$`).exec(st.text);
-        if (a) next += `\n${a[1]}`;
+      for (const rhs of assigned.get(name) || []) next += `\n${rhs}`;
+      if (name.startsWith("@")) {
+        for (const rhs of ivars.get(name) || []) next += `\n${rhs}`;
+        continue;
       }
-      const def = !name.startsWith("@") && defs < 16 && chain.defs.find((d) => d.name === name);
-      if (def) {
-        defs++;
-        next += `\n${def.body.split("\n").slice(1, -1).join("\n")}`;
-      }
+      const def = chain.defs.find((d) => d.name === name);
+      if (!def) continue;
+      if (defs >= EXPAND_DEFS) { unread = true; continue; }
+      defs++;
+      next += `\n${def.body.split("\n").slice(1, -1).join("\n")}`;
     }
     text += next;
     frontier = next;
+    if (text.length > EXPAND_CHARS) return { text, unread: true };
   }
-  return text;
+  if (frontier && [...names(frontier)].some((n) => !seen.has(n) && expandable(n))) unread = true;
+  return { text, unread };
 }
 
 // Request input: parameters, the query, headers, the Rack env, cookies. `request.` is required for
 // headers and env, which name other things too (`response.headers`).
 const REQUEST_INPUT =
-  /\b(?:(?:request\s*\.\s*)?(params|query_parameters|request_parameters|cookies)|request\s*\.\s*(headers|env))\b(?:\s*\.\s*(signed|encrypted|permanent))?(?:\s*\.\s*(?:signed|encrypted))?(?:\s*\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\])?|\s*\.\s*(?:fetch|dig|expect|require|\[\])\s*\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\))?)?/g;
+  /\b(?:(?:request\s*\.\s*)?(params|query_parameters|request_parameters|cookies)|request\s*\.\s*(headers|env))\b(?:\s*\.\s*(signed|encrypted|permanent))?(?:\s*\.\s*(signed|encrypted))?(?:\s*\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\])?|\s*\.\s*(?:fetch|dig|expect|require|\[\])\s*\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\))?)?/g;
 /**
  * The request input in the text: { at, end, credential } each. Only two are credentials: the
  * Authorization header, and a signed or encrypted cookie, which the caller cannot forge. A parameter
@@ -1422,8 +1547,9 @@ const REQUEST_INPUT =
 function requestInputs(text) {
   const out = [];
   for (const m of text.matchAll(REQUEST_INPUT)) {
-    const key = m[4] ?? m[5] ?? m[6] ?? m[7];
-    const sealed = m[1] === "cookies" && /signed|encrypted/.test(m[0]);
+    const key = m[5] ?? m[6] ?? m[7] ?? m[8];
+    // Sealed by the accessor it is read through, `cookies.signed[...]`, never by its key.
+    const sealed = m[1] === "cookies" && [m[3], m[4]].some((a) => a === "signed" || a === "encrypted");
     const authorization = m[2] === "headers" && key !== undefined && /^(?:HTTP_)?AUTHORIZATION$/i.test(key);
     out.push({ at: m.index, end: m.index + m[0].length, credential: sealed || authorization });
   }
@@ -1436,7 +1562,7 @@ function requestInputs(text) {
  * include request input that is not a credential? Then the caller may supply it, and the condition
  * may let them through on it: `session[:user_id] || params[:user_id]`, `User.find_by(id: params[:id])`.
  */
-const wayThrough = (expanded) => requestInputs(expanded).some((r) => !r.credential);
+const wayThrough = (expanded) => expanded.unread || requestInputs(expanded.text).some((r) => !r.credential);
 
 /**
  * Is a refusal guarded by `cond` a sign-in or credential check? `before` are the statements ahead of
@@ -1450,7 +1576,7 @@ function conditionGuards(ctx, chain, before, cond, refuseWhenTrue, soundInput = 
   // Refused unless the condition holds, and what it holds on came from a credential the request
   // carries: `@api_key = ApiKey.find_by_hashed_key(digest(request.headers["Authorization"]))`.
   if (refuseWhenTrue) return false;
-  return requestInputs(expanded).some((r) => r.credential);
+  return requestInputs(expanded.text).some((r) => r.credential);
 }
 
 /** Does the statement only refuse: redirect, render a 4xx, head a 4xx, raise? */
@@ -1527,7 +1653,7 @@ function undecided(ctx, chain, body, label, depth) {
   // A check of the caller pointed the other way, refusing only a caller it has identified, however
   // it identified them, lets an unknown caller in: no refusal of one.
   if (cond !== null && conditionGuards(ctx, chain, [], cond, !refuseWhenTrue, false)) return null;
-  const expanded = expandCondition(chain, before, cond ?? lines.join("\n"));
+  const { text: expanded } = expandCondition(chain, before, cond ?? lines.join("\n"));
   const input = requestInputs(expanded).find((x) => !x.credential);
   if (input) return { maybe: `${label} refuses, but on a condition that rests on \`${expanded.slice(input.at, input.end).replace(/\s+/g, " ")}\`, request input that is not a credential` };
   return { maybe: `${label} refuses only under a condition this check cannot prove is about the caller` };
@@ -1710,7 +1836,7 @@ function judgeAction(ctx, chain, action) {
           // (a 404), or when the condition is a check of the caller pointed the other way.
           const opposite = `def callback\n  unless ${entry.cond.replace(/\n/g, " ")}\n${inner}\n  end\nend`;
           if (!refusesOnlyBody(ctx, chain, body, accessRefusal) || handlerGuard([opposite], "ruby", { callback: RAILS_REFUSAL })) continue;
-          const expanded = expandCondition(chain, [], entry.cond);
+          const { text: expanded } = expandCondition(chain, [], entry.cond);
           const input = requestInputs(expanded).find((x) => !x.credential);
           const on = input ? `, on a condition that rests on \`${expanded.slice(input.at, input.end).replace(/\s+/g, " ")}\`, request input that is not a credential` : " only under a condition this check does not evaluate";
           maybe ||= `${entry.stmt.call.name} \`${entry.cb.name || "a callback block"}\` ${conditionLabel(entry.stmt.args)} in ${entry.stmt.owner} refuses${on}`;

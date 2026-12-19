@@ -873,6 +873,54 @@ test("rails: what reaches into the callback chain itself leaves every controller
   }
 });
 
+test("rails: a controller looked up by name is used outside its body; a class changed after a lookup by an unwritten name may be any controller", () => {
+  const app = { ...DEVISE_APP, "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index", "show")) };
+  const run = (text) => judged({ ...app, "config/initializers/patch.rb": text });
+  // A name written out: the controller it names, and its subclasses.
+  for (const text of [
+    "Object.const_get(:ApplicationController).define_method(:authenticate_user!) { }\n",
+    "Object.const_get('ApplicationController').class_eval do\n  def authenticate_user!; end\nend\n",
+    "\"ApplicationController\".constantize.class_eval do\n  def authenticate_user!; end\nend\n",
+    "'::ApplicationController'.safe_constantize\n",
+    "Kernel.const_get(\"ApplicationController\")\n",
+  ]) {
+    const { routes, unread } = run(text);
+    assert.deepEqual(routes, [], text);
+    assert.ok(unread.some((u) => /ApplicationController is used outside its own body at .*config\/initializers\/patch\.rb:1/.test(u)), `${text}\n${unread.join("\n")}`);
+  }
+  assert.ok(run("Object.const_get(:NotesController)\n").unread.some((u) => /NotesController is used outside its own body/.test(u)));
+  // A name not written out, and the class changed: any controller.
+  for (const text of [
+    "Object.const_get(ENV['K']).define_method(:authenticate_user!) { }\n",
+    "klass = ENV['K'].constantize\nklass.class_eval do\n  def authenticate_user!; end\nend\n",
+    "ENV['K'].constantize.send(:define_method, :authenticate_user!) { }\n",
+    "name.safe_constantize.tap { |c| c.skip_before_action :authenticate_user! }\n",
+  ]) {
+    const { routes, unread } = run(text);
+    assert.deepEqual(routes, [], text);
+    assert.ok(unread.some((u) => /changes a class it looks up by a name this check does not read, which may be any controller/.test(u)), `${text}\n${unread.join("\n")}`);
+  }
+  // Read, not changed: a record found, an object made, a value compared; and mentions that are no call.
+  for (const text of [
+    "record = model_name.constantize.find_by(id: 1)\n",
+    "klass = kind.constantize\nklass.new.save\n",
+    "Object.const_get(name).to_s == 'x'\n",
+    "# Object.const_get(:ApplicationController).class_eval\n",
+    "MSG = \"use ApplicationController.constantize\"\n",
+    "MSG = \"Object.const_get(:ApplicationController)\"\n",
+    "MSG = \"'ApplicationController'.constantize\"\n",
+  ]) {
+    assert.ok(run(text).routes.includes("P GET /notes notes#index"), text);
+  }
+});
+
+test("rails: a skip outside every class body, on a receiver that names no class, may reach every controller", () => {
+  const app = { ...DEVISE_APP, "app/controllers/notes_controller.rb": ctrl("NotesController", actions("index", "show")) };
+  const { routes, unread } = judged({ ...app, "config/initializers/open.rb": "ObjectSpace.each_object(Class).each { |k| k.skip_before_action :authenticate_user! if k < ActionController::Base }\n" });
+  assert.deepEqual(routes, []);
+  assert.ok(unread.some((u) => /^GET \/notes .*may be taken away by .*\(config\/initializers\/open\.rb:1\), which this check does not read/.test(u)), unread.join("\n"));
+});
+
 // --- a guard is credited by its structure, not its name -----------------------------------------------
 
 test("rails: a project callback earns nothing by its name; its refusal must be guarded by a sign-in or credential check", () => {
@@ -938,6 +986,40 @@ test("rails: open is kept for a callback that refuses no unknown caller: a looku
   assert.deepEqual(m("  before_action :not_found, unless: :listed?\n\n  def not_found\n    head :not_found\n  end"), ["O", "O"]);
   assert.deepEqual(m("  before_action :forbidden, unless: :listed?\n\n  def forbidden\n    head :forbidden\n  end"), ["U", "U"]);
   assert.deepEqual(m("  before_action :require_functional!, if: :beta?\n\n  def require_functional!\n    return if current_user.functional?\n    redirect_to setup_path\n  end"), ["U", "U"]);
+});
+
+test("rails: what a condition rests on is read to a limit, and a condition read to the limit is not proven", () => {
+  const m = (body) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${body}\n${actions("index", "show")}`) });
+  const helpers = (n, last) => Array.from({ length: n }, (_, i) => `  def h${i}\n    ${i === n - 1 ? last : `h${i + 1}`}\n  end`).join("\n\n");
+  const guard = "  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless current_user\n  end\n\n  def current_user\n    h0\n  end\n\n";
+  // Two helpers down, the session: read to the end and credited; the parameter is found.
+  assert.deepEqual(m(guard + helpers(2, "User.find_by(id: session[:uid])")), ["P", "P"]);
+  assert.deepEqual(m(guard + helpers(2, "User.find_by(id: params[:uid])")), ["U", "U"]);
+  // Six helpers down: past the limit, not proven, whatever is at the end.
+  assert.deepEqual(m(guard + helpers(6, "User.find_by(id: params[:uid])")), ["U", "U"]);
+  assert.deepEqual(m(guard + helpers(6, "User.find_by(id: session[:uid])")), ["U", "U"]);
+  // More project methods than it reads, or more text: not proven.
+  const many = (n) => `  before_action :prepare\n\n  def prepare\n    redirect_to login_path unless current_user && ${Array.from({ length: n }, (_, i) => `h${i}`).join(" && ")}\n  end\n\n${Array.from({ length: n }, (_, i) => `  def h${i}\n    session[:k${i}]\n  end`).join("\n\n")}`;
+  assert.deepEqual(m(many(16)), ["P", "P"]);
+  assert.deepEqual(m(many(17)), ["U", "U"]);
+  const big = (n) => `  before_action :load_user\n  before_action :prepare\n\n  def load_user\n${Array.from({ length: n }, () => `    @current_user ||= User.find_by(id: session[:uid], note: "${"k".repeat(950)}")`).join("\n")}\n  end\n\n  def prepare\n    redirect_to login_path unless @current_user\n  end`;
+  assert.deepEqual(m(big(80)), ["P", "P"]);
+  assert.deepEqual(m(big(250)), ["U", "U"]);
+  // An instance variable another callback fills is read through that assignment.
+  const ivar = (from) => `  before_action :load_user\n  before_action :prepare\n\n  def load_user\n    @current_user = User.find_by(id: ${from})\n  end\n\n  def prepare\n    redirect_to login_path unless @current_user\n  end`;
+  assert.deepEqual(m(ivar("params[:uid]")), ["U", "U"]);
+  assert.deepEqual(m(ivar("session[:uid]")), ["P", "P"]);
+});
+
+test("rails: a cookie is sealed by the accessor read through, cookies.signed or cookies.encrypted, never by its key", () => {
+  const m = (cookie) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :prepare\n\n  def prepare\n    redirect_to "/login" unless User.find_by(token: ${cookie})\n  end\n${actions("index", "show")}`) });
+  for (const cookie of ["cookies[:signed_token]", 'cookies["unsigned_token"]', "cookies.fetch(:encrypted_id)", "cookies[:encrypted]", "request.cookies['signed']"]) {
+    assert.deepEqual(m(cookie), ["U", "U"], cookie);
+  }
+  for (const cookie of ["cookies.signed[:token]", "cookies.encrypted[:token]", "cookies.permanent.signed[:token]", "cookies.permanent.encrypted.fetch(:token)", "cookies.signed[:unsigned]"]) {
+    assert.deepEqual(m(cookie), ["P", "P"], cookie);
+  }
+  assert.deepEqual(m("cookies.permanent[:signed]"), ["U", "U"]);
 });
 
 test("rails: request input that is not a credential is a way past a guard, read across lines and through helpers", () => {

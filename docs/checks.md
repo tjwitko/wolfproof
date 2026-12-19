@@ -462,10 +462,13 @@ renders 401 or 403, or `head`s one, and that refusal is guarded by a check that 
 a sign-in or credential check, read as a handler's guard is read. That is the caller (`current_user`,
 a session key that names the user), a signature or secret verified, a raising call named for
 verifying a credential (`verify_signature!`, `secure_compare!`, not a bare `verify!`), or a record
-found from the `Authorization` header or a signed or encrypted cookie. `refuse unless check`,
+found from the `Authorization` header or a cookie read through `cookies.signed` or
+`cookies.encrypted` (a cookie is sealed by how it is read, never by its name). `refuse unless check`,
 `check || refuse`, and `return if check` before the refusal are all read as that guard; a condition
 about the request (`unless request.get?`) is not one. The check is read through the values assigned
-before it and the project methods it calls, and earns nothing when any of that reads request input
+before it, what the controller's methods assign to an instance variable it reads (an earlier callback
+may fill `@current_user`), and the project methods it calls, four steps and sixteen methods deep; a
+check with more left to read at that depth is not proven. It earns nothing when any of that reads request input
 other than a credential: parameters, `request.params`, a header other than `Authorization`,
 `request.env`, or a cookie that is not signed or encrypted. `session[:user_id] || params[:user_id]`
 lets the caller choose, and so does a remember-me lookup on a plain cookie,
@@ -486,8 +489,12 @@ decide who reaches a route is not. A redirect route runs no controller and is le
 Reported as not checked, each route by name with the reason: a controller whose class chain leaves
 the project, a controller whose constant other code uses outside its own body, in any file (a call
 on it such as `PostsController.alias_method`, `X = PostsController`, or passing it as a value, as in
-`[PostsController].each`), together with its subclasses, unless the use is one of the class methods
-that only read it (`renderer`, `helpers`, `controller_path`, `action_methods`, `render`); every
+`[PostsController].each`, or a lookup by a name written out, `Object.const_get(:PostsController)` or
+`"PostsController".constantize`), together with its subclasses, unless the use is one of the class
+methods that only read it (`renderer`, `helpers`, `controller_path`, `action_methods`, `render`); every
+controller, when code changes a class it looks up by a name not written out
+(`name.constantize.class_eval`, or a variable given the lookup and later reopened, sent a method or
+skipped from); every
 controller, when code anywhere mentions `_process_action_callbacks` or `__callbacks`, or
 `set_callback` or `reset_callbacks` other than for a chain named by a literal symbol other than
 `:process_action` (`set_callback :handle, ...` in a class of the project's own); a callback that
