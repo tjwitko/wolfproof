@@ -436,12 +436,100 @@ through a helper call (`if authed(): ...`).
 
 In Ruby, a Sinatra route counts as protected by a `before` filter whose block refuses the caller or
 checks a credential. A filter without a path protects every route; one with a path protects the
-routes its pattern matches (`before '/admin/*'`, `before '/accounts/:id'`). Not read: Rails routing.
-`config/routes.rb`, and the files it draws from `config/routes/`, are reported as not checked, because
-whether a Rails route requires sign-in is decided in its controller (`before_action`,
-`skip_before_action`, `only:`, `except:` and the class chain). Also not read: a filter written with a
-regular expression or a condition, which protects nothing here, and the class a filter belongs to in
-a modular app — a filter counts for every route in the project.
+routes its pattern matches (`before '/admin/*'`, `before '/accounts/:id'`). Not read: a filter
+written with a regular expression or a condition, which protects nothing here, and the class a filter
+belongs to in a modular app — a filter counts for every route in the project.
+
+A Rails route is read from `config/routes.rb` and the files it draws from `config/routes/`:
+`resources` and `resource` with `only:`/`except:`, nested resources, `member`, `collection`, the
+verbs with `to:` or `=>`, `match ... via:`, `root`, `namespace`, `scope` (`module:`, `path:`,
+`controller:`), `controller`, `concern`/`concerns:`, `with_options` and `draw`. Routes added with `Rails.application.routes.append` or `prepend`, in an initializer say, are read too.
+Each route is followed to the controller file Rails would load, in the app its routes file belongs
+to (`app/controllers/admin/users_controller.rb` for `admin/users#index`); a controller of the same
+name elsewhere, in an engine or under `lib/`, is not it, and a route with none in its own app is not
+checked. Its action is a public method,
+one made by `alias` or `alias_method`, or a view template found under the controller path of any class
+in its chain (`admin/pages`, `admin/base`, `application`), which Rails renders without running a method
+that is not public. An action with none of these is a 404, so not a route, unless the controller
+includes a module from outside the project, which may define it: then the route is not checked. The route counts as protected by a `before_action` that refuses a caller who is not
+signed in, replayed as Rails runs them: through the class chain and included concerns (an
+`included do` block, a `class_methods` macro such as Rails 8's `allow_unauthenticated_access`),
+`only:` and `except:`, a callback added again replacing the earlier one, and `skip_before_action`
+taking it away for the actions it names. An `around_action` counts only when the action cannot run past
+its refusal: it runs where the callback yields (`yield`, `block.call`), so a refusal must return or
+raise before a later yield, or sit in the other branch of the `if` the yield is in; otherwise the
+route is not checked. Every Ruby file is read for what it does to a controller, a file that also
+declares routes (`Rails.application.routes.append`) included. A library guard counts by its name: Devise's
+`authenticate_<scope>!` for a scope `devise_for` declares, Doorkeeper's `doorkeeper_authorize!`,
+Clearance's `require_login`, `http_basic_authenticate_with`, and
+`authenticate_or_request_with_http_basic` or `_token`. A callback the project defines earns nothing
+by its name (`authenticate`, `require_login`, `verify_api_token!`): it counts when it redirects,
+renders 401 or 403, or `head`s one, and that refusal is guarded by a check that is, by its structure,
+a sign-in or credential check, read as a handler's guard is read. That is the caller (`current_user`,
+a session key that names the user), a signature or secret verified, a raising call named for
+verifying a credential (`verify_signature!`, `secure_compare!`, not a bare `verify!`), or a record
+found from the `Authorization` header or a cookie read through `cookies.signed`,
+`cookies.encrypted` or `cookies.signed_or_encrypted`, on `cookies` or `request.cookie_jar` (a cookie
+is sealed by how it is read, never by its name). The header or cookie counts only when its value is
+handed to something that can check it, an argument to a call or a key looked up, directly or through
+a name given its value (`key = request.headers["Authorization"]; ApiKey.find_by_digest(digest(key))`);
+testing that it is there (`unless request.authorization`, `.present?`, `.blank?`, `.nil?`,
+`.empty?`) checks nothing. A session key is the server's own, and its presence is the sign-in check.
+`refuse unless check`,
+`check || refuse`, and `return if check` before the refusal are all read as that guard; a condition
+about the request (`unless request.get?`) is not one. The check is read through the values assigned
+before it, what the controller's methods and its callbacks written as lambdas or blocks assign to an
+instance variable it reads (an earlier callback may fill `@current_user`, as may `self.current_user =`
+for an attribute), and the project methods it calls, four steps and sixteen methods deep; a check with
+more left to read at that depth is not proven, and nor is one that reads a variable the chain sets or
+reads with `instance_variable_set` or `instance_variable_get`, or any variable when one of those is
+given a name that is not written out, or when a callback is an object (`before_action UserLoader`,
+`before_action Loader.new`) rather than a method named by a symbol or a block, or a callback hands the
+controller itself to other code (`UserLoader.call(self)`, `Loader.new(self)`, `yield self`), since
+that code is not read here. It earns nothing when any of that reads request input
+other than a credential. Every read through `request`, `params` or `cookies`, with `self.` ahead or not, is request input, by any
+method or key (`request.raw_post`, `request.body`, `request.remote_ip`, `request.env[...]`, a header),
+except the credentials: `request.authorization`, the `Authorization` header, a sealed cookie as
+above, and the session. `session[:user_id] || params[:user_id]`
+lets the caller choose, and so does a remember-me lookup on a plain cookie,
+`User.find_by(auth_token: cookies[:auth_token])`, whatever the column is called. A method whose own
+`rescue` clause neither refuses nor raises again refuses nobody.
+
+A callback that refuses access (a redirect, 401 or 403, HTTP authentication, or a raise of anything
+but a not-found or bad-request error) under a condition this check cannot prove is about the caller
+is not checked, not open, and its line names what the condition rests on when that is request input.
+Open is kept for a callback that refuses no unknown caller: one with no refusal in it, one whose
+refusal says there is no such thing (a 404 for a record not found, a 410), one that refuses only a
+caller it has identified (`redirect_to root_path if signed_in?`), and one added only for a signed-in
+caller (`before_action :require_functional!, if: :user_signed_in?`). An action that refuses only under a
+condition (`head :forbidden if ...`) still serves when the condition is false, so it is a route. A route inside a Devise `authenticate :user do` block in the routes is protected.
+A routing constraint written as a hash or a regular expression is read through; a constraint that may
+decide who reaches a route is not. A redirect route runs no controller and is left out.
+
+Reported as not checked, each route by name with the reason: a controller whose class chain leaves
+the project, a controller whose constant other code uses outside its own body, in any file (a call
+on it such as `PostsController.alias_method`, `X = PostsController`, or passing it as a value, as in
+`[PostsController].each`, or a lookup by a name written out, `Object.const_get(:PostsController)` or
+`"PostsController".constantize`), together with its subclasses, unless the use is one of the class
+methods that only read it (`renderer`, `helpers`, `controller_path`, `action_methods`, `render`); every
+controller, when code changes a class it looks up by a name not written out
+(`name.constantize.class_eval`, or a variable given the lookup and later reopened, sent a method or
+skipped from); every
+controller, when code anywhere mentions `_process_action_callbacks` or `__callbacks`, or
+`set_callback` or `reset_callbacks` other than for a chain named by a literal symbol other than
+`:process_action` (`set_callback :handle, ...` in a class of the project's own); a callback that
+refuses under a condition not proven about the caller, as above; a guard that runs or is skipped under `if:` or `unless:` (Devise's
+`unless: :devise_controller?` is read as no condition, since it holds in every project controller),
+an `only:` the check cannot read (a list in a constant, or options passed in a splat such as
+`**GUARD`), a file with a string or other literal that does not close (what follows it was not read),
+an authentication-named callback that is not defined in the
+project, an action that begins with Pundit's `authorize` (its policy may or may not let an anonymous
+caller through), a guard a skip this check does not read may take away (a skip in a loop, through
+`send` or with a splat of names, in a class macro that skips that way, or the class changed from
+outside its body, in an initializer's `to_prepare` or an `on_load` block; a skip outside every class
+body, or on a receiver that is not a class's name as written, may reach every controller), a mounted engine or Rack application, `devise_for` and `use_doorkeeper`, a route
+built at run time or in a loop, and a call in the routes file that may declare routes
+(`mount_avo`).
 
 In Java, a Spring route's path joins its class's `@RequestMapping` to its own (a mapping with no
 path is the class's path, and a nested class takes no prefix from the one around it), and its method

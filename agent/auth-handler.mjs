@@ -845,9 +845,10 @@ const hookRefusal = (reply) =>
 
 /**
  * The reason a handler counts as checking its caller, or null. `hook` names a Fastify hook's reply
- * parameter: a branch that sends a refusal on it then ends the request.
+ * parameter: a branch that sends a refusal on it then ends the request. `callback` is a pattern for
+ * what halts a Rails callback (authentication-rails.mjs): a branch matching it ends the request.
  */
-export function handlerGuard(bodies, family, { hook } = {}) {
+export function handlerGuard(bodies, family, { hook, callback } = {}) {
   const sends = hook ? hookRefusal(hook) : null;
   for (const body of bodies) {
     if (!body) continue;
@@ -859,10 +860,13 @@ export function handlerGuard(bodies, family, { hook } = {}) {
       // handler -- the other side doing the work. Its condition must then refuse every failure.
       for (const [i, b] of g.branches.entries()) {
         const sent = Boolean(sends?.test(b));
-        if (!sent && (!REFUSAL.test(b) || !(endsRequest(b) || (g.hasElse && g.last) || g.self))) continue;
+        // In a Rails callback a refusal need not return: once a callback has rendered or redirected,
+        // Rails halts the chain and the action never runs. `callback` is what refuses there.
+        const halts = Boolean(callback?.test(b));
+        if (!sent && !halts && (!REFUSAL.test(b) || !(endsRequest(b) || (g.hasElse && g.last) || g.self))) continue;
         const onTrue = (i === 0) !== Boolean(g.positive);
         const kind = covers(g.cond, onTrue ? "true" : "false", assigns);
-        if (kind === "authcall" && !DENIED.test(b) && !(sent && /\b40[13]\b|unauthorized|forbidden/i.test(b))) continue;
+        if (kind === "authcall" && !DENIED.test(b) && !((sent || halts) && /\b40[13]\b|unauthorized|forbidden|sign_?in|new_session/i.test(b))) continue;
         if (kind) return REASONS[kind];
       }
     }
