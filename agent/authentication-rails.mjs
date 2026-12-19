@@ -1485,6 +1485,14 @@ function ivarsOf(chain) {
   if (out) return out;
   out = { assigned: new Map(), unproven: new Set(), all: null };
   const add = (name, rhs) => out.assigned.set(name, [...(out.assigned.get(name) || []), rhs]);
+  // A callback that is neither a method named by a symbol nor a block or lambda written here (a
+  // constant, `Loader.new`, a variable) is an object whose `before` runs code not read here, and it
+  // may set any variable: `controller.instance_variable_set(:@current_user, ...)`.
+  for (const st of chain.stmts) {
+    if (!CALLBACK_ADD.test(st.call.name)) continue;
+    const object = st.args.positional.find((v) => v.sym === undefined && v.lambda === undefined);
+    if (object) out.all ||= `${st.call.name} ${object.const ?? object.text ?? object.raw ?? object.str ?? "..."}`.slice(0, 80);
+  }
   const texts = [...chain.defs.map((d) => d.body), ...chain.stmts.map((st) => st.text || "")];
   for (const text of texts) {
     for (const line of text.split("\n")) {
@@ -1566,25 +1574,47 @@ function expandCondition(chain, before, cond) {
   return { text, unread };
 }
 
-// Request input: parameters, the query, headers, the Rack env, cookies. `request.` is required for
-// headers and env, which name other things too (`response.headers`).
-const REQUEST_INPUT =
-  /\b(?:(?:request\s*\.\s*)?(params|query_parameters|request_parameters|cookies|cookie_jar)|request\s*\.\s*(headers|env|parameters|path_parameters|filtered_parameters|GET|POST|query_string))\b(?:\s*\.\s*(signed_or_encrypted|signed|encrypted|permanent))?(?:\s*\.\s*(signed_or_encrypted|signed|encrypted))?(?:\s*\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\])?|\s*\.\s*(?:fetch|dig|expect|require|\[\])\s*\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])(?:\s*\))?)?/g;
 /**
- * The request input in the text: { at, end, credential } each. Only two are credentials: the
- * Authorization header, and a signed or encrypted cookie, which the caller cannot forge. A parameter
- * or another header is not, whatever it is called.
+ * Request input is every read through `request`, `params` or `cookies` (`controller.params` too), by
+ * any method or key, with five exceptions, the credentials: `request.authorization`, the
+ * `Authorization` header (`request.headers[...]` or `request.env["HTTP_AUTHORIZATION"]`), a cookie
+ * read through `signed`, `encrypted` or `signed_or_encrypted` (after `permanent` too) on `cookies` or
+ * `request.cookie_jar`, and `request.session`. Read in the text with its strings blanked, so a word in a
+ * string is not a read, with the key taken from the text itself.
+ */
+const REQUEST_READ = /(?<![\w@:$])(?<!(?<!\bcontroller)\.)(?<!\.\s+)(request|params|cookies)\b(?![?!]|\s*:(?!:)|\s*(?:\|\||&&|[-+*\/])?=(?![=~>]))((?:\s*&?\.\s*[A-Za-z_]\w*[?!]?)*)/g;
+const KEY_AFTER = /^\s*(?:\[\s*(?::(\w+)|["']([^"'\n]{0,80})["'])\s*\]|\(\s*(?::(\w+)|["']([^"'\n]{0,80})["'])\s*\))/;
+const SEALED = new Set(["signed", "encrypted", "signed_or_encrypted"]);
+const sealedThrough = (names) => {
+  for (const n of names) {
+    if (SEALED.has(n)) return true;
+    if (n !== "permanent") return false;
+  }
+  return false;
+};
+
+/**
+ * The request input in the text: { at, end, credential } each.
  */
 function requestInputs(text) {
   const out = [];
-  for (const m of text.matchAll(REQUEST_INPUT)) {
-    const key = m[5] ?? m[6] ?? m[7] ?? m[8];
-    // Sealed by the accessor it is read through, `cookies.signed[...]`, never by its key.
-    const sealed = (m[1] === "cookies" || m[1] === "cookie_jar") && [m[3], m[4]].some((a) => a === "signed" || a === "encrypted" || a === "signed_or_encrypted");
-    const authorization = m[2] === "headers" && key !== undefined && /^(?:HTTP_)?AUTHORIZATION$/i.test(key);
-    out.push({ at: m.index, end: m.index + m[0].length, credential: sealed || authorization });
+  const masked = maskRuby(text);
+  for (const m of masked.matchAll(REQUEST_READ)) {
+    const names = m[2].split(".").map((n) => n.replace(/[\s&]/g, "")).filter(Boolean);
+    let end = m.index + m[0].length;
+    const k = KEY_AFTER.exec(text.slice(end, end + 120));
+    const key = k ? k[1] ?? k[2] ?? k[3] ?? k[4] : undefined;
+    if (k) end += k[0].length;
+    let credential = false;
+    if (m[1] === "cookies") credential = sealedThrough(names);
+    else if (m[1] === "request") {
+      const [first, ...rest] = names;
+      if (first === "authorization" || first === "session") credential = true;
+      else if (first === "cookie_jar") credential = sealedThrough(rest);
+      else if ((first === "headers" || first === "env") && key !== undefined && rest.length <= 1 && rest.every((n) => n === "fetch" || n === "dig") && /^(?:HTTP_)?AUTHORIZATION$/i.test(key)) credential = true;
+    }
+    out.push({ at: m.index, end, credential });
   }
-  for (const m of text.matchAll(/\brequest\s*\.\s*authorization\b/g)) out.push({ at: m.index, end: m.index + m[0].length, credential: true });
   return out;
 }
 

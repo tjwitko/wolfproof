@@ -251,8 +251,9 @@ the controller inherits from a library's controller (Devise's or Clearance's), w
 not in the project; the guard runs only `if:` a condition, or is skipped `if:` one, which this check
 does not evaluate; the action begins with Pundit's `authorize`, whose policy may let an anonymous
 caller through; a callback refuses, but under a condition not proven to be about the caller, such
-as one that rests on a parameter, a header other than `Authorization` or a cookie not read through
-`signed` or `encrypted`; the routes file's own app has no controller file for the route (one of the
+as one that rests on a parameter, the body, a header other than `Authorization`, or anything else
+read through `request` but the `Authorization` header and the session, or a cookie not read through
+`signed` or `encrypted`, or one that reads an instance variable a callback object may set; the routes file's own app has no controller file for the route (one of the
 same name in an engine or `lib/` is not used for it); other
 code uses the controller's class outside its own body (a lookup by name such as `const_get` or
 `constantize` included), or reaches into the callback chain

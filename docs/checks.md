@@ -474,10 +474,13 @@ instance variable it reads (an earlier callback may fill `@current_user`, as may
 for an attribute), and the project methods it calls, four steps and sixteen methods deep; a check with
 more left to read at that depth is not proven, and nor is one that reads a variable the chain sets or
 reads with `instance_variable_set` or `instance_variable_get`, or any variable when one of those is
-given a name that is not written out. It earns nothing when any of that reads request input
-other than a credential: parameters (`params`, `request.params`, `request.parameters`,
-`request.GET`, `request.POST`, the query string), a header other than `Authorization`, `request.env`,
-or any other cookie read. `session[:user_id] || params[:user_id]`
+given a name that is not written out, or when a callback is an object (`before_action UserLoader`,
+`before_action Loader.new`) rather than a method named by a symbol or a block, since its code is not
+read here. It earns nothing when any of that reads request input
+other than a credential. Every read through `request`, `params` or `cookies` is request input, by any
+method or key (`request.raw_post`, `request.body`, `request.remote_ip`, `request.env[...]`, a header),
+except the credentials: `request.authorization`, the `Authorization` header, a sealed cookie as
+above, and the session. `session[:user_id] || params[:user_id]`
 lets the caller choose, and so does a remember-me lookup on a plain cookie,
 `User.find_by(auth_token: cookies[:auth_token])`, whatever the column is called. A method whose own
 `rescue` clause neither refuses nor raises again refuses nobody.

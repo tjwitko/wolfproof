@@ -454,8 +454,14 @@ test("rails: lambdas, HTTP authentication, http_basic_authenticate_with, a raisi
     // `return if C` then a refusal is read as `unless C ... refuse`, credited when C is a credential
     // check by its structure: a signature verified, not a predicate the project names valid_signature?.
     [
-      "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    return if verify_signature(sig, request.raw_post)\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
+      "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    return if verify_signature(request.authorization, ENV.fetch('HOOK_KEY'))\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
       ["P", "P"],
+    ],
+    // What the check rests on is read through `request` by any method, `raw_post` included: only the
+    // Authorization header, a sealed cookie and the session are credentials.
+    [
+      "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    return if verify_signature(sig, request.raw_post)\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
+      ["U", "U"],
     ],
     [
       "  before_action :validate_webhook_key\n\n  def validate_webhook_key\n    body = request.body.read\n    return if key.valid_signature?(sig, body)\n    logger.warn 'bad'\n    render plain: 'no', status: :unauthorized\n  end",
@@ -469,6 +475,7 @@ test("rails: lambdas, HTTP authentication, http_basic_authenticate_with, a raisi
     ["  before_action :load_payload!\n\n  def load_payload!\n    Webhook.decode!(request.raw_post, ENV.fetch('HOOK_KEY'))\n  end", ["O", "O"]],
     // A bare return ahead of the check lets those requests through to the action.
     ["  before_action :authenticate_user\n\n  def authenticate_user\n    return if request.format.json?\n    redirect_to login_path unless current_user\n  end", ["U", "U"]],
+    ["  before_action :authenticate_user\n\n  def authenticate_user\n    return if Rails.env.development?\n    redirect_to login_path unless current_user\n  end", ["U", "U"]],
     ["  before_action :authenticate_user\n\n  def authenticate_user\n    redirect_to login_path unless current_user\n  end", ["P", "P"]],
   ];
   for (const [body, want] of cases) {
@@ -1053,9 +1060,30 @@ test("rails: an instance variable set by name, in a lambda callback, or through 
   assert.deepEqual(m(`  before_action :load\n  attr_writer :current_user\n\n  def load\n    self.current_user = User.find_by(id: session[:uid])\n  end\n${reader}`), ["P", "P"]);
 });
 
+test("rails: request input is every read through request, params or cookies but the credentials", () => {
+  const m = (cond) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :require_login\n\n  def require_login\n    @current_user = User.find_by(id: ${cond})\n    redirect_to login_path unless @current_user\n  end\n${actions("index", "show")}`) });
+  for (const input of ['JSON.parse(request.raw_post)["uid"]', "request.body.read", "request.remote_ip", "request.env['HTTP_X_USER']", "request.env['rack.session']", "request.headers['X-User']", "request.headers.fetch('X-User')", "request.query_parameters[:uid]", "request.params[:uid]", "request.cookies[:uid]", "request", "params.dig(:user, :id)", "cookies[:uid]", "controller.params[:uid]", "request&.raw_post"]) {
+    assert.deepEqual(m(input), ["U", "U"], input);
+  }
+  for (const credential of ["session[:uid]", "request.session[:uid]", "decode(request.authorization)", "decode(request.headers['Authorization'])", "decode(request.headers.fetch('Authorization'))", "decode(request.env['HTTP_AUTHORIZATION'])", "cookies.signed[:uid]", "request.cookie_jar.encrypted[:uid]", 'session[:uid] || "bad request"', 'session[:uid] || "see params"']) {
+    assert.deepEqual(m(credential), ["P", "P"], credential);
+  }
+});
+
+test("rails: a callback object runs code not read here, so no instance variable a guard reads is proven", () => {
+  const m = (callbacks) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `${callbacks}\n  before_action :require_login\n\n  def require_login\n    redirect_to login_path unless @current_user\n  end\n\n  def load\n    @current_user = User.find_by(id: session[:uid])\n  end\n${actions("index", "show")}`) });
+  assert.deepEqual(m("  before_action :load"), ["P", "P"]);
+  assert.deepEqual(m("  before_action :load, -> { @x = 1 }"), ["P", "P"]);
+  for (const object of ["  before_action :load, UserLoader", "  before_action UserLoader", "  before_action UserLoader.new(:x)", "  before_action loader", "  prepend_before_action Loaders::User", "  around_action UserLoader"]) {
+    assert.deepEqual(m(object), ["U", "U"], object);
+  }
+  // With no instance variable in what the guard reads, an object callback takes nothing away.
+  assert.deepEqual(marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action UserLoader\n  before_action :require_login\n\n  def require_login\n    redirect_to login_path unless session[:uid]\n  end\n${actions("index", "show")}`) }), ["P", "P"]);
+});
+
 test("rails: a cookie is sealed by the accessor read through, cookies.signed or cookies.encrypted, never by its key", () => {
   const m = (cookie) => marks({ ...PLAIN, "app/controllers/notes_controller.rb": ctrl("NotesController", `  before_action :prepare\n\n  def prepare\n    redirect_to "/login" unless User.find_by(token: ${cookie})\n  end\n${actions("index", "show")}`) });
-  for (const cookie of ["cookies[:signed_token]", 'cookies["unsigned_token"]', "cookies.fetch(:encrypted_id)", "cookies[:encrypted]", "request.cookies['signed']", "request.cookie_jar[:user_id]", "request.cookie_jar.permanent[:user_id]", "request.parameters[:uid]", "request.GET['uid']", "request.path_parameters[:uid]"]) {
+  for (const cookie of ["cookies[:signed_token]", 'cookies["unsigned_token"]', "cookies.fetch(:encrypted_id)", "cookies[:encrypted]", "request.cookies['signed']", "request.cookie_jar[:user_id]", "request.cookie_jar.permanent[:user_id]", "cookies.to_hash.signed[:token]", "request.parameters[:uid]", "request.GET['uid']", "request.path_parameters[:uid]"]) {
     assert.deepEqual(m(cookie), ["U", "U"], cookie);
   }
   for (const cookie of ["cookies.signed[:token]", "cookies.encrypted[:token]", "cookies.permanent.signed[:token]", "cookies.permanent.encrypted.fetch(:token)", "cookies.signed[:unsigned]", "request.cookie_jar.signed[:user_id]", "cookies.signed_or_encrypted[:user_id]"]) {
