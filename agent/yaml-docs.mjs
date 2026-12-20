@@ -319,6 +319,19 @@ const JINJA_SCALAR = new Set(["int", "float", "bool", "length", "count", "wordco
 const isIdent = (t) => /^[A-Za-z_]/.test(t);
 const isField = (t) => /^\.\w/.test(t);
 const startsOperand = (t) => isStr(t) || /^\d/.test(t) || isField(t) || t[0] === "$" || (isIdent(t) && !TPL_WORDS.has(t)) || t === "(";
+// Is the function name at `i` given an argument the way Go writes one? A name, a space, then an operand
+// is Go: Jinja does not juxtapose. But Jinja reads `name (x)` as `name(x)`, a call, so a bracket counts
+// only when what opens it is something Jinja cannot write: a `.Field` path, `.`, a `$` variable, or a
+// function, itself judged by this where it stands. Go's `not`, `and` and `or` are Jinja words too, and
+// `(not "a")` is Jinja, so one of those needs one of the others after it.
+const goOnly = (t = "") => isField(t) || t === "." || t[0] === "$";
+function goArgument(ts, i) {
+  const next = ts[i + 1];
+  if (!next?.ws) return false;
+  if (next.t !== "(") return next.t === "." || startsOperand(next.t);
+  const t = ts[i + 2]?.t ?? "";
+  return goOnly(t) || (TPL_FUNCS.has(t) && (!TPL_WORDS.has(t) || goOnly(ts[i + 3]?.t)));
+}
 
 // Whether an ERB expression is one of the shapes above.
 function plainRuby(expr, locals) {
@@ -401,8 +414,9 @@ function plainTemplate(expr, locals, dot = true) {
       if (TPL_WORDS.has(t)) continue;
       // A known function or filter is one only where it is used as one: after `|`, or given an
       // argument, as Go writes it. `{{ count }}` alone is a variable that happens to share the name,
-      // and `{{ quote(m) }}` calls one, in Jinja a global or a variable, either of which may be anything.
-      if (TPL_FUNCS.has(t) && (prev?.t === "|" || (next?.ws && startsOperand(next.t)))) continue;
+      // and `{{ quote(m) }}` or `{{ quote (m) }}` calls one, in Jinja a global or a variable, either of
+      // which may be anything.
+      if (TPL_FUNCS.has(t) && (prev?.t === "|" || goArgument(ts, i))) continue;
       // Any other name: a Jinja variable, which may hold anything, or a function this does not know,
       // called (`include "x" .`, `lookup(...)`, `| toJson`). Either way only `scalarPipeline` passes it.
       jinjaName = true;
@@ -448,7 +462,18 @@ function scalarPipeline(ts) {
 // Each tag in order, its locals as they are assigned: the first output tag whose value is not a known
 // shape, or ERB control tag that is not a condition, an `end` or an assignment.
 function tagValues(text, tags) {
+  // A local is plain only if every assignment to it is, wherever it stands: a branch not taken, or a
+  // loop's next pass, prints what a later one set. So read the file until no local changes, each
+  // once found not plain staying so.
   const locals = new Map();
+  for (;;) {
+    const before = [...locals].join();
+    const lost = scanTags(text, tags, locals);
+    if (lost || [...locals].join() === before) return lost;
+  }
+}
+
+function scanTags(text, tags, locals) {
   const dots = [true];
   for (const t of tags) {
     const kind = text.slice(t.at, t.at + 2);
@@ -467,8 +492,7 @@ function tagValues(text, tags) {
       }
       const set = /^([a-z_]\w*)\s*(\|\|)?=(?!=)\s*(.*)$/s.exec(inner);
       if (set) {
-        const ok = plainRuby(set[3], locals) && (!set[2] || locals.get(`erb:${set[1]}`) !== false);
-        locals.set(`erb:${set[1]}`, ok);
+        locals.set(`erb:${set[1]}`, locals.get(`erb:${set[1]}`) !== false && plainRuby(set[3], locals));
         continue;
       }
       return `a control tag that may print, at line ${lineNo(text, t.at)}`;
@@ -484,7 +508,7 @@ function tagValues(text, tags) {
       const enclosing = dots.length > 1 ? dots[dots.length - 2] : true;
       const otherwise = /^else\b\s*/.exec(inner);
       const set = /^(?:else\s+)?(?:(?:range|with|if)\s+)?(\$\w+)(?:\s*,\s*(\$\w+))?\s*:?=\s*(.*)$/s.exec(inner);
-      if (set) for (const name of [set[1], set[2]]) if (name) locals.set(name, plainTemplate(set[3], locals, otherwise ? enclosing : dot));
+      if (set) for (const name of [set[1], set[2]]) if (name) locals.set(name, locals.get(name) !== false && plainTemplate(set[3], locals, otherwise ? enclosing : dot));
       if (otherwise) {
         const rebound = /^(with|range)\b\s*(.*)$/s.exec(inner.slice(otherwise[0].length));
         if (dots.length > 1) dots[dots.length - 1] = rebound ? plainTemplate(rebound[2].replace(/^\$\w+(?:\s*,\s*\$\w+)?\s*:?=\s*/, ""), locals, enclosing) : enclosing;

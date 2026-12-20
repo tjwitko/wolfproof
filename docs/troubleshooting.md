@@ -258,7 +258,7 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and plain
   values. The shapes known to print one line: an ENV read (`ENV["X"]`, `ENV.fetch(...)`,
   `ENV.key?(...)`); a Go path (`.Values.a.b`, `$x`), not through `.Files`; an ERB local or Go
-  `$x` assigned in the same file from one of these;
+  `$x` that every assignment in the same file sets to one of these;
   literals, comparisons, `? :`, `||`; and functions, filters and methods that keep a scalar
   (`quote`, `squote`, `default`, `upper`, `lower`, `trim`, `int`, `eq`, `index`, `upcase`,
   `downcase`, `strip`, `to_s`, `to_i`, `include?`, `&.to_json` on an ENV value, and a few more).
@@ -267,8 +267,10 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   printed as it stands, and so does a Ruby character literal or symbol (`?:`, `:a`): a ternary's `?`
   and `:` need a space after them. Inside a Go `with` or `range` over anything else, `.` and paths
   from it are not plain; an `else` branch sees the enclosing dot, or what `else with` or
-  `else range` rebinds it to. A function's name used bare (`{{ count }}`) is a variable, not the
-  function. A Jinja variable may hold a dict, which prints as a mapping, so a value using one must
+  `else range` rebinds it to. A function's name is the function only where it is piped or given
+  an argument as Go writes it: `{{ count }}` alone is a variable, and `{{ quote (m) }}` is a Jinja
+  call; `{{ quote (.Values.a) }}` is Go. A local is plain only if every assignment to it in the
+  file is, since a branch or a loop's next pass can print any of them. A Jinja variable may hold a dict, which prints as a mapping, so a value using one must
   be that variable, its attributes and indexes, then filters ending in one that gives a scalar
   whatever it is given: `int`, `float`, `bool`, `length`, `count`, `wordcount` or `quote`. Filters
   bind tighter than operators, so `{{ a ~ b | int }}` prints `a` as it is and is not that shape;

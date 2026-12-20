@@ -361,10 +361,11 @@ test("an output tag outside the known one-line shapes, or an ERB control tag tha
   assert.match(lostCoverage("metadata:\n  annotations: <%= annotations.to_json %>\n", "irsa"), /may print/);
   assert.equal(lostCoverage(email, "manifest"), null);
   assert.equal(lostCoverage(database, "manifest"), null);
-  // A local is what it was last set to, from what it was set.
+  // A local set anywhere to what is not plain is not plain: a branch or a loop can print that value.
   assert.match(lostCoverage('<% user = ENV["U"] %>\n<% user = File.read("k") %>\nx: <%= user %>\n', "manifest"), /may print/);
   assert.match(lostCoverage('<% user = File.read("k") %>\n<% user ||= ENV["U"] %>\nx: <%= user %>\n', "manifest"), /may print/);
-  assert.equal(lostCoverage('<% user = File.read("k") %>\n<% user = ENV["U"] %>\nx: <%= user %>\n', "manifest"), null);
+  assert.match(lostCoverage('<% user = File.read("k") %>\n<% user = ENV["U"] %>\nx: <%= user %>\n', "manifest"), /may print/);
+  assert.equal(lostCoverage('<% user = ENV["A"] %>\n<% user = ENV["U"] %>\nx: <%= user %>\n', "manifest"), null);
   assert.match(lostCoverage("{{- $m := .Files.Get \"k\" }}\nx: {{ $m }}\n", "manifest"), /may print/);
   // Through a scalar filter a Jinja name is safe, whatever it was set from.
   assert.equal(lostCoverage("{% for m in lookup('file', 'k') %}\nx: {{ m | int }}\n{% endfor %}\n", "manifest"), null);
@@ -482,5 +483,35 @@ test("a bare name shared with a function, a Ruby character literal, and an else 
     `{{- with .Values.a }}${nl}{{- else with $d := .Values.db }}${nl}x: {{ $d }}${nl}{{- end }}${nl}`,
     `{{- with .Values.a }}${nl}{{- else with $d := .Values.db }}${nl}x: {{ .host }}${nl}{{- end }}${nl}`,
     `{{- else }}${nl}x: {{ .Values.a }}${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+});
+
+// Round five: a local is plain only if every assignment to it is, and Jinja reads `name (x)` as a call.
+test("a local any assignment makes not plain, and a function name before a bracket Jinja could write", () => {
+  const nl = "\n";
+  for (const text of [
+    // Branches: the one not last in the file may be the one taken.
+    `<% if ENV["A"] %>${nl}<% x = File.read("k") %>${nl}<% else %>${nl}<% x = ENV["B"] %>${nl}<% end %>${nl}y: <%= x %>${nl}`,
+    `{{- if .Values.a }}${nl}{{- $x = .Files.Get "k" }}${nl}{{- else }}${nl}{{- $x = .Values.u }}${nl}{{- end }}${nl}y: {{ $x }}${nl}`,
+    `{{- $x := .Values.u }}${nl}{{- range .Values.l }}${nl}{{- $x = .Files.Get "k" }}${nl}{{- $x = .Values.u }}${nl}{{- end }}${nl}y: {{ $x }}${nl}`,
+    // A loop's next pass prints what was set after the print in this one.
+    `{{- $x := .Values.u }}${nl}{{- range .Values.l }}${nl}y: {{ $x }}${nl}{{- $x = .Files.Get "k" }}${nl}{{- end }}${nl}`,
+    `<% x = ENV["A"] %>${nl}<% while ENV["B"] %>${nl}y: <%= x %>${nl}<% x = File.read("k") %>${nl}<% end %>${nl}`,
+    // Through another local, set before or after.
+    `{{- $x := .Values.u }}${nl}{{- $y := $x }}${nl}{{- $x = .Files.Get "k" }}${nl}y: {{ $y }}${nl}`,
+    `<% x = ENV["A"] %>${nl}<% y = x %>${nl}<% x = File.read("k") %>${nl}y: <%= y %>${nl}`,
+    // `name (x)` is `name(x)` in Jinja, a call of whatever the name is bound to.
+    `x: {{ quote (m) }}${nl}`, `x: {{ quote ("a") }}${nl}`, `x: {{ quote (m.k) }}${nl}`, `x: {{ default (m, 1) }}${nl}`,
+    `x: {{ quote ((m)) }}${nl}`, `x: {{ quote (default(m)) }}${nl}`, `x: {{ quote (default (m)) }}${nl}`,
+    `x: {{ quote (not "a") }}${nl}`, `x: {{ quote (default) }}${nl}`, `x: {{ quote (default("a")) }}${nl}`, `x: {{ quote (1) }}${nl}`,
+    `{% set quote = lookup %}${nl}x: {{ quote ('file', 'k') }}${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /may print/, text);
+  for (const text of [
+    `<% if ENV["A"] %>${nl}<% x = ENV["C"] %>${nl}<% else %>${nl}<% x = ENV["B"] %>${nl}<% end %>${nl}y: <%= x %>${nl}`,
+    `{{- if .Values.a }}${nl}{{- $x = .Values.v }}${nl}{{- else }}${nl}{{- $x = .Values.u }}${nl}{{- end }}${nl}y: {{ $x }}${nl}`,
+    `<% y = x %>${nl}<% x = ENV["A"] %>${nl}`,
+    `x: {{ quote (.Values.a) }}${nl}`, `x: {{ quote (default "x" .Values.a) }}${nl}`, `x: {{ quote ($.Values.a) }}${nl}`,
+    `x: {{ quote (default (quote .Values.a) .Values.b) }}${nl}`, `x: {{ quote (not .Values.a) }}${nl}`, `x: {{ quote (and $.Values.a .Values.b) }}${nl}`, `x: {{ quote (.) }}${nl}`, `x: {{ quote . }}${nl}`,
+    `{% set quote = lookup %}${nl}x: {{ m | quote }}${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
