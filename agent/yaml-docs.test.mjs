@@ -684,3 +684,30 @@ test("Jinja prints a raw block's tags as text, so the keys between them are read
     `a: {% raw %}x {# note #} y{% endraw %}${nl}`, `{% if m %}${nl}a: {% raw %}x {# note #} y{% endraw %}${nl}{% endif %}${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
+
+test("an ERB assignment that may write into the output, and code after a `<% #` comment's line, are lost coverage", () => {
+  const nl = "\n", R = `File.read("k")`;
+  for (const text of [
+    // The buffer, in any of its names, a helper that appends to it, more than one statement, code run by name.
+    `<% x = concat(${R}) %>${nl}a: 1${nl}`, `<% x = (@output_buffer << ${R}) %>${nl}a: 1${nl}`, `<% x = 1; concat(${R}) %>${nl}a: 1${nl}`,
+    `<% x = _erbout << ${R} %>${nl}a: 1${nl}`, `<% x = safe_concat(${R}) %>${nl}a: 1${nl}`, `<% x = 1${nl}concat(${R}) %>${nl}a: 1${nl}`,
+    `<% _erbout = ${R} %>${nl}a: 1${nl}`, `<% x = _buf.insert(0, ${R}) %>${nl}a: 1${nl}`, `<% x = output_buffer.safe_append = ${R} %>${nl}a: 1${nl}`,
+    `<% x = s.sub!(/\\A/, ${R}) %>${nl}a: 1${nl}`, `<% x = m[0] = ${R} %>${nl}a: 1${nl}`, `<% x = send(:concat, ${R}) %>${nl}a: 1${nl}`,
+    `<% x = eval("concat(${R})") %>${nl}a: 1${nl}`, `<% x = "#{concat(${R})}" %>${nl}a: 1${nl}`,
+    // Each alone: a second statement, on a line or after `;`, which may call anything; a buffer ERB was
+    // given another name (`@o`, `out`); one of its names; a method called by name.
+    `<% x = 1; f(${R}) %>${nl}a: 1${nl}`, `<% x = 1${nl}f(${R}) %>${nl}a: 1${nl}`, `<% x = @o.write(${R}) %>${nl}a: 1${nl}`,
+    `<% x = out << ${R} %>${nl}a: 1${nl}`, `<% x = out.insert(0, ${R}) %>${nl}a: 1${nl}`, `<% x = o.value = ${R} %>${nl}a: 1${nl}`,
+    `<% _buf = ${R} %>${nl}a: 1${nl}`, `<% x = send(:f, ${R}) %>${nl}a: 1${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /an assignment that may print, at line 1/, text);
+  // Only `<%#` is ERB's comment tag: after `<% #` or `<%- #` the comment ends with its line.
+  for (const text of [`<% # note${nl}concat(${R}) %>${nl}a: 1${nl}`, `<%- # note${nl}_erbout << ${R} %>${nl}a: 1${nl}`]) {
+    assert.match(lostCoverage(text, "manifest") ?? "null", /a control tag that may print, at line 1/, text);
+  }
+  assert.match(lostCoverage(`<% # note${nl}# more${nl}x = _erbout << ${R} %>${nl}a: 1${nl}`, "manifest") ?? "null", /an assignment that may print/);
+  for (const text of [
+    `<% x = ${R} %>${nl}a: 1${nl}`, `<% x = "a;b@c<<d" %>${nl}a: 1${nl}`, `<% x = 'a; #{concat}' %>${nl}a: 1${nl}`, `<% x = y != z %>${nl}a: 1${nl}`,
+    `<%# note${nl}concat(${R}) %>${nl}a: 1${nl}`, `<% # note %>${nl}a: 1${nl}`, `<%- # note -%>${nl}a: 1${nl}`, `<% # note${nl}# more %>${nl}a: 1${nl}`,
+    `<% if ENV["A"] %>${nl}a: 1${nl}<% # note${nl}end %>${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+});

@@ -600,6 +600,15 @@ function jinjaCannotParse(inner) {
   });
 }
 
+// An ERB statement that may write into what the template renders, though its tag prints nothing:
+// more than one statement, the buffer (`_erbout`, Erubi's `_buf`, Rails' `@output_buffer`, or any
+// instance variable, as ERB may be given another), a call that appends to or changes a string in
+// place, or one that calls a method by name or runs code. A string with no `#{}` in it runs nothing.
+const RUBY_WRITES = /[;\n@]|<<|\w!|\]\s*=(?![=~>])|\.\s*\w+\s*=(?![=~>])|\b(?:concat|safe_concat|safe_append|append|insert|prepend|replace|_erbout|_buf|output_buffer|send|__send__|public_send|method|eval|instance_eval|instance_exec|class_eval|module_eval|instance_variable_get|instance_variable_set|binding|define_method)\b/;
+function rubyMayWrite(statement) {
+  return RUBY_WRITES.test(statement.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\#]|\\.|#(?!\{))*"/g, "\"\""));
+}
+
 function scanTags(text, tags, locals, go) {
   const dots = [true];
   for (const t of tags) {
@@ -611,7 +620,11 @@ function scanTags(text, tags, locals, go) {
         if (!plainRuby(inner.replace(/^==?/, ""), locals)) return `an output tag that may print a block of lines, at line ${lineNo(text, t.at)}`;
         continue;
       }
-      if (inner.startsWith("#") || /^(?:end|else|begin|ensure)$/.test(inner)) continue;
+      // Only `<%#` is ERB's comment tag. In `<% # note` the Ruby comment ends at the line's end, and
+      // the lines after it run.
+      if (text[t.at + 2] === "#") continue;
+      inner = inner.replace(/^(?:#[^\n]*(?:\n\s*|$))+/, "");
+      if (!inner || /^(?:end|else|begin|ensure)$/.test(inner)) continue;
       const cond = /^(?:if|elsif|unless|while|until|when|case)\s+(.*)$/s.exec(inner);
       if (cond) {
         if (!plainRuby(cond[1], locals)) return `a tag whose condition may print, at line ${lineNo(text, t.at)}`;
@@ -619,6 +632,7 @@ function scanTags(text, tags, locals, go) {
       }
       const set = /^([a-z_]\w*)\s*(\|\|)?=(?!=)\s*(.*)$/s.exec(inner);
       if (set) {
+        if (rubyMayWrite(inner)) return `an assignment that may print, at line ${lineNo(text, t.at)}`;
         locals.set(`erb:${set[1]}`, locals.get(`erb:${set[1]}`) !== false && plainRuby(set[3], locals));
         continue;
       }
