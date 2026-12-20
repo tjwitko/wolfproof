@@ -248,7 +248,9 @@ function tagClose(text, from, closer, seen) {
 // `<%`, and `{% %}` or `{# #}` holding `{{`, which Go reads and Jinja does not. Jinja reads what is
 // between `{% raw %}` and `{% endraw %}` as text, so an `{% endraw %}` inside a tag here ends a block
 // whose tag runs on in this reading. Either is lost coverage. A `{% raw %}` with no end Jinja rejects;
-// one inside a raw block is text, and looking for its end again would make this quadratic.
+// one inside a raw block is text, and looking for its end again would make this quadratic. Where it
+// finds none, it marks each `{% raw %}` and `{% endraw %}` `edge`, and each other tag Jinja reads
+// between them `raw`, for the keys read as Jinja renders the file.
 const HOLDS = { "<%": /\{[{%]/, "{{": /<%/, "{%": /<%|\{\{/, "{#": /<%|\{\{/ };
 const RAW = /^\{%[-+]?\s*raw\s*[-+]?%\}$/;
 const END_RAW = /\{%[-+]?\s*endraw\s*[-+]?%\}/g;
@@ -256,6 +258,8 @@ function hiddenTag(text, tags) {
   let rawEnd = -1;
   for (const t of tags) {
     if (t.unclosed) break;
+    if (t.at === rawEnd) t.edge = true;
+    else if (t.at < rawEnd && t.kind !== "<%") t.raw = true;
     if (t.at < rawEnd && t.end > rawEnd) return `an \`{% endraw %}\` inside a tag, at line ${lineNo(text, rawEnd)}`;
     const open = text.slice(t.at, t.at + 2);
     if (HOLDS[open].test(text.slice(t.at + 2, t.end - 2))) return `a tag holding another kind of tag, at line ${lineNo(text, t.at)}`;
@@ -264,6 +268,7 @@ function hiddenTag(text, tags) {
       const end = END_RAW.exec(text);
       if (!end) return `a \`{% raw %}\` with no end, at line ${lineNo(text, t.at)}`;
       rawEnd = end.index;
+      t.edge = true;
     }
   }
   return null;
@@ -669,17 +674,19 @@ export function lostCoverage(text, wants) {
   if (key) return `it has the key \`${key}\``;
   if (tags.length && !parses) return "with its tags taken out it does not parse, so what it renders is not known";
   // Each engine prints the others' tags as text, keys inside them included, so the keys are read again
-  // as each engine would render the file: with only its own tags taken out. Go's reading is Jinja's
-  // where the file has no `{% %}` or `{# #}` tag (the same `{{ }}` tags); where it has one, every
-  // `{{ }}` is a one-line value by now, and ERB's reading differs from Go's only by keeping its text. Where it has no control tag
-  // in the file, that text is what it prints, but for its values, so text that does not parse is a file
-  // it cannot render; with one, which branch prints is not known, and that is lost. (A Go control tag
-  // where Jinja may render the file is lost by now, as one that prints.)
+  // as each engine would render the file: with only its own tags taken out, and Jinja's not where a
+  // raw block prints them as text. Go's reading is Jinja's where the file has no `{% %}` or `{# #}`
+  // tag (the same `{{ }}` tags); where it has one, every `{{ }}` is a one-line value by now, and ERB's
+  // reading differs from Go's only by keeping its text. Where an engine has no control tag in the file
+  // (a raw block's ends are none: they print what is between them), that text is what it prints, but
+  // for its values, so text that does not parse is a file it cannot render; with one, which branch
+  // prints is not known, and that is lost. (A Go control tag where Jinja may render the file is lost
+  // by now, as one that prints.)
   for (const engine of ENGINES) {
-    const own = tags.filter((t) => engine.reads.includes(t.kind));
+    const own = tags.filter((t) => engine.reads.includes(t.kind) && !t.raw);
     const read = keysIn(withoutTags(text, own), w.keys);
     if (read.key) return `it has the key \`${read.key}\` as ${engine.name} renders it`;
-    if (!read.parses && own.some((t) => !t.output)) return `as ${engine.name} renders it, it does not parse, so what it renders is not known`;
+    if (!read.parses && own.some((t) => !t.output && !t.edge)) return `as ${engine.name} renders it, it does not parse, so what it renders is not known`;
   }
   return null;
 }

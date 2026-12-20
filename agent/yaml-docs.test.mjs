@@ -596,6 +596,7 @@ test("a closer in a string or a bracket does not end a tag, and a tag holding an
     `a: x{% raw %}y{% set m = '{{ .Files.Get "k" }}' %}{% endraw %}${nl}`,
     // Jinja reads a raw block as text, up to its end.
     `a: x{% raw %}{#{% endraw %}y${nl}{% include "k" %}${nl}b: x{% raw %}#}{% endraw %}y${nl}`,
+    `a: x{% raw %}{#{% endraw %}y${nl}# {% include "k" %}${nl}b: x{% raw %}#}{% endraw %}y${nl}`,
     `{% raw %}{% set m = '{% endraw %}{% include "k" %}{% raw %}' %}{% endraw %}${nl}`,
     `{% raw %}${nl}a: 1${nl}`,
   ]) assert.ok(lostCoverage(text, "manifest"), text);
@@ -660,5 +661,26 @@ test("where Jinja may render it, every `{{ }}` prints, and keys are read as each
     `x: {{ .Values.a | default nil }}${nl}`, `{{/* a comment */}}${nl}x: {{ .Values.b }}${nl}`, `{# note #}${nl}x: 1${nl}`,
     `{# note #}${nl}x: {{ m | int }}${nl}`, `<%# note %>${nl}x: <%= ENV["A"] %>${nl}`, `{% if m %}${nl}a: {{ m | int }}${nl}{% endif %}${nl}`,
     `a: <%= ENV["A"] %>${nl}b: {{ 1 }} {{ 2 }}${nl}`, `port: <%= ENV.fetch('SMTP_PORT', nil) %>${nl}`, `<% user = ENV["U"] %>${nl}development:${nl}  user: <%= user %>${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+});
+
+test("Jinja prints a raw block's tags as text, so the keys between them are read as it renders the file", () => {
+  const nl = "\n";
+  const k = `"\\x6bind": Pod${nl}"\\x61piVersion": v1${nl}`;
+  for (const [text, wants] of [
+    [`{% raw %}${nl}a: 1${nl}b: x {#${nl}${k}c: x #}${nl}{% endraw %}${nl}`, "manifest"],
+    [`{%- raw -%}${nl}a: 1${nl}b: x {#${nl}${k}c: x #}${nl}{%- endraw -%}${nl}`, "manifest"],
+    [`{% raw %}${nl}a: 1${nl}b: x {% if${nl}${k}c: x %}${nl}{% endraw %}${nl}`, "manifest"],
+    [`{% raw %}${nl}a: 1${nl}b: x {#${nl}? !!str kind${nl}: Pod${nl}c: x #}${nl}{% endraw %}${nl}`, "manifest"],
+    [`{% if m %}${nl}a: 1${nl}b: {% raw %}x {#${nl}${k}c: x #}{% endraw %}${nl}{% endif %}${nl}`, "manifest"],
+    [`{% raw %}${nl}metadata:${nl}  annotations:${nl}    b: x {#${nl}    "eks.amazonaws.com\\/role-arn": r${nl}    c: x #}${nl}{% endraw %}${nl}`, "irsa"],
+  ]) assert.match(lostCoverage(text, wants) ?? "null", /as Jinja renders it$/, text);
+  // An ERB tag in a raw block is ERB's still: its `if` is a control tag where ERB renders the file.
+  assert.match(lostCoverage(`{% raw %}${nl}<% if ENV["A"] %>${nl}a: 1${nl}<% end %>${nl}{% endraw %}${nl}`, "manifest") ?? "null", /as ERB renders it, it does not parse/);
+  // A raw block's ends choose no branch: what Jinja prints of a note in one is text that may not parse.
+  for (const text of [
+    `{% raw %}${nl}{# note #}${nl}{% endraw %}${nl}a: 1${nl}`, `{% raw %}${nl}a: 1 {# note #}${nl}{% endraw %}${nl}`,
+    `a: 1 # {% raw %}{# note #}{% endraw %}${nl}`, `a: "{% raw %}{# note #}{% endraw %}"${nl}`,
+    `a: {% raw %}x {# note #} y{% endraw %}${nl}`, `{% if m %}${nl}a: {% raw %}x {# note #} y{% endraw %}${nl}{% endif %}${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });

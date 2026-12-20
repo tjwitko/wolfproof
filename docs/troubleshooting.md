@@ -259,9 +259,11 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   escaped or tagged key, an alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the
   role annotation) makes the file lost coverage, a template's read with its tags taken out, and
   read again as each engine would render it, with only its own tags taken out, since each prints
-  the others' as text. A template that does not parse with its tags taken out is lost coverage too,
-  and so is one that does not parse as an engine with a control tag in it would render it. Render a template (`helm template`, or
-  `erb` for an ERB template) and run the gate over the output; repair a file that does not parse.
+  the others' as text; Jinja also prints the tags inside a `{% raw %}` block as text. A template
+  that does not parse with its tags taken out is lost coverage too, and so is one that does not
+  parse as an engine with a control tag in it (an `if`, not a raw block's ends) would render it.
+  Render a template (`helm template`, or `erb` for an ERB template) and run the gate over the
+  output; repair a file that does not parse.
   In factory mode this blocks as not-checked.
 - **Skipped for a valid reason**: nothing in the file is what the check reads, and no tag in it
   could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and plain
