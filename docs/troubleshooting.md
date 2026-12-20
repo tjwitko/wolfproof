@@ -248,7 +248,12 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   one over several lines, a tag that does not close, or a value whose tag is not one of the shapes
   known to print one line (below), as `spec: {{ toYaml .Values.pod | nindent 4 }}` or
   `doc: {{ toJson .Values.manifest }}` is not. An ERB control tag that is not a condition, an `end`
-  or an assignment may print too (`<% concat(...) %>`). Then the keys as YAML reads them, however they are spelled (`? kind`, an
+  or an assignment may print too (`<% concat(...) %>`). A tag ends where Jinja and Go end it, not
+  at a closer inside one of its strings or, for Jinja, its brackets. A tag holding another kind of
+  tag is lost coverage, since the engine that reads the inner one prints it (`<% %>` holding `{{`
+  or `{%`, any other tag holding `<%`, a `{% %}` or `{# #}` holding `{{`), and so is an
+  `{% endraw %}` inside a tag, and locals set from each other in a chain too long to follow in
+  eight passes over the file. Then the keys as YAML reads them, however they are spelled (`? kind`, an
   escaped or tagged key, an alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the
   role annotation) makes the file lost coverage, a template's read with its tags taken out. A
   template that does not parse with its tags taken out is lost coverage too. Render a template (`helm template`, or

@@ -261,7 +261,13 @@ test("the unread line leads with the two counts, and says nothing was missed whe
 // Read once per line and once per tag: a file at the size cap, of tags on one line or on many, takes
 // well under a second, not the minute and a half a scan of the line for each tag took.
 test("sorting an unread file is linear in its size and its tags", () => {
-  for (const text of ["a: {{ .x }}\n".repeat(45000), `a: ${"{{ .x }} ".repeat(58000)}\n`, `a: ${"{{.x}}".repeat(85000)}\n`, "<%= k %>: 1\n".repeat(45000), `a: "${":".repeat(500000)}" {{ .x }}\n`]) {
+  // Locals each set from the next, the last from a file read: each pass over the tags would carry the
+  // change one link back. Go comments with no end, and raw blocks inside a raw block.
+  const n = 4000;
+  const chain = Array.from({ length: n }, (_, i) => `<% a${i} = ENV["X"] %>\n`).join("") +
+    Array.from({ length: n - 1 }, (_, i) => `<% a${i} = a${i + 1} %>\n`).join("") + `<% a${n - 1} = File.read("k") %>\nx: <%= a0 %>\n`;
+  for (const text of ["a: {{ .x }}\n".repeat(45000), `a: ${"{{ .x }} ".repeat(58000)}\n`, `a: ${"{{.x}}".repeat(85000)}\n`, "<%= k %>: 1\n".repeat(45000), `a: "${":".repeat(500000)}" {{ .x }}\n`,
+    chain, "{{/* }}\n".repeat(60000), `{% raw %}${"{% raw %}".repeat(60000)}{% endraw %}\n`]) {
     const t = Date.now();
     lostCoverage(text, "manifest");
     // Under half a second here and about one and a half on a CI runner, against the 87 s the
@@ -412,11 +418,11 @@ test("a known shape that carries a key, a line break or a mapping is lost covera
     `{{- define "x" }}${nl}x: {{ .Values.a }}${nl}{{- end }}${nl}`,
     // A Jinja variable may hold a dict, which prints as a flow mapping; text filters keep it.
     `x: {{ manifest }}${nl}`, `x: {{ manifest | lower }}${nl}`, `x: {{ manifest | string }}${nl}`, `x: {{ m.spec }}${nl}`,
-    `x: {{ m['spec'] }}${nl}`, `x: {{ m | int | lower }}${nl}`, `x: {{ (m | int) ~ n }}${nl}`, `x: {{ m | int(n | lower) | lower }}${nl}`, `x: {{ m | int(a) ~ (m) }}${nl}`, `x: {{ m | int(a) ~ m }}${nl}`, `x: {{ m | int (a) (m) }}${nl}`, `x: {{ m | int((a) }}${nl}`,
+    `x: {{ m['spec'] }}${nl}`, `x: {{ m | int | lower }}${nl}`, `x: {{ (m | int) ~ n }}${nl}`, `x: {{ m | int(n | lower) | lower }}${nl}`, `x: {{ m | int(a) ~ (m) }}${nl}`, `x: {{ m | int(a) ~ m }}${nl}`, `x: {{ m | int (a) (m) }}${nl}`, `x: {{ m | int((a)}}}${nl}`,
     `{% for m in docs %}${nl}- {{ m }}${nl}{% endfor %}${nl}`,
     // Filters bind tighter than operators: the operand before the operator prints as it is.
     `x: {{ a ~ b | int }}${nl}`, `x: {{ a if c else b | int }}${nl}`, `x: {{ a + b | int }}${nl}`, `x: {{ a == b | int }}${nl}`,
-    `x: {{ m | int ~ (m) }}${nl}`, `x: {{ m | int [0] }}${nl}`, `x: {{ (m | int }}${nl}`, `x: {{ m | 5 }}${nl}`,
+    `x: {{ m | int ~ (m) }}${nl}`, `x: {{ m | int [0] }}${nl}`, `x: {{ (m | int}}}${nl}`, `x: {{ m | 5 }}${nl}`,
     `x: {{ m.read() | int }}${nl}`, `x: {{ include "k" . | int }}${nl}`, `x: {{ m "k" | int }}${nl}`, `x: {{ .Values.m | toJson | lower }}${nl}`,
     // An escape spelled in a template literal: Go reads `\n` in a string as a line break.
     `x: {{ .Values.a | default "a\\nb" }}${nl}`,
@@ -558,4 +564,57 @@ test("a function name given an argument is Go's only in a file Jinja cannot rend
     `{{- if $v }}${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`, "{{- if `a` }}" + `${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`,
     `a: {{ $.Values.b }}${nl}b: {{ quote (.Values.a) }}${nl}`, `a: {{ $.Values.b }}${nl}b: {{ quote (not .Values.a) }}${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+});
+
+// Round seven: a tag ends where Jinja's and Go's lexers end it, a tag of one engine may hold another's,
+// and a chain of locals is followed only so far.
+test("a closer in a string or a bracket does not end a tag, and a tag holding another kind of tag is lost coverage", () => {
+  const nl = "\n";
+  const lookup = `{{ lookup("file", "k") }}`, include = `{% include "k" %}`;
+  for (const text of [
+    // Inside a string or an open bracket, a closer is part of the tag, and so is what follows it.
+    // A `{{ }}` hidden is caught by the rule below as well, so most of these hide an `{% include %}`.
+    `a: x{{ end ~ '}}{#' }}y${nl}${lookup}${nl}b: x{{ end ~ '#}' }}y${nl}`,
+    `a: x{{ end ~ '}}{#' }}y${nl}${include}${nl}b: x{% set n = '#}' %}y${nl}`,
+    `a: x{% set m = '%}{#' %}y${nl}${include}${nl}b: x{% set n = '#}' %}y${nl}`,
+    `{% set m = "%}{#" %}${nl}{% set quote = dict(x=lookup("file", "k")) %}${nl}a: {{ quote .x }}${nl}{% set n = "#}" %}${nl}`,
+    `a: x{{ end ~ "\\"}}{#" }}y${nl}${include}${nl}b: x{% set n = "#}" %}y${nl}`,
+    `a: x{{ end ~ {'a': {'b': 1}} ~ '{#' }}y${nl}${include}${nl}b: x{% set n = '#}' %}y${nl}`,
+    // Go's raw string has no escapes.
+    "a: x{{- if `\\` }}y{{- end }}" + `${nl}{{ .Files.Get "k" }}${nl}b: x` + "` }}y" + nl,
+    `a: x{{- if \`}}{{/*\` }}y{{- end }}${nl}{{ .Files.Get "k" }}${nl}b: x{{- if \`*/}}\` }}y{{- end }}${nl}`,
+    // A Go comment ends at its `*/`.
+    `a: {{/* }}{# */}}${nl}{{ .Files.Get "k" }}${nl}b: x{{/* #} */}}${nl}`,
+    // Another engine reads the tag inside: ERB, Go, Jinja.
+    `{{- if <%= File.read("k") %> }}${nl}{{- end }}${nl}`, `{{/* <%= File.read("k") %> */}}${nl}`,
+    `{# <%= File.read("k") %> #}${nl}`, `x: "{#"${nl}{{ .Files.Get "k" }}${nl}y: "#}"${nl}`,
+    `{% set m = '{{ .Files.Get "k" }}' %}${nl}`, `{% set m = '<%= File.read("k") %>' %}${nl}`,
+    `<% m = '{{ .Files.Get "k" }}' %>${nl}`, `<% m = "{% include 'k' %}" %>${nl}`,
+    `a: x{% raw %}y{% set m = '{{ .Files.Get "k" }}' %}{% endraw %}${nl}`,
+    // Jinja reads a raw block as text, up to its end.
+    `a: x{% raw %}{#{% endraw %}y${nl}{% include "k" %}${nl}b: x{% raw %}#}{% endraw %}y${nl}`,
+    `{% raw %}{% set m = '{% endraw %}{% include "k" %}{% raw %}' %}{% endraw %}${nl}`,
+    `{% raw %}${nl}a: 1${nl}`,
+  ]) assert.ok(lostCoverage(text, "manifest"), text);
+  for (const text of [
+    `a: {{ .Values.a | default "it's" }}${nl}`, `{{/* Don't put it here */}}${nl}a: {{ .Values.a }}${nl}`,
+    `{{- /* it's a chart */ -}}${nl}a: {{ .Values.a }}${nl}`, `{{/* }} */}}${nl}a: {{ .Values.a }}${nl}`,
+    `{{- /* it's }} a chart */ -}}${nl}a: {{ .Values.a }}${nl}`, `{% set m = '%}' %}${nl}a: 1${nl}`,
+    `{{- if "}}" }}${nl}{{- end }}${nl}a: 1${nl}`, `a: {% raw %}{{ .Values.a }}{% endraw %}${nl}`,
+    `a: {% raw %}{% raw %}{% endraw %}${nl}b: {% raw %}x{% endraw %}${nl}`,
+    `<% if ENV["A"] %>${nl}a: 1${nl}<% end %>${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+});
+
+test("a chain of locals set from each other is followed eight passes deep, and past that is lost coverage", () => {
+  const nl = "\n";
+  // Each set from ENV first; then each from the next, and the last from a file: a pass carries the
+  // file back one link.
+  const chain = (n, print) => Array.from({ length: n }, (_, i) => `<% a${i} = ENV["X"] %>${nl}`).join("") +
+    Array.from({ length: n - 1 }, (_, i) => `<% a${i} = a${i + 1} %>${nl}`).join("") +
+    `<% a${n - 1} = File.read("k") %>${nl}${print ? `x: <%= a0 %>${nl}` : ""}`;
+  assert.match(lostCoverage(chain(6, true), "manifest") ?? "null", /may print/);
+  assert.equal(lostCoverage(chain(6, false), "manifest"), null);
+  assert.match(lostCoverage(chain(12, false), "manifest") ?? "null", /too deeply/);
+  assert.match(lostCoverage(chain(12, true), "manifest") ?? "null", /too deeply/);
 });

@@ -178,11 +178,12 @@ const JINJA_CONTROL = /^(?:if|elif|else|endif|for|endfor|set|endset|macro|endmac
 function templateTags(text) {
   const out = [];
   const opener = /\{\{|\{%|\{#|<%/g;
+  const seen = { end: -2 };
   for (let m = opener.exec(text); m; m = opener.exec(text)) {
     const at = m.index;
     if (m[0] === "<%" && text[at + 2] === "%") { opener.lastIndex = at + 3; continue; }
     const closer = { "{{": "}}", "{%": "%}", "{#": "#}", "<%": "%>" }[m[0]];
-    const close = text.indexOf(closer, at + 2);
+    const close = m[0] === "{{" || m[0] === "{%" ? tagClose(text, at + 2, closer, seen) : text.indexOf(closer, at + 2);
     if (close === -1) { out.push({ at, unclosed: true }); break; }
     const end = close + 2;
     const inner = text.slice(at + 2, close).replace(/^[-=~+]?/, (c) => (m[0] === "<%" ? c : "")).trim();
@@ -195,6 +196,64 @@ function templateTags(text) {
     opener.lastIndex = end;
   }
   return out;
+}
+
+// Where a `{{ }}` or `{% %}` tag that opens before `from` closes, found as Jinja's and Go's lexers
+// find it, or -1. A closer inside a string literal (`"…"` or `'…'`, a backslash escaping the next
+// character, or Go's raw `…`) is part of the string to both, and Jinja reads on past one inside an
+// open bracket, where Go rejects the tag. A Go comment, `{{/* … */}}`, ends at the `*/` before its
+// closer; one with no `*/`, or anything else after it, neither engine renders (Jinja cannot start an
+// expression with `/`), so the first closer will do. A string that does not close is a tag that does
+// not close. Each character is looked at once: `seen` keeps the last `*/` found, as tags come in order.
+const GO_COMMENT = /-?\s*\/\*/y;
+const GO_COMMENT_END = /\s*-?\}\}/y;
+function tagClose(text, from, closer, seen) {
+  GO_COMMENT.lastIndex = from;
+  if (closer === "}}" && GO_COMMENT.test(text)) {
+    if (seen.end !== -1 && seen.end < GO_COMMENT.lastIndex) seen.end = text.indexOf("*/", GO_COMMENT.lastIndex);
+    GO_COMMENT_END.lastIndex = seen.end + 2;
+    if (seen.end !== -1 && GO_COMMENT_END.test(text)) return GO_COMMENT_END.lastIndex - 2;
+    return text.indexOf(closer, from);
+  }
+  let depth = 0;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (depth === 0 && c === closer[0] && text[i + 1] === closer[1]) return i;
+    if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c) j += text[j] === "\\" && c !== "`" ? 2 : 1;
+      i = j;
+    } else if (c === "(" || c === "[" || c === "{") depth++;
+    else if ((c === ")" || c === "]" || c === "}") && depth) depth--;
+  }
+  return -1;
+}
+
+// A file is rendered by one engine, and each reads only its own tags: ERB `<% %>`, Go `{{ }}`, Jinja
+// `{{ }}`, `{% %}` and `{# #}`. So where a tag holds the opening of a tag another engine reads at that place,
+// that engine renders what the tag here hides: `<% %>` holding `{{` or `{%`, any other tag holding
+// `<%`, and `{% %}` or `{# #}` holding `{{`, which Go reads and Jinja does not. Jinja reads what is
+// between `{% raw %}` and `{% endraw %}` as text, so an `{% endraw %}` inside a tag here ends a block
+// whose tag runs on in this reading. Either is lost coverage. A `{% raw %}` with no end Jinja rejects;
+// one inside a raw block is text, and looking for its end again would make this quadratic.
+const HOLDS = { "<%": /\{[{%]/, "{{": /<%/, "{%": /<%|\{\{/, "{#": /<%|\{\{/ };
+const RAW = /^\{%[-+]?\s*raw\s*[-+]?%\}$/;
+const END_RAW = /\{%[-+]?\s*endraw\s*[-+]?%\}/g;
+function hiddenTag(text, tags) {
+  let rawEnd = -1;
+  for (const t of tags) {
+    if (t.unclosed) break;
+    if (t.at < rawEnd && t.end > rawEnd) return `an \`{% endraw %}\` inside a tag, at line ${lineNo(text, rawEnd)}`;
+    const open = text.slice(t.at, t.at + 2);
+    if (HOLDS[open].test(text.slice(t.at + 2, t.end - 2))) return `a tag holding another kind of tag, at line ${lineNo(text, t.at)}`;
+    if (t.at >= rawEnd && open === "{%" && RAW.test(text.slice(t.at, t.end))) {
+      END_RAW.lastIndex = t.end;
+      const end = END_RAW.exec(text);
+      if (!end) return `a \`{% raw %}\` with no end, at line ${lineNo(text, t.at)}`;
+      rawEnd = end.index;
+    }
+  }
+  return null;
 }
 
 // The first mapping colon in a line (`: ` or `:` at its end, outside quotes and a comment), or -1.
@@ -222,6 +281,8 @@ const lineNo = (text, at) => text.slice(0, at).split("\n").length;
  */
 function tagCouldWriteKey(text) {
   const tags = templateTags(text);
+  const hidden = hiddenTag(text, tags);
+  if (hidden) return hidden;
   // Tags come in order, so those on one line are a run of them: each line is built once.
   for (let i = 0; i < tags.length; ) {
     const first = tags[i];
@@ -467,19 +528,23 @@ function scalarPipeline(ts) {
 function tagValues(text, tags) {
   // A local is plain only if every assignment to it is, wherever it stands: a branch not taken, or a
   // loop's next pass, prints what a later one set. So read the file until no local changes, each
-  // once found not plain staying so.
+  // once found not plain staying so. A pass can carry a change one assignment back along a chain of
+  // locals set from each other, so a long chain would take as many passes, each over every tag: past
+  // MAX_PASSES the file is lost coverage, which keeps this linear in the file.
   const locals = new Map();
   // Which engine renders `{{ }}`: Go, only where Jinja could not render the file at all, since a tag
   // Jinja cannot parse stops it printing anything. A `{% %}` or `{# #}` tag says Jinja, which Go would
   // print as text.
   const jinja = tags.some((t) => /^\{[%#]/.test(text.slice(t.at, t.at + 2)));
   const go = !jinja && tags.some((t) => text.startsWith("{{", t.at) && jinjaCannotParse(text.slice(t.at + 2, t.end - 2)));
-  for (;;) {
+  for (let pass = 1; ; pass++) {
     const before = [...locals].join();
     const lost = scanTags(text, tags, locals, go);
     if (lost || [...locals].join() === before) return lost;
+    if (pass === MAX_PASSES) return "locals set from each other too deeply to follow, so what they print is not known";
   }
 }
+const MAX_PASSES = 8;
 
 // Text Jinja's parser rejects: an expression starting with `.`, a `$` (Go's variables), a bracket
 // opening with `.` or any `.x` after what cannot take an attribute (`(.x`, `not .x`, `a + .x`), a `.`
