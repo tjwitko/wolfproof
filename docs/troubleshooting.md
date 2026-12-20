@@ -264,8 +264,11 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   `downcase`, `strip`, `to_s`, `to_i`, `include?`, `&.to_json` on an ENV value, and a few more).
   A backslash or a backtick anywhere in the tag takes it out of these shapes, and so does a string
   literal holding YAML structure or a line break (`{ } [ ] : , ? ! & * | > #`), since a literal is
-  printed as it stands. Inside a Go `with` or `range` over anything else, `.` and paths from it are
-  not plain. A Jinja variable may hold a dict, which prints as a mapping, so a value using one must
+  printed as it stands, and so does a Ruby character literal or symbol (`?:`, `:a`): a ternary's `?`
+  and `:` need a space after them. Inside a Go `with` or `range` over anything else, `.` and paths
+  from it are not plain; an `else` branch sees the enclosing dot, or what `else with` or
+  `else range` rebinds it to. A function's name used bare (`{{ count }}`) is a variable, not the
+  function. A Jinja variable may hold a dict, which prints as a mapping, so a value using one must
   be that variable, its attributes and indexes, then filters ending in one that gives a scalar
   whatever it is given: `int`, `float`, `bool`, `length`, `count`, `wordcount` or `quote`. Filters
   bind tighter than operators, so `{{ a ~ b | int }}` prints `a` as it is and is not that shape;

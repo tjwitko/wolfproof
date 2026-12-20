@@ -360,6 +360,9 @@ function plainRuby(expr, locals) {
       return false;
     }
     if (!RB_OPS.has(t)) return false;
+    // A ternary's `?` and `:` stand apart. Joined to what follows, `?:` is a character literal that
+    // prints `:`, and `:a` a symbol.
+    if ((t === "?" || t === ":") && next !== undefined && !ts[i + 1].ws) return false;
   }
   return true;
 }
@@ -396,7 +399,10 @@ function plainTemplate(expr, locals, dot = true) {
     }
     if (isIdent(t)) {
       if (TPL_WORDS.has(t)) continue;
-      if (TPL_FUNCS.has(t)) continue;
+      // A known function or filter is one only where it is used as one: after `|`, or given an
+      // argument, as Go writes it. `{{ count }}` alone is a variable that happens to share the name,
+      // and `{{ quote(m) }}` calls one, in Jinja a global or a variable, either of which may be anything.
+      if (TPL_FUNCS.has(t) && (prev?.t === "|" || (next?.ws && startsOperand(next.t)))) continue;
       // Any other name: a Jinja variable, which may hold anything, or a function this does not know,
       // called (`include "x" .`, `lookup(...)`, `| toJson`). Either way only `scalarPipeline` passes it.
       jinjaName = true;
@@ -474,8 +480,16 @@ function tagValues(text, tags) {
         if (!plainTemplate(inner, locals, dot)) return `an output tag that may print a block of lines, at line ${lineNo(text, t.at)}`;
         continue;
       }
-      const set = /^(?:(?:range|with|if)\s+)?(\$\w+)(?:\s*,\s*(\$\w+))?\s*:?=\s*(.*)$/s.exec(inner);
-      if (set) for (const name of [set[1], set[2]]) if (name) locals.set(name, plainTemplate(set[3], locals, dot));
+      // An `else` branch's dot is the enclosing one, which `else with` and `else range` rebind.
+      const enclosing = dots.length > 1 ? dots[dots.length - 2] : true;
+      const otherwise = /^else\b\s*/.exec(inner);
+      const set = /^(?:else\s+)?(?:(?:range|with|if)\s+)?(\$\w+)(?:\s*,\s*(\$\w+))?\s*:?=\s*(.*)$/s.exec(inner);
+      if (set) for (const name of [set[1], set[2]]) if (name) locals.set(name, plainTemplate(set[3], locals, otherwise ? enclosing : dot));
+      if (otherwise) {
+        const rebound = /^(with|range)\b\s*(.*)$/s.exec(inner.slice(otherwise[0].length));
+        if (dots.length > 1) dots[dots.length - 1] = rebound ? plainTemplate(rebound[2].replace(/^\$\w+(?:\s*,\s*\$\w+)?\s*:?=\s*/, ""), locals, enclosing) : enclosing;
+        continue;
+      }
       // What `.` is inside: `with` and `range` rebind it to their argument, `define` to whatever is
       // passed in; `if` leaves it, and `end` closes the block.
       const block = /^(with|range|if|define)\b\s*(.*)$/s.exec(inner);

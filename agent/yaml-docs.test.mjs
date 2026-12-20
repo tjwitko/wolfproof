@@ -450,3 +450,37 @@ test("a known shape that carries a key, a line break or a mapping is lost covera
     `x: <%= ENV.fetch("A") { 5 } %>${nl}`, `x: <%= ENV.fetch("A") { ENV["B"] } %>${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
+
+// Three ways round 4's cases got past: a name that is also a function's, a character literal, and the
+// dot an `else` branch sees.
+test("a bare name shared with a function, a Ruby character literal, and an else branch's dot", () => {
+  const nl = "\n";
+  for (const text of [
+    // Used bare, a function's name is a variable, which may hold a dict.
+    `spec: {{ count }}${nl}`, `spec: {{ index }}${nl}`, `spec: {{ default }}${nl}`, `spec: {{ quote }}${nl}`, `spec: {{ int }}${nl}`,
+    `spec: {{ count | lower }}${nl}`, `spec: {{ count.spec }}${nl}`, `spec: {{ quote(m) }}${nl}`, `spec: {{ index(m, 0) }}${nl}`,
+    // `?:` prints `:`, `?{` a brace, `:a` a symbol; a ternary's marks stand apart.
+    `a: {kind<%= ?: %> Pod}${nl}`, `a: <%= ?{ %>kind: Pod}${nl}`, `a: <%= ENV["A"] ? ?: : ?, %>${nl}`, `a: <%= :kind %>${nl}`,
+    `a: <%= ENV["A"] ?1 : 2 %>${nl}`, `a: <%= ENV["A"] ? 1 :2 %>${nl}`,
+    // The else branch's dot: rebound by `else with` and `else range`, the enclosing one otherwise.
+    `{{- with .Values.a }}${nl}{{- else with .Files.Glob "k/*" }}${nl}x: {{ .AsConfig }}${nl}{{- end }}${nl}`,
+    `{{- range .Values.a }}${nl}{{- else range .Files.Glob "k/*" }}${nl}x: {{ . }}${nl}{{- end }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- with $.Values.a }}${nl}{{- else }}${nl}x: {{ .AsConfig }}${nl}{{- end }}${nl}{{- end }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- if .x }}${nl}{{- else if .y }}${nl}x: {{ .AsConfig }}${nl}{{- end }}${nl}{{- end }}${nl}`,
+    `{{- with .Values.a }}${nl}{{- else with $f := .Files.Glob "k/*" }}${nl}x: {{ $f }}${nl}{{- end }}${nl}`,
+    // Judged against the enclosing dot, not the branch it follows.
+    `{{- with .Files.Glob "k/*" }}${nl}{{- with $.Values.a }}${nl}{{- else with .AsConfig }}${nl}x: {{ . }}${nl}{{- end }}${nl}{{- end }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- with $.Values.a }}${nl}{{- else with $c := .AsConfig }}${nl}x: {{ $c }}${nl}{{- end }}${nl}{{- end }}${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /may print/, text);
+  for (const text of [
+    `x: {{ name | count }}${nl}`, `x: {{ default "a" .Values.x }}${nl}`, `x: {{ (quote .Values.a) }}${nl}`, `x: {{ count | int }}${nl}`,
+    `x: {{ .Values.a | default("b") | quote }}${nl}`,
+    `a: <%= ENV["A"] ? 1 : 2 %>${nl}`, `a: <%= ENV["A"] ? "x" : nil %>${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- else }}${nl}x: {{ .Values.a }}${nl}{{- end }}${nl}`,
+    `{{- with .Values.a }}${nl}{{- else if .Values.b }}${nl}x: {{ .Values.c }}${nl}{{- end }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- else with .Values.db }}${nl}x: {{ .host }}${nl}{{- end }}${nl}`,
+    `{{- with .Values.a }}${nl}{{- else with $d := .Values.db }}${nl}x: {{ $d }}${nl}{{- end }}${nl}`,
+    `{{- with .Values.a }}${nl}{{- else with $d := .Values.db }}${nl}x: {{ .host }}${nl}{{- end }}${nl}`,
+    `{{- else }}${nl}x: {{ .Values.a }}${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+});
