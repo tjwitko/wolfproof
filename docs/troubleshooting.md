@@ -257,12 +257,20 @@ the files that **may hold** what the check reads, and the files **skipped for a 
 - **Skipped for a valid reason**: nothing in the file is what the check reads, and no tag in it
   could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and plain
   values. The shapes known to print one line: an ENV read (`ENV["X"]`, `ENV.fetch(...)`,
-  `ENV.key?(...)`); a variable path (`.Values.a.b`, `$x`, a Jinja name, `x['k']`), not through
-  `.Files`; an ERB local, Go `$x` or Jinja `set` assigned in the same file from one of these;
+  `ENV.key?(...)`); a Go path (`.Values.a.b`, `$x`), not through `.Files`; an ERB local or Go
+  `$x` assigned in the same file from one of these;
   literals, comparisons, `? :`, `||`; and functions, filters and methods that keep a scalar
   (`quote`, `squote`, `default`, `upper`, `lower`, `trim`, `int`, `eq`, `index`, `upcase`,
   `downcase`, `strip`, `to_s`, `to_i`, `include?`, `&.to_json` on an ENV value, and a few more).
-  A backslash or a backtick anywhere in the tag takes it out of these shapes.
+  A backslash or a backtick anywhere in the tag takes it out of these shapes, and so does a string
+  literal holding YAML structure or a line break (`{ } [ ] : , ? ! & * | > #`), since a literal is
+  printed as it stands. Inside a Go `with` or `range` over anything else, `.` and paths from it are
+  not plain. A Jinja variable may hold a dict, which prints as a mapping, so a value using one must
+  be that variable, its attributes and indexes, then filters ending in one that gives a scalar
+  whatever it is given: `int`, `float`, `bool`, `length`, `count`, `wordcount` or `quote`. Filters
+  bind tighter than operators, so `{{ a ~ b | int }}` prints `a` as it is and is not that shape;
+  `{{ (a ~ b) | int }}` is. `Rails.env` and `ENV.fetch("X") { … }` with a plain fallback are
+  plain; other Rails values, credentials among them, are not.
   Nothing was missed. When every unread file is one of these, the line says so and is
   information, in factory mode too.
 

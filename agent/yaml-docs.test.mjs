@@ -170,7 +170,7 @@ test("an unread file that holds nothing a check reads, and could write nothing, 
     '<% user = ENV["USER"] %>\n<%# a comment %>\ndefault:\n  <% if user %>\n  ssl: true\n  <% end %>\n',
     "<%- if true -%>\na: 1\n<%- end -%>\n",
     "{{- if .Values.enabled }}\nreplicas: {{ .Values.replicas }}\n{{- end }}\n{{/* a note */}}\n{{ $x := .Values.y }}\n",
-    "{% if x %}\na: {{ x }}\n{% endif %}\n{# note #}\n",
+    "{% if x %}\na: {{ x | int }}\n{% endif %}\n{# note #}\n",
     "list:\n  - {{ .Values.item }}\n  - <%= ENV['ITEM'] %>\n",
     'fixes:\n  - id: 1\n    explanation: "unclosed\n',
     "a: <%%= literal %>\n",
@@ -259,12 +259,14 @@ test("the unread line leads with the two counts, and says nothing was missed whe
 });
 
 // Read once per line and once per tag: a file at the size cap, of tags on one line or on many, takes
-// milliseconds, not the minute a scan of the line for each tag took.
+// well under a second, not the minute and a half a scan of the line for each tag took.
 test("sorting an unread file is linear in its size and its tags", () => {
   for (const text of ["a: {{ .x }}\n".repeat(45000), `a: ${"{{ .x }} ".repeat(58000)}\n`, `a: ${"{{.x}}".repeat(85000)}\n`, "<%= k %>: 1\n".repeat(45000), `a: "${":".repeat(500000)}" {{ .x }}\n`]) {
     const t = Date.now();
     lostCoverage(text, "manifest");
-    assert.ok(Date.now() - t < 1500, `${Date.now() - t} ms for ${text.slice(0, 20)}…`);
+    // Under half a second here and about one and a half on a CI runner, against the 87 s the
+    // quadratic version took on one of these: the budget leaves room for a slow runner, not for that.
+    assert.ok(Date.now() - t < 10000, `${Date.now() - t} ms for ${text.slice(0, 20)}…`);
   }
 });
 
@@ -333,8 +335,8 @@ test("an output tag outside the known one-line shapes, or an ERB control tag tha
   const skips = [
  "x: <%= ENV['A'].include?('x') %>\n", "x: <%= ENV.fetch('A', nil)&.to_json %>\n", "x: <%= ENV.fetch('A', false) == 'true' ? true : nil %>\n", 'x: <%= ENV["A"] || 5 %>\n',
  '<% s = ENV.fetch("S","").upcase %>\nx: <%= ENV["#{s}_HOST"] %>\n', "x: {{ .Values.name | quote }}\n", 'x: {{ .Values.a.b | default "x" | quote }}\n', "x: {{ $.Values.a }}\n",
- "{{- $n := .Values.name }}\nx: {{ $n }}\n", "{{- range $k, $v := .Values.env }}\n- {{ $v }}\n{{- end }}\n", "x: {{ name | upper }}\n", "x: {{ item.path }}\n", "x: {{ x['k'] | default('y') }}\n",
- "{% for h in hosts %}\n- {{ h }}\n{% endfor %}\n", "x: {{ a if b else c }}\n", "x: {{ .Values.x | int }}\n", "x: {{ eq .Values.a \"b\" }}\n", "<%# note %>\nx: <%= ENV['A'] %>\n",
+ "{{- $n := .Values.name }}\nx: {{ $n }}\n", "{{- range $k, $v := .Values.env }}\n- {{ $v }}\n{{- end }}\n", "x: {{ name | int }}\n", "x: {{ item.path | quote }}\n", "x: {{ x['k'] | default('y') | length }}\n", "x: {{ name | default(1) | int(0) }}\n",
+ "{% for h in hosts %}\n- {{ h | quote }}\n{% endfor %}\n", "x: {{ (a if b else c) | bool }}\n", "x: {{ .Values.x | int }}\n", "x: {{ eq .Values.a \"b\" }}\n", "<%# note %>\nx: <%= ENV['A'] %>\n",
  "x: {{ .Release.Name }}-{{ .Chart.Version }}\n", "x: {{ index .Values \"a\" }}\n"
   ];
   for (const text of skips) assert.equal(lostCoverage(text, "manifest"), null, text);
@@ -350,7 +352,7 @@ test("an output tag outside the known one-line shapes, or an ERB control tag tha
   for (const text of [
     "x: <%== ENV['A'] %>\n",
     // A comment is not a `set`.
-    "{# set a = lookup('file', 'k') #}\nx: {{ a }}\n",
+    "{# set a = lookup('file', 'k') #}\nx: {{ a | int }}\n",
     // In a flow mapping a plain `kind:x` is one scalar, not a key.
     "<% if true %>\na: {kind:x, apiVersion:y}\n<% end %>\n",
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
@@ -364,11 +366,12 @@ test("an output tag outside the known one-line shapes, or an ERB control tag tha
   assert.match(lostCoverage('<% user = File.read("k") %>\n<% user ||= ENV["U"] %>\nx: <%= user %>\n', "manifest"), /may print/);
   assert.equal(lostCoverage('<% user = File.read("k") %>\n<% user = ENV["U"] %>\nx: <%= user %>\n', "manifest"), null);
   assert.match(lostCoverage("{{- $m := .Files.Get \"k\" }}\nx: {{ $m }}\n", "manifest"), /may print/);
-  assert.match(lostCoverage("{% for m in lookup('file', 'k') %}\nx: {{ m }}\n{% endfor %}\n", "manifest"), /may print/);
-  assert.match(lostCoverage("{% with m = lookup('file', 'k') %}\nx: {{ m }}\n{% endwith %}\n", "manifest"), /may print/);
+  // Through a scalar filter a Jinja name is safe, whatever it was set from.
+  assert.equal(lostCoverage("{% for m in lookup('file', 'k') %}\nx: {{ m | int }}\n{% endfor %}\n", "manifest"), null);
+  assert.equal(lostCoverage("{% with m = lookup('file', 'k') %}\nx: {{ m | int }}\n{% endwith %}\n", "manifest"), null);
   assert.match(lostCoverage("{{- range $i, $m := .Files.Glob \"k/*\" }}\nx: {{ $m }}\n{{- end }}\n", "manifest"), /may print/);
   assert.match(lostCoverage("{{- range $m, $i := .Files.Glob \"k/*\" }}\nx: {{ $m }}\n{{- end }}\n", "manifest"), /may print/);
-  assert.match(lostCoverage("{% for i, m in lookup('file', 'k') %}\nx: {{ m }}\n{% endfor %}\n", "manifest"), /may print/);
+  assert.equal(lostCoverage("{% for i, m in lookup('file', 'k') %}\nx: {{ m | int }}\n{% endfor %}\n", "manifest"), null);
   assert.match(lostCoverage("x: {{ $undeclared }}\n", "manifest"), /may print/);
   assert.match(lostCoverage('x: <%= ENV.fetch("A", "#{File.read(1)") %>\n', "manifest"), /may print/);
   assert.match(lostCoverage('x: <%= "#{"#{File.read(1)}"}" %>\n', "manifest"), /may print/);
@@ -376,4 +379,74 @@ test("an output tag outside the known one-line shapes, or an ERB control tag tha
   assert.match(lostCoverage("x: {{- .Files.Get \"k\" -}}\n", "manifest"), /may print/);
   assert.equal(lostCoverage("x: <%= ENV['A'] -%>\n<%- if ENV['B'] -%>\ny: 1\n<%- end -%>\n", "manifest"), null);
   assert.equal(lostCoverage("x: {{- .Values.a -}}\n{%- if a -%}\ny: 1\n{%- endif +%}\n", "manifest"), null);
+});
+
+// A value in a known shape can still carry structure: a literal that is YAML, a line break held in a
+// local, Go's `.` rebound to something else, a Jinja variable that holds a dict.
+test("a known shape that carries a key, a line break or a mapping is lost coverage", () => {
+  const nl = "\n";
+  for (const text of [
+    // Literals whose text is YAML, whole or in pieces.
+    `x: <%= ENV.fetch("A", "{kind: Pod}") %>${nl}`,
+    `x: {{ .Values.a | default "{kind: Pod}" }}${nl}`,
+    `x: <%= "{kind" + ": Pod}" %>${nl}`,
+    `x: {{ "{kind" ~ ": Pod}" }}${nl}`,
+    `x: {{ "{" }}kind{{ ": Pod}" }}${nl}`,
+    `x: <%= "!!str kind" %>${nl}`,
+    `x: <%= ENV.fetch("A", "a, kind") %>${nl}`,
+    `x: {{ .Values.a | default "[a]" }}${nl}`,
+    `x: {{ .Values.a | default "? kind" }}${nl}`,
+    ...[..."{}[]:,?!&*|>#"].map((c) => `x: <%= ENV.fetch("A", "a${c}b") %>${nl}`),
+    ...[..."{}[]:,?!&*|>#"].map((c) => `x: {{ .Values.a | default "a${c}b" }}${nl}`),
+    `x: <%= "*k" %>${nl}`, `x: <%= "&k" %>${nl}`, `x: <%= "a | b" %>${nl}`, `x: <%= "> a" %>${nl}`, `x: <%= "a # b" %>${nl}`,
+    // A real line break in a literal, printed or held in a local.
+    `<% nl = "${nl}" %>${nl}x: <%= ENV["A"] + nl %>${nl}`,
+    `{{- $nl := "${nl}" }}${nl}x: {{ $nl }}${nl}`,
+    `x: <%= "\r" %>${nl}`,
+    // Go's dot inside a block over something not plain, and inside a define.
+    `{{- with .Files.Glob "k/*" }}${nl}x: {{ .AsConfig }}${nl}{{- end }}${nl}`,
+    `{{- range .Files.Glob "k/*" }}${nl}x: {{ . }}${nl}{{- end }}${nl}`,
+    `{{- range $p, $f := .Files.Glob "k/*" }}${nl}x: {{ .Name }}${nl}{{- end }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- if true }}${nl}x: {{ .AsConfig }}${nl}{{- end }}${nl}{{- end }}${nl}`,
+    `{{- define "x" }}${nl}x: {{ .Values.a }}${nl}{{- end }}${nl}`,
+    // A Jinja variable may hold a dict, which prints as a flow mapping; text filters keep it.
+    `x: {{ manifest }}${nl}`, `x: {{ manifest | lower }}${nl}`, `x: {{ manifest | string }}${nl}`, `x: {{ m.spec }}${nl}`,
+    `x: {{ m['spec'] }}${nl}`, `x: {{ m | int | lower }}${nl}`, `x: {{ (m | int) ~ n }}${nl}`, `x: {{ m | int(n | lower) | lower }}${nl}`, `x: {{ m | int(a) ~ (m) }}${nl}`, `x: {{ m | int(a) ~ m }}${nl}`, `x: {{ m | int (a) (m) }}${nl}`, `x: {{ m | int((a) }}${nl}`,
+    `{% for m in docs %}${nl}- {{ m }}${nl}{% endfor %}${nl}`,
+    // Filters bind tighter than operators: the operand before the operator prints as it is.
+    `x: {{ a ~ b | int }}${nl}`, `x: {{ a if c else b | int }}${nl}`, `x: {{ a + b | int }}${nl}`, `x: {{ a == b | int }}${nl}`,
+    `x: {{ m | int ~ (m) }}${nl}`, `x: {{ m | int [0] }}${nl}`, `x: {{ (m | int }}${nl}`, `x: {{ m | 5 }}${nl}`,
+    `x: {{ m.read() | int }}${nl}`, `x: {{ include "k" . | int }}${nl}`, `x: {{ m "k" | int }}${nl}`, `x: {{ .Values.m | toJson | lower }}${nl}`,
+    // An escape spelled in a template literal: Go reads `\n` in a string as a line break.
+    `x: {{ .Values.a | default "a\\nb" }}${nl}`,
+    // Whatever is assigned is held to the same shapes as what is printed.
+    `{{- $j := .Values.m | toJson }}${nl}x: {{ $j }}${nl}`, `{{- $u := uuid }}${nl}x: {{ $u }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}x: {{ quote .AsConfig }}${nl}{{- end }}${nl}`,
+    // Rails, except its environment's name.
+    `x: <%= Rails.application.credentials.dig(:k) %>${nl}`, `x: <%= Rails.root %>${nl}`, `x: <%= Rails.env.to_yaml %>${nl}`,
+    `x: <%= ENV.fetch("A") { File.read("k") } %>${nl}`, `x: <%= ENV.fetch("A") { |k| k } %>${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /may print/, text);
+  for (const text of [
+    `x: <%= ENV.fetch("A", "/etc/ssl/certs/ca.crt") %>${nl}`,
+    `x: <%= ENV.fetch("A", "notifications@localhost") %>${nl}`,
+    `x: {{ .Values.a | default "plain-value_1.2" | quote }}${nl}`,
+    `<% s = "web" %>${nl}x: <%= ENV["#{s}_HOST"] %>${nl}`,
+    // Go's dot inside blocks over plain values, and after them.
+    `{{- with .Values.db }}${nl}x: {{ .host }}${nl}{{- end }}${nl}`,
+    `{{- range .Values.hosts }}${nl}- {{ . }}${nl}{{- end }}${nl}`,
+    `{{- range $i, $h := .Values.hosts }}${nl}- {{ . }}${nl}{{- end }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- with $.Values.db }}${nl}x: {{ .host }}${nl}{{- end }}${nl}{{- end }}${nl}`,
+    `x: {{ m | int(n | lower) }}${nl}`, `x: {{ m | int((a)) }}${nl}`,
+    `{{- if .Values.on }}${nl}x: {{ .Values.a }}${nl}{{- end }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}{{- end }}${nl}x: {{ .Values.a }}${nl}`,
+    `{{- with .Files.Glob "k/*" }}${nl}x: {{ $.Values.a }}${nl}{{- end }}${nl}`,
+    `{{- end }}${nl}x: {{ .Values.a }}${nl}`,
+    // A Jinja variable through a scalar filter, and a name's attribute through one.
+    `x: {{ manifest | length }}${nl}`, `x: {{ m.spec | int(0) }}${nl}`, `x: {{ (m | length) | int }}${nl}`,
+    `{% set nl = "${nl}" %}${nl}x: {{ nl | int }}${nl}`, `x: {{ (a ~ b) | int }}${nl}`, `x: {{ m[0].x | int }}${nl}`, `x: {{ m | default(1) | int }}${nl}`,
+    `x: {{ name | quote }}${nl}`, `x: {{ name | bool }}${nl}`, `x: {{ n | float }}${nl}`, `x: {{ n | count }}${nl}`, `x: {{ n | wordcount }}${nl}`,
+    // Rails' environment name, and a fallback block in an allowed shape.
+    `x: <%= Rails.env %>${nl}`, `x: <%= Rails.env.production? %>${nl}`, `x: <%= Rails.env.to_s %>${nl}`,
+    `x: <%= ENV.fetch("A") { 5 } %>${nl}`, `x: <%= ENV.fetch("A") { ENV["B"] } %>${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
