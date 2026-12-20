@@ -30,7 +30,7 @@
 //
 // A truncated document that still parses is not caught here: there is nothing in the text that says
 // it is incomplete. That is a limit, named in docs/checks.md.
-import { parseAllDocuments, visit, isMap } from "yaml";
+import { parseAllDocuments, visit, isMap, isAlias, isScalar } from "yaml";
 
 const TEMPLATE_WHY = "a Helm or Go template, which is not a manifest until it is rendered";
 const ERB_WHY = "an ERB template, which is not YAML until it is rendered";
@@ -140,20 +140,36 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
 // nothing here can know (`{{ include "deployment" . }}`, `<%= manifest %>`). Either one makes the
 // file lost coverage, and so does a tag that does not close or an output tag that runs over lines:
 // what is uncertain is lost. Control tags (`<% if %>`, `{{- end }}`, `{{/* */}}`) write nothing, and an
-// output tag used as a value (`port: <%= ENV["PORT"] %>`) writes a value. A file that is neither a
+// output tag used as a value (`port: <%= ENV["PORT"] %>`) writes a value, unless what it calls can
+// print a block of lines: `toYaml`, `nindent`, `include`, `render`, `File.read` and the rest of
+// BLOCK_PRINTER, or a `\n` written in it. That one is lost too. A file that is neither a
 // template nor parseable YAML cannot be applied either, so the text test alone decides it.
 //
 // The text is read as it stands: `kind:` in a comment counts. Being wrong that way costs a line that
 // blocks; being wrong the other way would pass a manifest nobody read.
+//
+// Then the keys as the parser reads them, which no list of spellings can match: a key `kind` or
+// `apiVersion` (for the IAM check, the role annotation) anywhere in the documents, a template's
+// read with its tags taken out, makes the file lost coverage. So does a template that does not
+// parse once they are out. A file that is no template and does not parse is judged by the keys the
+// parser salvaged: nothing can apply it as it stands.
 
-const KEY = (name) => new RegExp(`(?:^|[\\n{,])[ \\t]*(?:#[ \\t]*)?(?:-[ \\t]+)*(?:\\?[ \\t]+)?["']?${name}["']?[ \\t]*:(?=[\\s,}]|$)`);
+// A quoted key may have its value right after the colon, as compact JSON does (`"kind":"Pod"`); a
+// plain one needs a space or the end of the line, or it is part of a longer word.
+const KEY = (name) => new RegExp(`(?:^|[\\n{,])[ \\t]*(?:#[ \\t]*)?(?:-[ \\t]+)*(?:\\?[ \\t]+)?(?:(["'])${name}\\1[ \\t]*:|${name}[ \\t]*:(?=[\\s,}]|$))`);
 const WANTS = {
-  manifest: { what: "a manifest", lacks: "no `kind:` or `apiVersion:` in it", has: (t) => KEY("kind").test(t) && KEY("apiVersion").test(t), named: "it names `kind:` and `apiVersion:`" },
-  irsa: { what: "an IRSA role annotation", lacks: "no IRSA role annotation in it", has: (t) => /eks\.amazonaws\.com\/role-arn/.test(t), named: "it names the IRSA role annotation" },
+  manifest: { what: "a manifest", lacks: "no `kind:` or `apiVersion:` in it", has: (t) => KEY("kind").test(t) && KEY("apiVersion").test(t), named: "it names `kind:` and `apiVersion:`", keys: ["kind", "apiVersion"] },
+  irsa: { what: "an IRSA role annotation", lacks: "no IRSA role annotation in it", has: (t) => /eks\.amazonaws\.com\/role-arn/.test(t), named: "it names the IRSA role annotation", keys: ["eks.amazonaws.com/role-arn"] },
 };
 
 // Go, Helm and Jinja control words: what follows them writes nothing itself.
 const GO_CONTROL = /^(?:if|else|end|range|with|define|break|continue)\b|^\/\*|^\$\w*\s*:?=/;
+// What an output tag can call to print a block of lines in place of one value: a document serialised
+// as YAML or indented JSON, text indented onto new lines, another template or partial, a file's
+// contents (`File.read`, or `.read` on anything), a block's output, or a line break written out. `to_json` and Helm's `toJson` print one
+// line, so a value made with them is still a value.
+const BLOCK_PRINTER =
+  /\b(?:toYaml|toToml|toPrettyJson|to_yaml|to_nice_yaml|to_nice_json|pretty_generate|n?indent|include|tpl|template|render|partial|yield|readlines|AsConfig|AsSecrets)\b|\.Files\.|(?:\.|::)\s*(?:read|binread)\b|\bERB\s*(?:\.|::)\s*new\b|\\[nr]/;
 const JINJA_CONTROL = /^(?:if|elif|else|endif|for|endfor|set|endset|macro|endmacro|with|endwith|raw|endraw|comment|endcomment)\b/;
 
 /**
@@ -242,6 +258,8 @@ function tagCouldWriteKey(text) {
       /[{,][ \t]*["']?\u0001/.test(line)
     )
       return `a tag where a key goes, at line ${lineNo(text, first.at)}`;
+    const block = run.find((t) => t.output && BLOCK_PRINTER.test(text.slice(t.at, t.end)));
+    if (block) return `an output tag that can print a block of lines, at line ${lineNo(text, block.at)}`;
   }
   return null;
 }
@@ -253,7 +271,48 @@ function tagCouldWriteKey(text) {
 export function lostCoverage(text, wants) {
   const w = WANTS[wants];
   if (w.has(text)) return w.named;
-  return tagCouldWriteKey(text);
+  const tagged = tagCouldWriteKey(text);
+  if (tagged) return tagged;
+  // The keys themselves, as the parser reads them, so no spelling of one is missed: `? kind`,
+  // `"\x6bind"`, `!!str kind`, an alias. A template is read with its tags taken out (every one left
+  // is a value or a control tag by now); what does not parse that way is not known, and so is lost.
+  const tags = templateTags(text);
+  const { key, parses } = keysIn(tags.length ? withoutTags(text, tags) : text, w.keys);
+  if (key) return `it has the key \`${key}\``;
+  if (tags.length && !parses) return "with its tags taken out it does not parse, so what it renders is not known";
+  return null;
+}
+
+// The text with each template tag taken out: an output tag, which by now stands for a value, as a
+// word; a control tag as nothing, line breaks inside it included, as it renders.
+function withoutTags(text, tags) {
+  let bare = "";
+  let from = 0;
+  for (const t of tags) {
+    bare += text.slice(from, t.at) + (t.output ? "tag" : "");
+    from = t.end;
+  }
+  return bare + text.slice(from);
+}
+
+// The first of `names` that is a mapping key anywhere in the text's documents, salvaged ones
+// included (a key twice allowed, as an `<% if %>`'s branches set one each), aliases resolved; and
+// whether every document parsed.
+function keysIn(text, names) {
+  const docs = parseAllDocuments(text, { uniqueKeys: false });
+  let key = null;
+  for (const doc of docs) {
+    visit(doc, {
+      Pair(_, pair) {
+        const k = isAlias(pair.key) ? pair.key.resolve(doc) : pair.key;
+        if (!isScalar(k) || !names.includes(String(k.value))) return undefined;
+        key = String(k.value);
+        return visit.BREAK;
+      },
+    });
+    if (key) break;
+  }
+  return { key, parses: docs.every((d) => !d.errors?.length) };
 }
 
 /**

@@ -173,11 +173,17 @@ test("an unread file that holds nothing a check reads, and could write nothing, 
     "{% if x %}\na: {{ x }}\n{% endif %}\n{# note #}\n",
     "list:\n  - {{ .Values.item }}\n  - <%= item %>\n",
     'fixes:\n  - id: 1\n    explanation: "unclosed\n',
-    "kind: Deployment\nbroken: [\n",
     "a: <%%= literal %>\n",
     "# kind: Deployment and nothing else\nx: 1\n",
+    // Words that hold the names and are not the keys.
+    'kinds: [a]\nmy_apiVersion: 1\n',
+    // One string, `kind': 1, 'apiVersion`, as a key: the quotes do not pair.
+    "x: {\"kind': 1, 'apiVersion\": 2}\n",
     "a:\n  - <%= k %> # note: a colon in a comment\n",
     "{{- end -}}\n{{- else -}}\n",
+    // Each branch sets the key; only one is rendered.
+    "<% if x %>\nport: 1\n<% else %>\nport: 2\n<% end %>\n",
+    "a: 1\n{{/*\nnote\n*/}}\nb: 2\n",
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
   // For the IAM check, a manifest without the annotation is nothing it reads.
   assert.equal(lostCoverage("apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: {{ .Values.name }}\n", "irsa"), null);
@@ -187,6 +193,9 @@ test("an unread file that names what the check reads, or a tag in it could write
   const cases = [
     ["apiVersion: apps/v1\nkind: Deployment\n bad: b\n", /names `kind:` and `apiVersion:`/],
     ['{"apiVersion": "v1", "kind": "Pod",\n', /names `kind:` and `apiVersion:`/],
+    // Compact JSON: a quoted key's value right after the colon.
+    ['{"apiVersion":"v1","kind":"Pod",\n', /names `kind:` and `apiVersion:`/],
+    ["{'apiVersion':'v1','kind':'Pod',\n", /names `kind:` and `apiVersion:`/],
     ["- apiVersion: v1\n  kind: Pod\n  x: {{ .y }}\n", /names `kind:` and `apiVersion:`/],
     ["# apiVersion: v1\n# kind: Pod\n{{ bad\n", /names `kind:` and `apiVersion:`/],
     ["<%= key %>: value\n", /a tag where a key goes, at line 1/],
@@ -206,10 +215,31 @@ test("an unread file that names what the check reads, or a tag in it could write
     ["<%== raw %>\n", /an output tag alone/],
     ["a: <%= one(\n  two) %>\n", /an output tag over several lines, at line 1/],
     ["a: 1\nb: {{ .Values.x\n", /a tag that does not close, at line 2/],
+    // The keys as the parser reads them, however they are spelled; a template's with its tags out.
+    ["{{- if .Values.on }}\n? kind\n: Deployment\n{{- end }}\n", /it has the key `kind`/],
+    ['<% if x %>\n"\\x6bind": Deployment\n<% end %>\n', /it has the key `kind`/],
+    ["{{- if .Values.on }}\n!!str apiVersion: apps/v1\n{{- end }}\n", /it has the key `apiVersion`/],
+    ["<% if x %>\nnames: &k kind\n*k : Deployment\n<% end %>\n", /it has the key `kind`/],
+    ["{% if x %}\nspec: {? {kind: 1}: 2}\n{% endif %}\n", /it has the key `kind`/],
+    ["<% if x %>\nmetadata:\n  name: <%= n %>\n  kind: Pod\n<% end %>\n", /it has the key `kind`/],
+    // No template, and broken: the keys the parser salvaged.
+    ["kind: Deployment\nbroken: [\n", /it has the key `kind`/],
+    // A template that does not parse with its tags out: what it renders is not known.
+    ["a: 1\n<% if x %>\n  b: 2\n<% end %>\n", /with its tags taken out it does not parse/],
+    ["{{- if .x }}\nx: [\n{{- end }}\n", /with its tags taken out it does not parse/],
+    // A value renders as a word, and a word cannot open the lines under it; a comment's line breaks
+    // render as nothing.
+    ["x: <%= a %>\n  y: 1\n", /with its tags taken out it does not parse/],
+    ["a: x {{/*\n*/}}b: 2\n", /with its tags taken out it does not parse/],
+    // Every document.
+    ["<% if x %>\na: 1\n---\nkind: Deployment\n<% end %>\n", /it has the key `kind`/],
   ];
   for (const [text, why] of cases) assert.match(lostCoverage(text, "manifest") ?? "null", why, text);
   assert.match(lostCoverage("metadata:\n  annotations:\n    eks.amazonaws.com/role-arn: <%= arn %>\n", "irsa"), /names the IRSA role annotation/);
   assert.match(lostCoverage("metadata:\n  annotations:\n    {{ toYaml .Values.annotations }}\n", "irsa"), /an output tag alone/);
+  assert.match(lostCoverage('{{- if .x }}\nmetadata:\n  annotations:\n    "eks.amazonaws.com\\/role-arn": <%= arn %>\n{{- end }}\n', "irsa"), /it has the key `eks\.amazonaws\.com\/role-arn`/);
+  // A manifest key is nothing the IAM check reads.
+  assert.equal(lostCoverage("{{- if .x }}\n? kind\n: Deployment\n{{- end }}\n", "irsa"), null);
 });
 
 test("the unread line leads with the two counts, and says nothing was missed when nothing could be", () => {
@@ -236,4 +266,55 @@ test("sorting an unread file is linear in its size and its tags", () => {
     lostCoverage(text, "manifest");
     assert.ok(Date.now() - t < 1500, `${Date.now() - t} ms for ${text.slice(0, 20)}…`);
   }
+});
+
+// An output tag used as a value writes a value, unless what it calls can print a block of lines in its
+// place: a serialised document, indented text, another template, a file, a block, or a line break
+// written out.
+test("a value tag that can print a block of lines is lost coverage; one that prints a value is not", () => {
+  for (const text of [
+    "spec:\n  template: {{ toYaml .Values.pod | nindent 4 }}\n",
+    "x: {{ toYaml .Values.pod }}\n",
+    "x: {{ .Values.text | nindent 2 }}\n",
+    "x: {{ $files.AsConfig }}\n",
+    "x: {{ $files.AsSecrets }}\n",
+    "spec: {{ .Values.pod | toYaml | indent 2 }}\n",
+    'x: {{ include "deployment" . }}\n',
+    "x: {{ tpl .Values.extra . }}\n",
+    'x: {{ template "pod" . }}\n',
+    'x: {{ .Files.Get "deploy.yaml" }}\n',
+    "x: {{ toPrettyJson .Values.pod }}\n",
+    "x: {{ pod | to_nice_yaml }}\n",
+    "x: <%= pod.to_yaml %>\n",
+    'x: <%= render "deployment" %>\n',
+    'x: <%= File.read("deploy.yml") %>\n',
+    'x: <%= IO.read("deploy.yml") %>\n',
+    "x: <%= ERB.new(t).result(binding) %>\n",
+    "x: <%= yield %>\n",
+    "x: <%= JSON.pretty_generate(pod) %>\n",
+    'x: <%= "a\\nkind: Deployment\\napiVersion: apps/v1" %>\n',
+    'x: {{ printf "a\\nkind: Pod" }}\n',
+    'x: {{ printf "a\\rkind: Pod" }}\n',
+    "x: {{ toToml .Values.pod }}\n",
+    "x: {{ pod | to_nice_json }}\n",
+    'x: <%= partial "pod" %>\n',
+    'x: <%= File.readlines("pod").join %>\n',
+    'x: {{ (.Files.Glob "k8s/*").AsConfig }}\n',
+    'x: {{ (.Files.Glob "k8s/*").AsSecrets }}\n',
+    'x: <%= Pathname.new("p").read %>\n',
+    'x: <%= Rails.root.join("k8s", "pod.yml") . read %>\n',
+    'x: <%= File::binread("p") %>\n',
+    'x: <%= ERB::new(t).result %>\n',
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /an output tag that can print a block of lines, at line \d/, text);
+  assert.match(lostCoverage("metadata:\n  annotations: {{ toYaml .Values.sa.annotations | nindent 4 }}\n", "irsa"), /print a block of lines/);
+  for (const text of [
+    "x: {{ .Values.name | quote }}\n",
+    "x: {{ toJson .Values.list }}\n",
+    "x: {{ .Values.renderer }}\n",
+    "from_address: <%= ENV.fetch('SMTP_FROM_ADDRESS', 'notifications@localhost')&.to_json %>\n",
+    'x: <%= ENV["INDENTATION"] %>\n',
+    "x: <%= user %>\n",
+    "x: <%= reader.reads %>\n",
+    "x: <%= already_read %>\n",
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });

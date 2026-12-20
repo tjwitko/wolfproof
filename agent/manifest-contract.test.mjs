@@ -270,7 +270,7 @@ test("only a file that was not read makes a missing variable unknown", () => {
   assert.match(broken.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(SUPPORT_API_KEY\), but 1 YAML file\(s\) were not read \(k8s\/broken\.yaml: did not parse as YAML/);
   assert.match(broken.unknown, /Render templates \(`helm template`, or `erb` for an ERB template\) and run the gate over the output$/);
   // A file that holds no manifest could supply nothing: the missing variable stands.
-  const config = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed, "config/database.yml": 'a: 1\n<% if x %>\n  b: 2\n<% end %>\n', "data/broken.yml": "a: \"x\n b: c\n" }, checkManifestContract);
+  const config = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed, "config/database.yml": 'a:\n<% if x %>\n  b: 2\n<% end %>\n', "data/broken.yml": "a: \"x\n b: c\n" }, checkManifestContract);
   assert.equal(config.unknown, null);
   assert.deepEqual(config.missing.map((m) => m.name), ["SUPPORT_API_KEY"]);
 });

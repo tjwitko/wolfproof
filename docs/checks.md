@@ -705,7 +705,9 @@ a near miss for a real one; a YAML file none of the three read — a Helm or Go 
 template, or one that does not parse — named by file, as one that may hold what the check reads
 (its text names a manifest, `kind:` and `apiVersion:`, or for the IAM check the IRSA role
 annotation; or one of its template tags could write one: an output tag where a key goes, alone on
-its line, over several lines, or a tag that does not close), which blocks in factory mode, or as
+its line, over several lines, a tag that does not close, or a value whose tag can print a block of
+lines, such as `toYaml`, `nindent`, `include` or `File.read`; or, read as YAML with its tags taken
+out, it has a `kind` or `apiVersion` key, or the role annotation, or does not parse), which blocks in factory mode, or as
 one skipped for a valid reason, which holds nothing the check reads and could write nothing, and
 never blocks. A file is a template when an unquoted `{{ … }}` stands where YAML
 expects a key, a value or a list item, which is decided from the parsed document: `{{` in a comment,

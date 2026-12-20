@@ -2210,8 +2210,10 @@ tags either keeps the parser's message.
 lines naming YAML files the manifest checks did not read now lead with two counts and sort each file.
 One **may hold** what the check reads when its text names it (`kind:` and `apiVersion:`; for the
 IAM check the IRSA role annotation) or one of its template tags could write it when rendered (an
-output tag where a key goes, alone on its line or over several lines, or a tag that does not
-close); it blocks in factory mode as before, under the same ids (`k8s-yaml-unread`,
+output tag where a key goes, alone on its line or over several lines, a tag that does not close,
+or a value whose tag can print a block of lines, as `{{ toYaml .Values.pod | nindent 4 }}` or
+`<%= File.read(path) %>` can), or, read as YAML with its tags taken out, it has a `kind` or
+`apiVersion` key (the role annotation, for the IAM check) or does not parse; it blocks in factory mode as before, under the same ids (`k8s-yaml-unread`,
 `k8s-none-read`, `iam-yaml-unread`), so a policy naming them is unchanged. One that holds none and
 could write none, a Rails `config/database.yml` say, is **skipped for a valid reason**: when every
 unread file is one, the line says nothing was missed and is information (`k8s-yaml-skipped`,

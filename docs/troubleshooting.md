@@ -245,11 +245,18 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   one (`kind:` and `apiVersion:`, or `eks.amazonaws.com/role-arn`, a comment included), or it is a
   template one of whose tags could write one when rendered: an output tag where a key goes
   (`{{ .Values.k }}: v`, `<%= k %>: v`), an output tag alone on its line (`{{ include "x" . }}`),
-  one over several lines, or a tag that does not close. Render a template (`helm template`, or
+  one over several lines, a tag that does not close, or a value whose tag can print a block of
+  lines (`spec: {{ toYaml .Values.pod | nindent 4 }}`; also `indent`, `include`, `tpl`, `template`,
+  `.Files`, `render`, `partial`, `yield`, `to_yaml`, `File.read` or `.read`, `ERB.new`, a `\n`
+  written in the tag). Then the keys as YAML reads them, however they are spelled (`? kind`, an
+  escaped or tagged key, an alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the
+  role annotation) makes the file lost coverage, a template's read with its tags taken out. A
+  template that does not parse with its tags taken out is lost coverage too. Render a template (`helm template`, or
   `erb` for an ERB template) and run the gate over the output; repair a file that does not parse.
   In factory mode this blocks as not-checked.
 - **Skipped for a valid reason**: nothing in the file is what the check reads, and no tag in it
-  could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and values.
+  could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and plain
+  values (`<%= ENV["PORT"] %>`, `{{ .Values.name | quote }}`).
   Nothing was missed. When every unread file is one of these, the line says so and is
   information, in factory mode too.
 
