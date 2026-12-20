@@ -15,7 +15,7 @@ import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { hclResources, hclBlocks, hclAttr, TF_SERVER_WORKLOAD } from "./hcl-blocks.mjs";
-import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
+import { yamlDocs, unreadYamlLine, unreadFile } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
 
@@ -85,7 +85,7 @@ export function manifestDocs(projectDir, unread = []) {
   for (const f of walkFiles(projectDir, [".yaml", ".yml"])) {
     const { docs, unread: why } = yamlDocs(f.text);
     if (why) {
-      unread.push({ file: f.rel, why });
+      unread.push(unreadFile(f.rel, f.text, why, "manifest"));
       continue;
     }
     for (const obj of docs) {
@@ -133,15 +133,19 @@ function terraformWorkloadContainers(projectDir) {
   return out;
 }
 
+const NOTHING_CHECKED = "Nothing in them was checked: not their fields, their probes or their interpolation.";
+
 export function checkK8sManifests(projectDir) {
   const unread = [];
   const docs = manifestDocs(projectDir, unread);
   const tfContainers = terraformWorkloadContainers(projectDir);
   if (docs.length === 0 && tfContainers.length === 0) {
+    // With nothing unread that could hold a manifest, there are none: the files skipped for a valid
+    // reason are named in a line of their own.
     return {
       ran: false,
-      unknown: unread.length
-        ? `no Kubernetes manifests read; ${unread.length} YAML file(s) were not read — ${unread.slice(0, 5).map((u) => `${u.file} (${u.why})`).join("; ")}`
+      unknown: unread.some((u) => u.lost)
+        ? `no Kubernetes manifests read; ${unreadYamlLine("", unread, "manifest", NOTHING_CHECKED).replace(/^: /, "")}`
         : "no Kubernetes manifests found, in YAML or in Terraform",
       misplaced: [],
       unexpanded: [],
@@ -207,12 +211,15 @@ export function checkK8sManifests(projectDir) {
 /** Blocking failures for the gate. */
 export function k8sManifestFailures(projectDir) {
   const r = checkK8sManifests(projectDir);
-  if (!r.ran) return { failures: [], advisories: [`kubernetes manifests: not checked — ${r.unknown}`] };
+  if (!r.ran) {
+    const skips = r.unread.length && !r.unread.some((u) => u.lost) ? [unreadYamlLine("kubernetes manifests", r.unread, "manifest", NOTHING_CHECKED)] : [];
+    return { failures: [], advisories: [`kubernetes manifests: not checked — ${r.unknown}`, ...skips] };
+  }
 
   const failures = [];
   const advisories = [];
   if (r.unread.length > 0) {
-    advisories.push(unreadYamlLine("kubernetes manifests", r.unread, "Nothing in them was checked: not their fields, their probes or their interpolation."));
+    advisories.push(unreadYamlLine("kubernetes manifests", r.unread, "manifest", NOTHING_CHECKED));
   }
 
   if (r.misplaced.length > 0) {

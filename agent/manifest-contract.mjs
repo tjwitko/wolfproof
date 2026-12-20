@@ -21,7 +21,7 @@ import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { yamlDocs } from "./yaml-docs.mjs";
+import { yamlDocs, lostCoverage } from "./yaml-docs.mjs";
 import { readSource } from "./source-files.mjs";
 
 
@@ -153,7 +153,9 @@ export function providedEnv(files) {
     if (![".yaml", ".yml"].includes(f.ext)) continue;
     const { docs, unread: why } = yamlDocs(f.text, { maxAliasCount: 100 });
     if (why) {
-      unread.push({ file: f.rel, why });
+      // Only a file that could hold a manifest could supply a variable; one skipped for a valid
+      // reason (agent/yaml-docs.mjs) supplies nothing, and the Kubernetes check names it.
+      if (lostCoverage(f.text, "manifest")) unread.push({ file: f.rel, why });
       continue;
     }
     for (const doc of docs) {

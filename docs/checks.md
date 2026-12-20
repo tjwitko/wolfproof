@@ -702,7 +702,12 @@ directory) or read (a `:sub` under another operator; a statement, effect or cond
 pulled in, a statement of which shares a `sid` with another's, since one of them replaces the other),
 named by role as not read, which blocks in factory mode; a managed-policy name this check does not recognise and cannot show is
 a near miss for a real one; a YAML file none of the three read — a Helm or Go template, an ERB
-template, or one that does not parse — named by file. A file is a template when an unquoted `{{ … }}` stands where YAML
+template, or one that does not parse — named by file, as one that may hold what the check reads
+(its text names a manifest, `kind:` and `apiVersion:`, or for the IAM check the IRSA role
+annotation; or one of its template tags could write one: an output tag where a key goes, alone on
+its line, over several lines, or a tag that does not close), which blocks in factory mode, or as
+one skipped for a valid reason, which holds nothing the check reads and could write nothing, and
+never blocks. A file is a template when an unquoted `{{ … }}` stands where YAML
 expects a key, a value or a list item, which is decided from the parsed document: `{{` in a comment,
 in a quoted or plain string, or in a block of text (a Prometheus rule, an Argo parameter, `${{ }}`
 in a workflow) is text, and the file is read. A file is an ERB template when it does not parse as
@@ -1421,7 +1426,9 @@ Listed so that a clean verdict is read for what it is.
   control reads templates as it always did. A template whose every expression is quoted parses as a
   manifest holding those strings, and is read as one.
   An ERB file that is not YAML until it is rendered, as a Rails `config/database.yml` with `<% if %>`
-  lines is not, is skipped the same way and named as an ERB template; render it with `erb`.
+  lines is not, is skipped the same way and named as an ERB template; render it with `erb`. A
+  skipped file whose text holds no manifest, and none of whose tags could write one, is named as
+  skipped for a valid reason and blocks nothing, in factory mode too.
 - **Files the secret scan does not read.** Third-party trees, images, fonts, Office files, PDFs,
   `.exe`, gems, rule files, archives, and anything else it takes for a binary file. In
   [factory mode](factory-mode.md#where-the-checks-do-not-look) a change that writes one of these files

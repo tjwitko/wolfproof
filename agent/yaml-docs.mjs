@@ -122,14 +122,171 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
   return { docs, unread: null };
 }
 
-/** One advisory sentence naming the files a check did not read, for the three checks to share. */
-export function unreadYamlLine(check, unread, consequence) {
-  const list = unread
-    .slice(0, 5)
-    .map((u) => `${u.file} (${u.why})`)
-    .join("; ");
+// --- lost coverage or a valid skip ------------------------------------------------------------------
+//
+// A file that was not read is a problem only if it could hold what the check reads. Rails'
+// config/database.yml, an ERB template of database settings, holds no Kubernetes manifest, and saying
+// "nothing in it was checked" of it, in a line factory mode blocks on, is a line that is never true
+// and never goes away. So each unread file is put in one of two groups by what its text shows:
+//
+//   lost coverage   the text names what the check reads (a manifest: `kind:` and `apiVersion:`; for
+//                   the IAM check, the IRSA role annotation), or it is a template that could write it
+//                   when rendered. Blocks in factory mode, as every unread file did before.
+//   a valid skip    nothing in the text is what the check reads, and nothing in it could write it.
+//                   Named, with that reason, and never blocks.
+//
+// A template could write a key when rendered through a tag standing where a key goes
+// (`{{ .Values.k }}: v`, `<%= k %>: v`), or an output tag alone on its line, which renders to lines
+// nothing here can know (`{{ include "deployment" . }}`, `<%= manifest %>`). Either one makes the
+// file lost coverage, and so does a tag that does not close or an output tag that runs over lines:
+// what is uncertain is lost. Control tags (`<% if %>`, `{{- end }}`, `{{/* */}}`) write nothing, and an
+// output tag used as a value (`port: <%= ENV["PORT"] %>`) writes a value. A file that is neither a
+// template nor parseable YAML cannot be applied either, so the text test alone decides it.
+//
+// The text is read as it stands: `kind:` in a comment counts. Being wrong that way costs a line that
+// blocks; being wrong the other way would pass a manifest nobody read.
+
+const KEY = (name) => new RegExp(`(?:^|[\\n{,])[ \\t]*(?:#[ \\t]*)?(?:-[ \\t]+)*(?:\\?[ \\t]+)?["']?${name}["']?[ \\t]*:(?=[\\s,}]|$)`);
+const WANTS = {
+  manifest: { what: "a manifest", lacks: "no `kind:` or `apiVersion:` in it", has: (t) => KEY("kind").test(t) && KEY("apiVersion").test(t), named: "it names `kind:` and `apiVersion:`" },
+  irsa: { what: "an IRSA role annotation", lacks: "no IRSA role annotation in it", has: (t) => /eks\.amazonaws\.com\/role-arn/.test(t), named: "it names the IRSA role annotation" },
+};
+
+// Go, Helm and Jinja control words: what follows them writes nothing itself.
+const GO_CONTROL = /^(?:if|else|end|range|with|define|break|continue)\b|^\/\*|^\$\w*\s*:?=/;
+const JINJA_CONTROL = /^(?:if|elif|else|endif|for|endfor|set|endset|macro|endmacro|with|endwith|raw|endraw|comment|endcomment)\b/;
+
+/**
+ * The template tags in the text: { at, end, output } each, or { at, unclosed: true } for one that
+ * does not close (the scan stops there). `{{ }}`, `{% %}`, `{# #}` and ERB's `<% %>`; `<%%` is a
+ * literal `<%`. One pass, each tag found with indexOf.
+ */
+function templateTags(text) {
+  const out = [];
+  const opener = /\{\{|\{%|\{#|<%/g;
+  for (let m = opener.exec(text); m; m = opener.exec(text)) {
+    const at = m.index;
+    if (m[0] === "<%" && text[at + 2] === "%") { opener.lastIndex = at + 3; continue; }
+    const closer = { "{{": "}}", "{%": "%}", "{#": "#}", "<%": "%>" }[m[0]];
+    const close = text.indexOf(closer, at + 2);
+    if (close === -1) { out.push({ at, unclosed: true }); break; }
+    const end = close + 2;
+    const inner = text.slice(at + 2, close).replace(/^[-=~+]?/, (c) => (m[0] === "<%" ? c : "")).trim();
+    let output;
+    if (m[0] === "{{") output = !GO_CONTROL.test(inner);
+    else if (m[0] === "{%") output = !JINJA_CONTROL.test(inner.replace(/^[-+]\s*/, ""));
+    else if (m[0] === "{#") output = false;
+    else output = inner.startsWith("=");
+    out.push({ at, end, output });
+    opener.lastIndex = end;
+  }
+  return out;
+}
+
+// The first mapping colon in a line (`: ` or `:` at its end, outside quotes and a comment), or -1.
+function keyColon(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return -1;
+    else if (c === ":" && (i + 1 === line.length || /[\s,}\]]/.test(line[i + 1]))) return i;
+  }
+  return -1;
+}
+
+const lineNo = (text, at) => text.slice(0, at).split("\n").length;
+
+/**
+ * Could a template's tags write a key when it is rendered? The first reason they could, or null:
+ * a tag that does not close, an output tag over several lines, one alone on its line, or one where
+ * a key goes.
+ */
+function tagCouldWriteKey(text) {
+  const tags = templateTags(text);
+  // Tags come in order, so those on one line are a run of them: each line is built once.
+  for (let i = 0; i < tags.length; ) {
+    const first = tags[i];
+    if (first.unclosed) return `a tag that does not close, at line ${lineNo(text, first.at)}`;
+    const start = text.lastIndexOf("\n", first.at - 1) + 1;
+    let stop = text.indexOf("\n", first.end);
+    if (stop === -1) stop = text.length;
+    let j = i;
+    while (j < tags.length && !tags[j].unclosed && tags[j].at < stop) j++;
+    const run = tags.slice(i, j);
+    i = j;
+    const multi = run.find((t) => t.output && text.slice(t.at, t.end).includes("\n"));
+    if (multi) return `an output tag over several lines, at line ${lineNo(text, multi.at)}`;
+    if (!run.some((t) => t.output)) continue;
+    // The line with each tag on it blanked: an output tag as a word, a control tag as nothing.
+    let line = "";
+    let from = start;
+    for (const u of run) {
+      line += text.slice(from, u.at) + (u.output ? "\u0001".repeat(u.end - u.at) : " ".repeat(u.end - u.at));
+      from = u.end;
+    }
+    line += text.slice(from, stop);
+    if (!line.replace(/[\u0001\s]/g, "")) return `an output tag alone on line ${lineNo(text, first.at)}, which renders to lines nothing here can know`;
+    // Where a key goes: ahead of the line's mapping colon, just before a colon of its own, on a `?`
+    // line, or opening a flow mapping's entry. Each asked once of the whole line.
+    const colon = keyColon(line);
+    const firstOutput = line.indexOf("\u0001");
+    if (
+      (colon !== -1 && firstOutput < colon) ||
+      /\u0001["']?[ \t]*:(?:[\s,}]|$)/.test(line) ||
+      /^\s*\?\s/.test(line) ||
+      /[{,][ \t]*["']?\u0001/.test(line)
+    )
+      return `a tag where a key goes, at line ${lineNo(text, first.at)}`;
+  }
+  return null;
+}
+
+/**
+ * Is a file that was not read lost coverage for a check that reads `wants` ("manifest" or "irsa")?
+ * Returns why it is, or null when it is a valid skip (see above).
+ */
+export function lostCoverage(text, wants) {
+  const w = WANTS[wants];
+  if (w.has(text)) return w.named;
+  return tagCouldWriteKey(text);
+}
+
+/**
+ * A file a check did not read, as the checks list it: { file, why, lost, tagged }. `lost` is why it is
+ * lost coverage, null for a valid skip; `tagged` whether it has template tags at all.
+ */
+export function unreadFile(file, text, why, wants) {
+  return { file, why, lost: lostCoverage(text, wants), tagged: templateTags(text).length > 0 };
+}
+
+/** Why a file that was not read is a valid skip, after the reason it was not read. */
+const skipped = (u, wants) => `${u.why}, with ${WANTS[wants].lacks}${u.tagged ? " and no tag that could write one" : ""}`;
+
+const listed = (items, show) => items.slice(0, 5).map(show).join("; ") + (items.length > 5 ? `; +${items.length - 5} more` : "");
+
+/**
+ * One advisory sentence for the files a check did not read, for the three checks to share. Each of
+ * `unread` is from unreadFile.
+ * It leads with the two counts. With any lost coverage it says what was not checked (a line factory
+ * mode blocks on); with none it says nothing was missed (information).
+ */
+export function unreadYamlLine(check, unread, wants, consequence) {
+  const lost = unread.filter((u) => u.lost);
+  const skips = unread.filter((u) => !u.lost);
+  const { what } = WANTS[wants];
+  if (!lost.length) {
+    return `${check}: ${unread.length} YAML file(s) were not read: none may hold ${what}, so nothing was missed — ${listed(skips, (u) => `${u.file} (${skipped(u, wants)})`)}.`;
+  }
   return (
-    `${check}: ${unread.length} YAML file(s) were not read — ${list}${unread.length > 5 ? `; +${unread.length - 5} more` : ""}. ` +
-    `${consequence} A template is checked by rendering it (\`helm template\`, or \`erb\` for an ERB template) and running the gate over the output.`
+    `${check}: ${unread.length} YAML file(s) were not read: ${lost.length} may hold ${what}, not checked` +
+    (skips.length ? `, and ${skips.length} hold none, skipped for a valid reason` : "") +
+    ` — ${listed(lost, (u) => `${u.file} (${u.why}; ${u.lost})`)}.` +
+    (skips.length ? ` Skipped: ${listed(skips, (u) => `${u.file} (${skipped(u, wants)})`)}.` : "") +
+    ` ${consequence} A template is checked by rendering it (\`helm template\`, or \`erb\` for an ERB template) and running the gate over the output.`
   );
 }

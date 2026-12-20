@@ -2206,6 +2206,22 @@ mode, where it still blocks as not checked. A file whose tags parse as they stan
 (`password: <%= ENV["DB_PASSWORD"] %>`) is read as before, and one that does not parse without its
 tags either keeps the parser's message.
 
+**After v1.24.0: a YAML file that holds nothing a check reads no longer blocks factory mode.** The
+lines naming YAML files the manifest checks did not read now lead with two counts and sort each file.
+One **may hold** what the check reads when its text names it (`kind:` and `apiVersion:`; for the
+IAM check the IRSA role annotation) or one of its template tags could write it when rendered (an
+output tag where a key goes, alone on its line or over several lines, or a tag that does not
+close); it blocks in factory mode as before, under the same ids (`k8s-yaml-unread`,
+`k8s-none-read`, `iam-yaml-unread`), so a policy naming them is unchanged. One that holds none and
+could write none, a Rails `config/database.yml` say, is **skipped for a valid reason**: when every
+unread file is one, the line says nothing was missed and is information (`k8s-yaml-skipped`,
+`iam-yaml-skipped`), and with no manifest anywhere the Kubernetes check says it found none
+(`k8s-none`). The manifest contract counts only files that may hold a manifest, so a variable no
+manifest sets is reported missing, and blocks, when the only unread files hold none. The exit code
+outside factory mode does not move. On the calibration projects, all 3 unread files are skipped for
+a valid reason (Mastodon's `config/email.yml`, RailsGoat's `config/database.yml`, a juice-shop data
+file that does not parse), and none may hold a manifest.
+
 **After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
 checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is
 followed to its controller's action and judged by the `before_action` callbacks that run for it,

@@ -238,11 +238,24 @@ is the `skipped-files` advisory and makes the run incomplete, exit 3, until the 
 the policy drops it. A lockfile is never listed here.
 
 **"YAML file(s) were not read"** — a manifest check found a Helm or Go template, an ERB template,
-or YAML that does not parse, and names each file with the reason. Render a template (`helm
-template`, or `erb` for an ERB template) and run the gate over the output; repair a file that does
-not parse. `{{` inside a comment or a string does not make a file a template. A file is an ERB
-template when it does not parse as YAML and does with its `<% %>` tags taken out, as a Rails
-`config/database.yml` with `<% if %> … <% else %>` lines does. In factory mode these block as not-checked.
+or YAML that does not parse, and names each file with the reason. The line leads with two counts:
+the files that **may hold** what the check reads, and the files **skipped for a valid reason**.
+
+- **May hold a manifest** (or, for the IAM check, an IRSA role annotation): the file's text names
+  one (`kind:` and `apiVersion:`, or `eks.amazonaws.com/role-arn`, a comment included), or it is a
+  template one of whose tags could write one when rendered: an output tag where a key goes
+  (`{{ .Values.k }}: v`, `<%= k %>: v`), an output tag alone on its line (`{{ include "x" . }}`),
+  one over several lines, or a tag that does not close. Render a template (`helm template`, or
+  `erb` for an ERB template) and run the gate over the output; repair a file that does not parse.
+  In factory mode this blocks as not-checked.
+- **Skipped for a valid reason**: nothing in the file is what the check reads, and no tag in it
+  could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and values.
+  Nothing was missed. When every unread file is one of these, the line says so and is
+  information, in factory mode too.
+
+`{{` inside a comment or a string does not make a file a template. A file is an ERB template when
+it does not parse as YAML and does with its `<% %>` tags taken out, as a Rails
+`config/database.yml` with `<% if %> … <% else %>` lines does.
 
 **"Rails routing is not read for N route(s)"** — each Rails route is followed to its controller's
 `before_action` callbacks, and the routes named here are those whose answer the project's code does

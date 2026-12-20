@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { yamlDocs } from "./yaml-docs.mjs";
+import { yamlDocs, lostCoverage, unreadFile, unreadYamlLine } from "./yaml-docs.mjs";
 
 const TEMPLATE = "a Helm or Go template, which is not a manifest until it is rendered";
 
@@ -157,5 +157,83 @@ test("ERB is looked for in one pass: a file of openings with no close, or of tag
     assert.match(yamlDocs(text).unread, /^did not parse as YAML/);
     const ms = Number(process.hrtime.bigint() - start) / 1e6;
     assert.ok(ms < 2000, `${ms} ms`);
+  }
+});
+
+// --- lost coverage or a valid skip ---------------------------------------------------------------
+
+// A file that was not read is lost coverage when its text names what the check reads, or a tag in it
+// could write that when rendered. Otherwise it is a valid skip, and blocks nothing.
+test("an unread file that holds nothing a check reads, and could write nothing, is a valid skip", () => {
+  for (const text of [
+    'production:\n  port: <%= ENV["PORT"] %>\n  host: "<%= ENV["HOST"] %>"\n',
+    '<% user = ENV["USER"] %>\n<%# a comment %>\ndefault:\n  <% if x %>\n  ssl: true\n  <% end %>\n',
+    "<%- if x -%>\na: 1\n<%- end -%>\n",
+    "{{- if .Values.enabled }}\nreplicas: {{ .Values.replicas }}\n{{- end }}\n{{/* a note */}}\n{{ $x := .Values.y }}\n",
+    "{% if x %}\na: {{ x }}\n{% endif %}\n{# note #}\n",
+    "list:\n  - {{ .Values.item }}\n  - <%= item %>\n",
+    'fixes:\n  - id: 1\n    explanation: "unclosed\n',
+    "kind: Deployment\nbroken: [\n",
+    "a: <%%= literal %>\n",
+    "# kind: Deployment and nothing else\nx: 1\n",
+    "a:\n  - <%= k %> # note: a colon in a comment\n",
+    "{{- end -}}\n{{- else -}}\n",
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+  // For the IAM check, a manifest without the annotation is nothing it reads.
+  assert.equal(lostCoverage("apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: {{ .Values.name }}\n", "irsa"), null);
+});
+
+test("an unread file that names what the check reads, or a tag in it could write it, is lost coverage", () => {
+  const cases = [
+    ["apiVersion: apps/v1\nkind: Deployment\n bad: b\n", /names `kind:` and `apiVersion:`/],
+    ['{"apiVersion": "v1", "kind": "Pod",\n', /names `kind:` and `apiVersion:`/],
+    ["- apiVersion: v1\n  kind: Pod\n  x: {{ .y }}\n", /names `kind:` and `apiVersion:`/],
+    ["# apiVersion: v1\n# kind: Pod\n{{ bad\n", /names `kind:` and `apiVersion:`/],
+    ["<%= key %>: value\n", /a tag where a key goes, at line 1/],
+    ['a: 1\n"{{ .Values.k }}": v\n', /a tag where a key goes, at line 2/],
+    ["x: { {{ .k }}: 1 }\n", /a tag where a key goes/],
+    ["prefix_<%= k %>: v\n", /a tag where a key goes/],
+    ["<%= k %>_suffix: v\n", /a tag where a key goes/],
+    ["a: b <%= k %>: c\n", /a tag where a key goes/],
+    ["'a: b'<%= k %>_x: c\n", /a tag where a key goes/],
+    ["x: { a: 1, {{ .k }} }\n", /a tag where a key goes/],
+    ["<%% x <%= k %>: v\n", /a tag where a key goes/],
+    ["? {{ .k }}\n: v\n", /a tag where a key goes/],
+    ["a: 1\n  <%= manifest %>\n", /an output tag alone on line 2/],
+    ['{{ include "deployment" . }}\n', /an output tag alone on line 1/],
+    ["{{- if .x }}{{ toYaml .Values.doc }}{{ end }}\n", /an output tag alone on line 1/],
+    ["{% include 'deploy.yaml' %}\n", /an output tag alone/],
+    ["<%== raw %>\n", /an output tag alone/],
+    ["a: <%= one(\n  two) %>\n", /an output tag over several lines, at line 1/],
+    ["a: 1\nb: {{ .Values.x\n", /a tag that does not close, at line 2/],
+  ];
+  for (const [text, why] of cases) assert.match(lostCoverage(text, "manifest") ?? "null", why, text);
+  assert.match(lostCoverage("metadata:\n  annotations:\n    eks.amazonaws.com/role-arn: <%= arn %>\n", "irsa"), /names the IRSA role annotation/);
+  assert.match(lostCoverage("metadata:\n  annotations:\n    {{ toYaml .Values.annotations }}\n", "irsa"), /an output tag alone/);
+});
+
+test("the unread line leads with the two counts, and says nothing was missed when nothing could be", () => {
+  const db = unreadFile("config/database.yml", "a:\n  <% if x %>\n  b: 1\n  <% end %>\n", "an ERB template, which is not YAML until it is rendered", "manifest");
+  const broken = unreadFile("data/info.yml", 'x: "unclosed\n', "did not parse as YAML (Missing closing quote)", "manifest");
+  const chart = unreadFile("chart/templates/deploy.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ .Release.Name }}\n", "a Helm or Go template, which is not a manifest until it is rendered", "manifest");
+  assert.equal(
+    unreadYamlLine("kubernetes manifests", [db, broken], "manifest", "Nothing in them was checked."),
+    "kubernetes manifests: 2 YAML file(s) were not read: none may hold a manifest, so nothing was missed — config/database.yml (an ERB template, which is not YAML until it is rendered, with no `kind:` or `apiVersion:` in it and no tag that could write one); data/info.yml (did not parse as YAML (Missing closing quote), with no `kind:` or `apiVersion:` in it)."
+  );
+  assert.equal(
+    unreadYamlLine("kubernetes manifests", [db, chart], "manifest", "Nothing in them was checked."),
+    "kubernetes manifests: 2 YAML file(s) were not read: 1 may hold a manifest, not checked, and 1 hold none, skipped for a valid reason — chart/templates/deploy.yaml (a Helm or Go template, which is not a manifest until it is rendered; it names `kind:` and `apiVersion:`). Skipped: config/database.yml (an ERB template, which is not YAML until it is rendered, with no `kind:` or `apiVersion:` in it and no tag that could write one). Nothing in them was checked. A template is checked by rendering it (`helm template`, or `erb` for an ERB template) and running the gate over the output."
+  );
+  const many = Array.from({ length: 7 }, (_, i) => ({ ...db, file: `c${i}.yml` }));
+  assert.match(unreadYamlLine("iam", many, "irsa", ""), /^iam: 7 YAML file\(s\) were not read: none may hold an IRSA role annotation, so nothing was missed — c0\.yml .*c4\.yml \([^)]*\); \+2 more\.$/);
+});
+
+// Read once per line and once per tag: a file at the size cap, of tags on one line or on many, takes
+// milliseconds, not the minute a scan of the line for each tag took.
+test("sorting an unread file is linear in its size and its tags", () => {
+  for (const text of ["a: {{ .x }}\n".repeat(45000), `a: ${"{{ .x }} ".repeat(58000)}\n`, `a: ${"{{.x}}".repeat(85000)}\n`, "<%= k %>: 1\n".repeat(45000), `a: "${":".repeat(500000)}" {{ .x }}\n`]) {
+    const t = Date.now();
+    lostCoverage(text, "manifest");
+    assert.ok(Date.now() - t < 1500, `${Date.now() - t} ms for ${text.slice(0, 20)}…`);
   }
 });
