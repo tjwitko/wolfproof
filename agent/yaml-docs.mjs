@@ -323,9 +323,12 @@ const startsOperand = (t) => isStr(t) || /^\d/.test(t) || isField(t) || t[0] ===
 // is Go: Jinja does not juxtapose. But Jinja reads `name (x)` as `name(x)`, a call, so a bracket counts
 // only when what opens it is something Jinja cannot write: a `.Field` path, `.`, a `$` variable, or a
 // function, itself judged by this where it stands. Go's `not`, `and` and `or` are Jinja words too, and
-// `(not "a")` is Jinja, so one of those needs one of the others after it.
+// `(not "a")` is Jinja, so one of those needs one of the others after it. Jinja's lexer also skips the
+// space before `.`, so `quote .x` is the attribute `quote.x`: in a file Jinja may render (`go` false),
+// a function's name is one only after `|`.
 const goOnly = (t = "") => isField(t) || t === "." || t[0] === "$";
-function goArgument(ts, i) {
+function goArgument(ts, i, go) {
+  if (!go) return false;
   const next = ts[i + 1];
   if (!next?.ws) return false;
   if (next.t !== "(") return next.t === "." || startsOperand(next.t);
@@ -383,7 +386,7 @@ function plainRuby(expr, locals) {
 // Whether a `{{ }}` expression, Go template or Jinja, is one of the shapes above.
 // `dot`: whether Go's `.` is a plain path here, which a `with` or `range` over anything else rebinds it
 // away from.
-function plainTemplate(expr, locals, dot = true) {
+function plainTemplate(expr, locals, dot, go) {
   if (/[\\`]/.test(expr)) return false;
   const ts = tokens(expr);
   let jinjaName = false;
@@ -416,7 +419,7 @@ function plainTemplate(expr, locals, dot = true) {
       // argument, as Go writes it. `{{ count }}` alone is a variable that happens to share the name,
       // and `{{ quote(m) }}` or `{{ quote (m) }}` calls one, in Jinja a global or a variable, either of
       // which may be anything.
-      if (TPL_FUNCS.has(t) && (prev?.t === "|" || goArgument(ts, i))) continue;
+      if (TPL_FUNCS.has(t) && (prev?.t === "|" || goArgument(ts, i, go))) continue;
       // Any other name: a Jinja variable, which may hold anything, or a function this does not know,
       // called (`include "x" .`, `lookup(...)`, `| toJson`). Either way only `scalarPipeline` passes it.
       jinjaName = true;
@@ -466,14 +469,55 @@ function tagValues(text, tags) {
   // loop's next pass, prints what a later one set. So read the file until no local changes, each
   // once found not plain staying so.
   const locals = new Map();
+  // Which engine renders `{{ }}`: Go, only where Jinja could not render the file at all, since a tag
+  // Jinja cannot parse stops it printing anything. A `{% %}` or `{# #}` tag says Jinja, which Go would
+  // print as text.
+  const jinja = tags.some((t) => /^\{[%#]/.test(text.slice(t.at, t.at + 2)));
+  const go = !jinja && tags.some((t) => text.startsWith("{{", t.at) && jinjaCannotParse(text.slice(t.at + 2, t.end - 2)));
   for (;;) {
     const before = [...locals].join();
-    const lost = scanTags(text, tags, locals);
+    const lost = scanTags(text, tags, locals, go);
     if (lost || [...locals].join() === before) return lost;
   }
 }
 
-function scanTags(text, tags, locals) {
+// Text Jinja's parser rejects: an expression starting with `.`, a `$` (Go's variables), a bracket
+// opening with `.` or any `.x` after what cannot take an attribute (`(.x`, `not .x`, `a + .x`), a `.`
+// with no name after it, a `/*` comment, a backtick, and two operands side by side (`default "a" .x`),
+// which Go's calls are and Jinja never has, but for adjacent strings, which it joins, and a test's
+// argument (`a is eq "b"`). `quote .x` and `with .x` are not among them: Jinja reads each as an
+// attribute. Checked against Jinja's own parser.
+// Does the token before `.x` let Jinja read it as an attribute? An operand does, a `{}` included. `not`
+// is an operator at the start, after `(` and after `,`, and a name after `-` or `in`; `and`, `or`, `in`,
+// `is`, `if` and `else` are operators only after an operand, and names anywhere else (`{{ if .x }}` is
+// `if.x`). Where it is unsure this says it does, so no file is taken for Go's that Jinja could render.
+const JINJA_OP_WORDS = new Set(["and", "or", "in", "is", "if", "else"]);
+const endsOperand = (t = "") => isStr(t) || /^\d/.test(t) || isField(t) || t === ")" || t === "]" || t === "}" || (isIdent(t) && !TPL_WORDS.has(t));
+function takesAttribute(ts, i, test) {
+  const t = ts[i]?.t ?? "";
+  if (t === "not") return !(i === 0 || ts[i - 1].t === "(" || ts[i - 1].t === ",");
+  // A test takes a word after it as its argument (`a is eq if`), so beside one a word is a name.
+  if (JINJA_OP_WORDS.has(t)) return test || !endsOperand(ts[i - 1]?.t);
+  return endsOperand(t) || TPL_WORDS.has(t);
+}
+const jinjaOperandStart = (t) => isStr(t) || /^\d/.test(t) || (isIdent(t) && !TPL_WORDS.has(t));
+function jinjaCannotParse(inner) {
+  inner = inner.replace(/^[-+~]/, "").replace(/\s*[-+~]$/, "").trim();
+  if (inner.startsWith("/*")) return true;
+  // `.5in` is one name here and `.5`, `in` to Jinja, and `0x2` or `1e5` one number to Jinja and two
+  // tokens here: where a `.` meets a digit, or a number runs into a letter, prove nothing.
+  if (/\.\d|(?<![\w.])\d+[A-Za-z_]/.test(inner)) return false;
+  const ts = tokens(inner);
+  const test = ts.some(({ t }) => t === "is");
+  return ts.some(({ t }, i) => {
+    const next = ts[i + 1]?.t;
+    if (t[0] === "$" || t === "`" || (isField(t) && !takesAttribute(ts, i - 1, test))) return true;
+    if (t === "." && !(next !== undefined && (isIdent(next) || /^\d/.test(next)))) return true;
+    return !test && endsOperand(t) && next !== undefined && jinjaOperandStart(next) && !(isStr(t) && isStr(next));
+  });
+}
+
+function scanTags(text, tags, locals, go) {
   const dots = [true];
   for (const t of tags) {
     const kind = text.slice(t.at, t.at + 2);
@@ -501,17 +545,17 @@ function scanTags(text, tags, locals) {
     if (kind === "{{") {
       const dot = dots[dots.length - 1];
       if (t.output) {
-        if (!plainTemplate(inner, locals, dot)) return `an output tag that may print a block of lines, at line ${lineNo(text, t.at)}`;
+        if (!plainTemplate(inner, locals, dot, go)) return `an output tag that may print a block of lines, at line ${lineNo(text, t.at)}`;
         continue;
       }
       // An `else` branch's dot is the enclosing one, which `else with` and `else range` rebind.
       const enclosing = dots.length > 1 ? dots[dots.length - 2] : true;
       const otherwise = /^else\b\s*/.exec(inner);
       const set = /^(?:else\s+)?(?:(?:range|with|if)\s+)?(\$\w+)(?:\s*,\s*(\$\w+))?\s*:?=\s*(.*)$/s.exec(inner);
-      if (set) for (const name of [set[1], set[2]]) if (name) locals.set(name, locals.get(name) !== false && plainTemplate(set[3], locals, otherwise ? enclosing : dot));
+      if (set) for (const name of [set[1], set[2]]) if (name) locals.set(name, locals.get(name) !== false && plainTemplate(set[3], locals, otherwise ? enclosing : dot, go));
       if (otherwise) {
         const rebound = /^(with|range)\b\s*(.*)$/s.exec(inner.slice(otherwise[0].length));
-        if (dots.length > 1) dots[dots.length - 1] = rebound ? plainTemplate(rebound[2].replace(/^\$\w+(?:\s*,\s*\$\w+)?\s*:?=\s*/, ""), locals, enclosing) : enclosing;
+        if (dots.length > 1) dots[dots.length - 1] = rebound ? plainTemplate(rebound[2].replace(/^\$\w+(?:\s*,\s*\$\w+)?\s*:?=\s*/, ""), locals, enclosing, go) : enclosing;
         continue;
       }
       // What `.` is inside: `with` and `range` rebind it to their argument, `define` to whatever is
@@ -519,7 +563,7 @@ function scanTags(text, tags, locals) {
       const block = /^(with|range|if|define)\b\s*(.*)$/s.exec(inner);
       if (block) {
         const arg = block[2].replace(/^\$\w+(?:\s*,\s*\$\w+)?\s*:?=\s*/, "");
-        dots.push(block[1] === "if" ? dot : block[1] === "define" ? false : plainTemplate(arg, locals, dot));
+        dots.push(block[1] === "if" ? dot : block[1] === "define" ? false : plainTemplate(arg, locals, dot, go));
       } else if (/^end\b/.test(inner) && dots.length > 1) dots.pop();
       continue;
     }

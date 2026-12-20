@@ -269,7 +269,11 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   from it are not plain; an `else` branch sees the enclosing dot, or what `else with` or
   `else range` rebinds it to. A function's name is the function only where it is piped or given
   an argument as Go writes it: `{{ count }}` alone is a variable, and `{{ quote (m) }}` is a Jinja
-  call; `{{ quote (.Values.a) }}` is Go. A local is plain only if every assignment to it in the
+  call; `{{ quote (.Values.a) }}` is Go. Jinja reads `{{ quote .x }}` as the attribute `quote.x`,
+  so a name given an argument is Go's function only in a file Jinja could not render at all: one
+  with no `{% %}` or `{# #}` tag and some `{{ }}` tag Jinja cannot parse, such as one starting
+  with `.` or `$`, a `{{/* */}}` comment, or two operands side by side (`default "a" .x`). A Helm
+  template made only of tags like `{{ quote .Values.a }}` is lost coverage. A local is plain only if every assignment to it in the
   file is, since a branch or a loop's next pass can print any of them. A Jinja variable may hold a dict, which prints as a mapping, so a value using one must
   be that variable, its attributes and indexes, then filters ending in one that gives a scalar
   whatever it is given: `int`, `float`, `bool`, `length`, `count`, `wordcount` or `quote`. Filters

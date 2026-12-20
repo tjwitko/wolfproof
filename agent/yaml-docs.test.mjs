@@ -474,7 +474,7 @@ test("a bare name shared with a function, a Ruby character literal, and an else 
     `{{- with .Files.Glob "k/*" }}${nl}{{- with $.Values.a }}${nl}{{- else with $c := .AsConfig }}${nl}x: {{ $c }}${nl}{{- end }}${nl}{{- end }}${nl}`,
   ]) assert.match(lostCoverage(text, "manifest") ?? "null", /may print/, text);
   for (const text of [
-    `x: {{ name | count }}${nl}`, `x: {{ default "a" .Values.x }}${nl}`, `x: {{ (quote .Values.a) }}${nl}`, `x: {{ count | int }}${nl}`,
+    `x: {{ name | count }}${nl}`, `x: {{ default "a" .Values.x }}${nl}`, `{{- /* a chart */}}${nl}x: {{ (quote .Values.a) }}${nl}`, `x: {{ count | int }}${nl}`,
     `x: {{ .Values.a | default("b") | quote }}${nl}`,
     `a: <%= ENV["A"] ? 1 : 2 %>${nl}`, `a: <%= ENV["A"] ? "x" : nil %>${nl}`,
     `{{- with .Files.Glob "k/*" }}${nl}{{- else }}${nl}x: {{ .Values.a }}${nl}{{- end }}${nl}`,
@@ -511,7 +511,51 @@ test("a local any assignment makes not plain, and a function name before a brack
     `{{- if .Values.a }}${nl}{{- $x = .Values.v }}${nl}{{- else }}${nl}{{- $x = .Values.u }}${nl}{{- end }}${nl}y: {{ $x }}${nl}`,
     `<% y = x %>${nl}<% x = ENV["A"] %>${nl}`,
     `x: {{ quote (.Values.a) }}${nl}`, `x: {{ quote (default "x" .Values.a) }}${nl}`, `x: {{ quote ($.Values.a) }}${nl}`,
-    `x: {{ quote (default (quote .Values.a) .Values.b) }}${nl}`, `x: {{ quote (not .Values.a) }}${nl}`, `x: {{ quote (and $.Values.a .Values.b) }}${nl}`, `x: {{ quote (.) }}${nl}`, `x: {{ quote . }}${nl}`,
+    `x: {{ quote (default (quote .Values.a) .Values.b) }}${nl}y: {{ .Values.c }}${nl}`, `x: {{ quote (not .Values.a) }}${nl}`, `x: {{ quote (and $.Values.a .Values.b) }}${nl}`, `x: {{ quote (.) }}${nl}`, `x: {{ quote . }}${nl}`,
     `{% set quote = lookup %}${nl}x: {{ m | quote }}${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+});
+
+// Round six: Jinja skips the space before `.`, so `quote .x` is the attribute `quote.x`. Only where
+// Jinja could not render the file at all is a function's name, given an argument, Go's function.
+test("a function name given an argument is Go's only in a file Jinja cannot render", () => {
+  const nl = "\n";
+  const dict = `{% set quote = dict(x=dict(kind="Pod", apiVersion="v1")) %}${nl}`;
+  for (const text of [
+    // A Jinja tag says Jinja, whatever else the file holds.
+    `${dict}a: {{ quote .x }}${nl}`, `{% for count in [m] %}${nl}a: {{ count .x }}${nl}{% endfor %}${nl}`,
+    `${dict}a: {{ quote (default .x, 1) }}${nl}`, `${dict}a: {{ string (index .x) }}${nl}`,
+    `{# x #}${nl}a: {{ quote .x }}${nl}`, `${dict}a: {{ quote .x }}${nl}b: {{ .Values.a }}${nl}`,
+    `${dict}a: {{ quote (.x) }}${nl}`,
+    // No tag of either kind: the render context alone may bind the name.
+    `a: {{ quote .x }}${nl}`, `a: {{ quote .Values.a }}${nl}`, `a: {{ (quote .Values.a) }}${nl}`,
+    `a: {{ quote (default (quote .Values.a) .Values.b) }}${nl}`,
+    `a: {{ if .Values.a }}${nl}b: {{ quote .x }}${nl}`, `a: {{ with .x }}${nl}b: {{ quote .y }}${nl}`,
+    `a: {{ "a" "b" }}${nl}b: {{ quote .x }}${nl}`,
+    // Each of these Jinja parses too, so none says Go: an attribute after a space, a keyword in a
+    // name's place, a `{}`, Jinja's own numbers, a test's argument. Each sits in a control tag, which
+    // is not itself judged, so only the `quote .x` after it can make the file lost coverage.
+    ...["m . x", "m [0]", "m is eq \"b\"", "m + not .x", "m in not .x", "{}.x", "0x2", "1e5", "m.5in n",
+      "m is eq if .x", "m if n else c", "- m", "true .x"].map((e) => `{{- if (${e}) }}${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`),
+    // In a file that is Go's, a name with no space before its argument, or a bracket Jinja could
+    // write, is still not Go's function.
+    `a: {{ quote(.x) }}${nl}`, `a: {{ $.Values.b }}${nl}b: {{ quote.x }}${nl}`,
+    `a: {{ $.Values.b }}${nl}b: {{ quote (m) }}${nl}`, `a: {{ $.Values.b }}${nl}b: {{ quote (default) }}${nl}`,
+    `a: {{ $.Values.b }}${nl}b: {{ quote (not "a") }}${nl}`,
+    `{# x #}${nl}a: {{ quote .x }}${nl}b: {{ .Values.a }}${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /may print/, text);
+  for (const text of [
+    // Each first line is a tag Jinja cannot parse, so the file is Go's.
+    `{{- /* a chart */}}${nl}a: {{ quote .Values.a }}${nl}`, `a: {{ .Values.b }}${nl}b: {{ quote .Values.a }}${nl}`,
+    `a: {{ quote . }}${nl}b: {{ quote .x }}${nl}`, `a: {{ default "x" .Values.a | quote }}${nl}`,
+    `a: {{ $.Values.b }}${nl}b: {{ quote .x }}${nl}`, `{{- $v := .Values.a }}${nl}b: {{ quote .x }}${nl}`,
+    `a: {{ quote (.Values.b) }}${nl}b: {{ quote .x }}${nl}`, `a: {{ eq .Values.a "b" }}${nl}`,
+    `a: {{ quote (default "x" .Values.a) }}${nl}`, `a: {{ quote .Values.a 1 }}${nl}`,
+    `a: {{ (quote .Values.a) | upper }}${nl}b: {{ .Values.c }}${nl}`,
+    `a: {{ quote (not .Values.b) }}${nl}b: {{ quote .x }}${nl}`, `{{- if "m" and .x }}${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`,
+    `{{- if m if .x else n }}${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`, `{{- if m + .x }}${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`,
+    `z: {{ not .Values.b }}${nl}a: {{ quote .x }}${nl}`, `{{/* x */}}${nl}a: {{ quote .Values.a }}${nl}`, `{{- /* x */ -}}${nl}a: {{ quote .Values.a }}${nl}`,
+    `{{- if $v }}${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`, "{{- if `a` }}" + `${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`,
+    `a: {{ $.Values.b }}${nl}b: {{ quote (.Values.a) }}${nl}`, `a: {{ $.Values.b }}${nl}b: {{ quote (not .Values.a) }}${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
