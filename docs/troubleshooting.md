@@ -245,10 +245,10 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   one (`kind:` and `apiVersion:`, or `eks.amazonaws.com/role-arn`, a comment included), or it is a
   template one of whose tags could write one when rendered: an output tag where a key goes
   (`{{ .Values.k }}: v`, `<%= k %>: v`), an output tag alone on its line (`{{ include "x" . }}`),
-  one over several lines, a tag that does not close, or a value whose tag can print a block of
-  lines (`spec: {{ toYaml .Values.pod | nindent 4 }}`; also `indent`, `include`, `tpl`, `template`,
-  `.Files`, `render`, `partial`, `yield`, `to_yaml`, `File.read` or `.read`, `ERB.new`, a `\n`
-  written in the tag). Then the keys as YAML reads them, however they are spelled (`? kind`, an
+  one over several lines, a tag that does not close, or a value whose tag is not one of the shapes
+  known to print one line (below), as `spec: {{ toYaml .Values.pod | nindent 4 }}` or
+  `doc: {{ toJson .Values.manifest }}` is not. An ERB control tag that is not a condition, an `end`
+  or an assignment may print too (`<% concat(...) %>`). Then the keys as YAML reads them, however they are spelled (`? kind`, an
   escaped or tagged key, an alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the
   role annotation) makes the file lost coverage, a template's read with its tags taken out. A
   template that does not parse with its tags taken out is lost coverage too. Render a template (`helm template`, or
@@ -256,7 +256,13 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   In factory mode this blocks as not-checked.
 - **Skipped for a valid reason**: nothing in the file is what the check reads, and no tag in it
   could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and plain
-  values (`<%= ENV["PORT"] %>`, `{{ .Values.name | quote }}`).
+  values. The shapes known to print one line: an ENV read (`ENV["X"]`, `ENV.fetch(...)`,
+  `ENV.key?(...)`); a variable path (`.Values.a.b`, `$x`, a Jinja name, `x['k']`), not through
+  `.Files`; an ERB local, Go `$x` or Jinja `set` assigned in the same file from one of these;
+  literals, comparisons, `? :`, `||`; and functions, filters and methods that keep a scalar
+  (`quote`, `squote`, `default`, `upper`, `lower`, `trim`, `int`, `eq`, `index`, `upcase`,
+  `downcase`, `strip`, `to_s`, `to_i`, `include?`, `&.to_json` on an ENV value, and a few more).
+  A backslash or a backtick anywhere in the tag takes it out of these shapes.
   Nothing was missed. When every unread file is one of these, the line says so and is
   information, in factory mode too.
 

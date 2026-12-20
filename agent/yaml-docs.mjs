@@ -140,9 +140,13 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
 // nothing here can know (`{{ include "deployment" . }}`, `<%= manifest %>`). Either one makes the
 // file lost coverage, and so does a tag that does not close or an output tag that runs over lines:
 // what is uncertain is lost. Control tags (`<% if %>`, `{{- end }}`, `{{/* */}}`) write nothing, and an
-// output tag used as a value (`port: <%= ENV["PORT"] %>`) writes a value, unless what it calls can
-// print a block of lines: `toYaml`, `nindent`, `include`, `render`, `File.read` and the rest of
-// BLOCK_PRINTER, or a `\n` written in it. That one is lost too. A file that is neither a
+// output tag used as a value writes a value only when it is one of the shapes `plainValue` knows
+// prints one line: an ENV read, a variable path, a local assigned from one of these in the same
+// file, a literal, a comparison, and filters and methods that keep a scalar (`quote`, `default`,
+// `upcase`, `&.to_json` on an ENV string). Anything else (a function this does not know, a line
+// break however it is spelled, a serialiser that writes a mapping on one line) may print what the
+// check reads, and is lost. An ERB control tag that is not a condition, an `end` or an assignment
+// may print too, as `<% concat(...) %>` does, and is lost. A file that is neither a
 // template nor parseable YAML cannot be applied either, so the text test alone decides it.
 //
 // The text is read as it stands: `kind:` in a comment counts. Being wrong that way costs a line that
@@ -164,12 +168,6 @@ const WANTS = {
 
 // Go, Helm and Jinja control words: what follows them writes nothing itself.
 const GO_CONTROL = /^(?:if|else|end|range|with|define|break|continue)\b|^\/\*|^\$\w*\s*:?=/;
-// What an output tag can call to print a block of lines in place of one value: a document serialised
-// as YAML or indented JSON, text indented onto new lines, another template or partial, a file's
-// contents (`File.read`, or `.read` on anything), a block's output, or a line break written out. `to_json` and Helm's `toJson` print one
-// line, so a value made with them is still a value.
-const BLOCK_PRINTER =
-  /\b(?:toYaml|toToml|toPrettyJson|to_yaml|to_nice_yaml|to_nice_json|pretty_generate|n?indent|include|tpl|template|render|partial|yield|readlines|AsConfig|AsSecrets)\b|\.Files\.|(?:\.|::)\s*(?:read|binread)\b|\bERB\s*(?:\.|::)\s*new\b|\\[nr]/;
 const JINJA_CONTROL = /^(?:if|elif|else|endif|for|endfor|set|endset|macro|endmacro|with|endwith|raw|endraw|comment|endcomment)\b/;
 
 /**
@@ -258,8 +256,169 @@ function tagCouldWriteKey(text) {
       /[{,][ \t]*["']?\u0001/.test(line)
     )
       return `a tag where a key goes, at line ${lineNo(text, first.at)}`;
-    const block = run.find((t) => t.output && BLOCK_PRINTER.test(text.slice(t.at, t.end)));
-    if (block) return `an output tag that can print a block of lines, at line ${lineNo(text, block.at)}`;
+  }
+  return tagValues(text, tags);
+}
+
+// --- what a tag's value can be ----------------------------------------------------------------------
+//
+// An output tag that stands for a value prints one line only when its expression is a shape known to
+// print one. These are the shapes; everything else may print a block of lines (a serialised
+// document, a partial, a file, a captured block, a line break built some way), or a mapping on one
+// line (`{"kind":"Pod"}` from a JSON serialiser), and is lost.
+//
+//   ERB      ENV["X"], ENV.fetch(...), ENV.key?(...); a local assigned in this file from an allowed
+//            shape; string and number literals (a string's `#{...}` an allowed shape); true, false,
+//            nil; == != < > <= >= || && ! ? : + ( ) [ ] ,; and the methods in RB_METHODS, which keep
+//            a scalar, `&.` or `.`, on anything but ENV itself.
+//   {{ }}    a variable path (`.Values.a.b`, `$`, `$x` assigned from an allowed shape, a Jinja name
+//            and its attributes, `x['k']`), not through `.Files`; literals; comparisons, `~`, `+`;
+//            the functions and filters in TPL_FUNCS. A name followed by arguments is a call, and only
+//            those are known.
+//
+// No backslash or backtick anywhere in the tag: escapes, raw strings and commands are all spelled
+// with them. A local set from anything else, or by a block (`{% set x %}`), is not allowed where it
+// is used, and an ERB local never assigned in the file may be a helper, so it is not allowed either.
+const RB_METHODS = new Set(["to_s", "to_i", "to_f", "to_sym", "to_json", "upcase", "downcase", "capitalize", "strip", "lstrip", "rstrip", "presence", "present?", "blank?", "nil?", "empty?", "include?", "start_with?", "end_with?", "length", "size"]);
+const ENV_METHODS = new Set(["fetch", "key?", "has_key?", "include?"]);
+const RB_WORDS = new Set(["true", "false", "nil", "if", "unless", "else", "then", "and", "or", "not"]);
+const TPL_FUNCS = new Set([
+  // Go templates and Sprig
+  "quote", "squote", "default", "upper", "lower", "title", "untitle", "trim", "trimPrefix", "trimSuffix", "toString", "int", "int64", "float64", "atoi",
+  "eq", "ne", "lt", "le", "gt", "ge", "and", "or", "not", "empty", "required", "b64enc", "sha256sum", "len", "ternary", "coalesce", "index", "kebabcase", "snakecase", "camelcase", "trunc",
+  // Jinja filters
+  "d", "capitalize", "string", "float", "bool", "length", "mandatory",
+]);
+const TPL_WORDS = new Set(["true", "false", "nil", "none", "None", "True", "False", "and", "or", "not", "if", "else", "in", "is"]);
+const RB_OPS = new Set(["(", ")", "[", "]", ",", "==", "!=", "<", ">", "<=", ">=", "||", "&&", "!", "?", ":", "+", "&."]);
+const TPL_OPS = new Set(["(", ")", "[", "]", ",", "|", "==", "!=", "<", ">", "<=", ">=", "!", "~", "+"]);
+const TOKEN = /\s+|"[^"]*"|'[^']*'|\d+(?:\.\d+)?|&\.|\|\||&&|==|!=|<=|>=|:=|<<|::|\$\w*|@+\w+|\.\w+[?!]?|[A-Za-z_]\w*[?!]?|[^\s]/gy;
+
+function tokens(expr) {
+  const out = [];
+  let ws = false;
+  TOKEN.lastIndex = 0;
+  for (let m = TOKEN.exec(expr); m; m = TOKEN.exec(expr)) {
+    if (/^\s/.test(m[0])) { ws = true; continue; }
+    out.push({ t: m[0], ws });
+    ws = false;
+  }
+  return out;
+}
+const isStr = (t) => /^["']/.test(t);
+const isIdent = (t) => /^[A-Za-z_]/.test(t);
+const isField = (t) => /^\.\w/.test(t);
+const startsOperand = (t) => isStr(t) || /^\d/.test(t) || isField(t) || t[0] === "$" || (isIdent(t) && !TPL_WORDS.has(t)) || t === "(";
+
+// Whether an ERB expression is one of the shapes above.
+function plainRuby(expr, locals) {
+  if (/[\\`]/.test(expr)) return false;
+  const ts = tokens(expr);
+  for (let i = 0; i < ts.length; i++) {
+    const { t } = ts[i];
+    const prev = ts[i - 1]?.t;
+    const next = ts[i + 1]?.t;
+    if (isStr(t)) {
+      if (t[0] === '"') for (const inner of t.matchAll(/#\{([^{}]*)\}/g)) if (!plainRuby(inner[1], locals)) return false;
+      if (t[0] === '"' && /#\{(?![^{}]*\})/.test(t)) return false;
+      continue;
+    }
+    if (/^\d/.test(t)) continue;
+    // A method: `.name` or `&. name`, on the token before it.
+    const method = isField(t) ? t.slice(1) : prev === "&." && isIdent(t) ? t : null;
+    if (method !== null) {
+      const on = isField(t) ? prev : ts[i - 2]?.t;
+      if (on === "ENV" ? !ENV_METHODS.has(method) : !RB_METHODS.has(method)) return false;
+      continue;
+    }
+    if (isIdent(t)) {
+      if (RB_WORDS.has(t)) continue;
+      if (t === "ENV" && (next === "[" || (next && isField(next)))) continue;
+      if (locals.get(`erb:${t}`) === true && next !== "(") continue;
+      return false;
+    }
+    if (!RB_OPS.has(t)) return false;
+  }
+  return true;
+}
+
+// Whether a `{{ }}` expression, Go template or Jinja, is one of the shapes above.
+function plainTemplate(expr, locals) {
+  if (/[\\`]/.test(expr)) return false;
+  const ts = tokens(expr);
+  for (let i = 0; i < ts.length; i++) {
+    const { t } = ts[i];
+    const prev = ts[i - 1];
+    const next = ts[i + 1];
+    if (isStr(t) || /^\d/.test(t)) continue;
+    if (isField(t)) {
+      if (t === ".Files" || next?.t === "(") return false;
+      continue;
+    }
+    if (t[0] === "$") {
+      if (t !== "$" && locals.get(t) !== true) return false;
+      continue;
+    }
+    if (isIdent(t)) {
+      if (TPL_WORDS.has(t)) continue;
+      if (TPL_FUNCS.has(t)) continue;
+      if (prev?.t === "|") return false;
+      // A name: a Jinja variable, unless it is set from something else here; never one called.
+      if (locals.get(t) === false || next?.t === "(" || (next?.ws && startsOperand(next.t))) return false;
+      continue;
+    }
+    if (!TPL_OPS.has(t)) return false;
+  }
+  return true;
+}
+
+// Each tag in order, its locals as they are assigned: the first output tag whose value is not a known
+// shape, or ERB control tag that is not a condition, an `end` or an assignment.
+function tagValues(text, tags) {
+  const locals = new Map();
+  for (const t of tags) {
+    const kind = text.slice(t.at, t.at + 2);
+    let inner = text.slice(t.at + 2, t.end - 2);
+    if (kind === "<%") {
+      inner = inner.replace(/^-/, "").replace(/-$/, "").trim();
+      if (t.output) {
+        if (!plainRuby(inner.replace(/^==?/, ""), locals)) return `an output tag that may print a block of lines, at line ${lineNo(text, t.at)}`;
+        continue;
+      }
+      if (inner.startsWith("#") || /^(?:end|else|begin|ensure)$/.test(inner)) continue;
+      const cond = /^(?:if|elsif|unless|while|until|when|case)\s+(.*)$/s.exec(inner);
+      if (cond) {
+        if (!plainRuby(cond[1], locals)) return `a tag whose condition may print, at line ${lineNo(text, t.at)}`;
+        continue;
+      }
+      const set = /^([a-z_]\w*)\s*(\|\|)?=(?!=)\s*(.*)$/s.exec(inner);
+      if (set) {
+        const ok = plainRuby(set[3], locals) && (!set[2] || locals.get(`erb:${set[1]}`) !== false);
+        locals.set(`erb:${set[1]}`, ok);
+        continue;
+      }
+      return `a control tag that may print, at line ${lineNo(text, t.at)}`;
+    }
+    if (kind === "{#") continue;
+    inner = inner.replace(/^[-+~]/, "").replace(/\s*[-+~]$/, "").trim();
+    if (kind === "{{") {
+      if (t.output) {
+        if (!plainTemplate(inner, locals)) return `an output tag that may print a block of lines, at line ${lineNo(text, t.at)}`;
+        continue;
+      }
+      const set = /^(?:(?:range|with|if)\s+)?(\$\w+)(?:\s*,\s*(\$\w+))?\s*:?=\s*(.*)$/s.exec(inner);
+      if (set) for (const name of [set[1], set[2]]) if (name) locals.set(name, plainTemplate(set[3], locals));
+      continue;
+    }
+    // {% %}: an output one (include, call, filter, block) prints what nothing here can know.
+    if (t.output) return `an output tag that may print a block of lines, at line ${lineNo(text, t.at)}`;
+    let m;
+    if ((m = /^(?:set|with)\s+(\w+)\s*=\s*(.*)$/s.exec(inner))) locals.set(m[1], plainTemplate(m[2], locals));
+    else if ((m = /^set\s+(\w+)\s*$/.exec(inner))) locals.set(m[1], false); // set from the block it opens
+    else if ((m = /^for\s+(\w+)(?:\s*,\s*(\w+))?\s+in\s+(.*)$/s.exec(inner))) {
+      const ok = plainTemplate(m[3], locals);
+      for (const name of [m[1], m[2]]) if (name) locals.set(name, ok);
+    }
   }
   return null;
 }
