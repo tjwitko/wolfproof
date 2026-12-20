@@ -253,10 +253,14 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   tag is lost coverage, since the engine that reads the inner one prints it (`<% %>` holding `{{`
   or `{%`, any other tag holding `<%`, a `{% %}` or `{# #}` holding `{{`), and so is an
   `{% endraw %}` inside a tag, and locals set from each other in a chain too long to follow in
-  eight passes over the file. Then the keys as YAML reads them, however they are spelled (`? kind`, an
+  eight passes over the file. Where Jinja may render the file (it has a `{% %}` or `{# #}` tag, or no
+  `{{ }}` tag Jinja cannot parse), every `{{ }}` prints, Go's control words included: to Jinja `end`,
+  `if` and `nil` are names it may have bound to anything. Then the keys as YAML reads them, however they are spelled (`? kind`, an
   escaped or tagged key, an alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the
-  role annotation) makes the file lost coverage, a template's read with its tags taken out. A
-  template that does not parse with its tags taken out is lost coverage too. Render a template (`helm template`, or
+  role annotation) makes the file lost coverage, a template's read with its tags taken out, and
+  read again as each engine would render it, with only its own tags taken out, since each prints
+  the others' as text. A template that does not parse with its tags taken out is lost coverage too,
+  and so is one that does not parse as an engine with a control tag in it would render it. Render a template (`helm template`, or
   `erb` for an ERB template) and run the gate over the output; repair a file that does not parse.
   In factory mode this blocks as not-checked.
 - **Skipped for a valid reason**: nothing in the file is what the check reads, and no tag in it
@@ -278,7 +282,7 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   so a name given an argument is Go's function only in a file Jinja could not render at all: one
   with no `{% %}` or `{# #}` tag and some `{{ }}` tag Jinja cannot parse, such as one starting
   with `.` or `$`, a `{{/* */}}` comment, or two operands side by side (`default "a" .x`). A Helm
-  template made only of tags like `{{ quote .Values.a }}` is lost coverage. A local is plain only if every assignment to it in the
+  template made only of tags like `{{ quote .Values.a }}` or `{{- if .Values.a }}` is lost coverage. A local is plain only if every assignment to it in the
   file is, since a branch or a loop's next pass can print any of them. A Jinja variable may hold a dict, which prints as a mapping, so a value using one must
   be that variable, its attributes and indexes, then filters ending in one that gives a scalar
   whatever it is given: `int`, `float`, `bool`, `length`, `count`, `wordcount` or `quote`. Filters

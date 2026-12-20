@@ -192,10 +192,23 @@ function templateTags(text) {
     else if (m[0] === "{%") output = !JINJA_CONTROL.test(inner.replace(/^[-+]\s*/, ""));
     else if (m[0] === "{#") output = false;
     else output = inner.startsWith("=");
-    out.push({ at, end, output });
+    out.push({ at, end, output, kind: m[0] });
     opener.lastIndex = end;
   }
   return out;
+}
+
+// The tags, and whether the file is Go's alone: Jinja could not render it at all, since one tag Jinja
+// cannot parse stops it printing anything. That is no `{% %}` or `{# #}` tag, which says Jinja, and some
+// `{{ }}` tag `jinjaCannotParse` holds. Anywhere else Jinja may render it, and to Jinja every `{{ }}`
+// prints: Go's control words (`end`, `range`, `define`) are names it may have bound to anything. So
+// there each `{{ }}` is an output tag, held to the value shapes.
+function readTags(text) {
+  const tags = templateTags(text);
+  const jinja = tags.some((t) => t.kind === "{%" || t.kind === "{#");
+  const go = !jinja && tags.some((t) => t.kind === "{{" && jinjaCannotParse(text.slice(t.at + 2, t.end - 2)));
+  if (!go) for (const t of tags) if (t.kind === "{{") t.output = true;
+  return { tags, go };
 }
 
 // Where a `{{ }}` or `{% %}` tag that opens before `from` closes, found as Jinja's and Go's lexers
@@ -279,8 +292,7 @@ const lineNo = (text, at) => text.slice(0, at).split("\n").length;
  * a tag that does not close, an output tag over several lines, one alone on its line, or one where
  * a key goes.
  */
-function tagCouldWriteKey(text) {
-  const tags = templateTags(text);
+function tagCouldWriteKey(text, tags, go) {
   const hidden = hiddenTag(text, tags);
   if (hidden) return hidden;
   // Tags come in order, so those on one line are a run of them: each line is built once.
@@ -318,7 +330,7 @@ function tagCouldWriteKey(text) {
     )
       return `a tag where a key goes, at line ${lineNo(text, first.at)}`;
   }
-  return tagValues(text, tags);
+  return tagValues(text, tags, go);
 }
 
 // --- what a tag's value can be ----------------------------------------------------------------------
@@ -475,7 +487,13 @@ function plainTemplate(expr, locals, dot, go) {
       continue;
     }
     if (isIdent(t)) {
-      if (TPL_WORDS.has(t)) continue;
+      if (TPL_WORDS.has(t)) {
+        // Where Jinja may render it, `nil` is a name, and so is a Jinja operator word where no operator
+        // can stand (`{{ if }}`; `{{ if .x }}`, which is `if.x`): a variable, which may hold anything.
+        // Beside an `is` test such a word is the test's argument, and a test prints true or false.
+        if (!go && (t === "nil" || ((JINJA_OP_WORDS.has(t) || t === "not") && takesAttribute(ts, i, false)))) jinjaName = true;
+        continue;
+      }
       // A known function or filter is one only where it is used as one: after `|`, or given an
       // argument, as Go writes it. `{{ count }}` alone is a variable that happens to share the name,
       // and `{{ quote(m) }}` or `{{ quote (m) }}` calls one, in Jinja a global or a variable, either of
@@ -525,18 +543,13 @@ function scalarPipeline(ts) {
 
 // Each tag in order, its locals as they are assigned: the first output tag whose value is not a known
 // shape, or ERB control tag that is not a condition, an `end` or an assignment.
-function tagValues(text, tags) {
+function tagValues(text, tags, go) {
   // A local is plain only if every assignment to it is, wherever it stands: a branch not taken, or a
   // loop's next pass, prints what a later one set. So read the file until no local changes, each
   // once found not plain staying so. A pass can carry a change one assignment back along a chain of
   // locals set from each other, so a long chain would take as many passes, each over every tag: past
   // MAX_PASSES the file is lost coverage, which keeps this linear in the file.
   const locals = new Map();
-  // Which engine renders `{{ }}`: Go, only where Jinja could not render the file at all, since a tag
-  // Jinja cannot parse stops it printing anything. A `{% %}` or `{# #}` tag says Jinja, which Go would
-  // print as text.
-  const jinja = tags.some((t) => /^\{[%#]/.test(text.slice(t.at, t.at + 2)));
-  const go = !jinja && tags.some((t) => text.startsWith("{{", t.at) && jinjaCannotParse(text.slice(t.at + 2, t.end - 2)));
   for (let pass = 1; ; pass++) {
     const before = [...locals].join();
     const lost = scanTags(text, tags, locals, go);
@@ -646,17 +659,34 @@ function scanTags(text, tags, locals, go) {
 export function lostCoverage(text, wants) {
   const w = WANTS[wants];
   if (w.has(text)) return w.named;
-  const tagged = tagCouldWriteKey(text);
+  const { tags, go } = readTags(text);
+  const tagged = tagCouldWriteKey(text, tags, go);
   if (tagged) return tagged;
   // The keys themselves, as the parser reads them, so no spelling of one is missed: `? kind`,
   // `"\x6bind"`, `!!str kind`, an alias. A template is read with its tags taken out (every one left
   // is a value or a control tag by now); what does not parse that way is not known, and so is lost.
-  const tags = templateTags(text);
   const { key, parses } = keysIn(tags.length ? withoutTags(text, tags) : text, w.keys);
   if (key) return `it has the key \`${key}\``;
   if (tags.length && !parses) return "with its tags taken out it does not parse, so what it renders is not known";
+  // Each engine prints the others' tags as text, keys inside them included, so the keys are read again
+  // as each engine would render the file: with only its own tags taken out. Go's reading is Jinja's
+  // where the file has no `{% %}` or `{# #}` tag (the same `{{ }}` tags); where it has one, every
+  // `{{ }}` is a one-line value by now, and ERB's reading differs from Go's only by keeping its text. Where it has no control tag
+  // in the file, that text is what it prints, but for its values, so text that does not parse is a file
+  // it cannot render; with one, which branch prints is not known, and that is lost. (A Go control tag
+  // where Jinja may render the file is lost by now, as one that prints.)
+  for (const engine of ENGINES) {
+    const own = tags.filter((t) => engine.reads.includes(t.kind));
+    const read = keysIn(withoutTags(text, own), w.keys);
+    if (read.key) return `it has the key \`${read.key}\` as ${engine.name} renders it`;
+    if (!read.parses && own.some((t) => !t.output)) return `as ${engine.name} renders it, it does not parse, so what it renders is not known`;
+  }
   return null;
 }
+const ENGINES = [
+  { name: "ERB", reads: ["<%"] },
+  { name: "Jinja", reads: ["{{", "{%", "{#"] },
+];
 
 // The text with each template tag taken out: an output tag, which by now stands for a value, as a
 // word; a control tag as nothing, line breaks inside it included, as it renders.
@@ -674,7 +704,8 @@ function withoutTags(text, tags) {
 // included (a key twice allowed, as an `<% if %>`'s branches set one each), aliases resolved; and
 // whether every document parsed.
 function keysIn(text, names) {
-  const docs = parseAllDocuments(text, { uniqueKeys: false });
+  // No error messages: building each one's line and column made a line of many errors quadratic.
+  const docs = parseAllDocuments(text, { uniqueKeys: false, prettyErrors: false });
   let key = null;
   for (const doc of docs) {
     visit(doc, {

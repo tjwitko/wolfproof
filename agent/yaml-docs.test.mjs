@@ -180,7 +180,7 @@ test("an unread file that holds nothing a check reads, and could write nothing, 
     // One string, `kind': 1, 'apiVersion`, as a key: the quotes do not pair.
     "x: {\"kind': 1, 'apiVersion\": 2}\n",
     "a:\n  - <%= ENV['K'] %> # note: a colon in a comment\n",
-    "{{- end -}}\n{{- else -}}\n",
+    "{{/* a chart */}}\n{{- end -}}\n{{- else -}}\n",
     // Each branch sets the key; only one is rendered.
     "<% if true %>\nport: 1\n<% else %>\nport: 2\n<% end %>\n",
     "a: 1\n{{/*\nnote\n*/}}\nb: 2\n",
@@ -216,9 +216,9 @@ test("an unread file that names what the check reads, or a tag in it could write
     ["a: <%= one(\n  two) %>\n", /an output tag over several lines, at line 1/],
     ["a: 1\nb: {{ .Values.x\n", /a tag that does not close, at line 2/],
     // The keys as the parser reads them, however they are spelled; a template's with its tags out.
-    ["{{- if .Values.on }}\n? kind\n: Deployment\n{{- end }}\n", /it has the key `kind`/],
+    ["{{/* a chart */}}\n{{- if .Values.on }}\n? kind\n: Deployment\n{{- end }}\n", /it has the key `kind`/],
     ['<% if true %>\n"\\x6bind": Deployment\n<% end %>\n', /it has the key `kind`/],
-    ["{{- if .Values.on }}\n!!str apiVersion: apps/v1\n{{- end }}\n", /it has the key `apiVersion`/],
+    ["{{/* a chart */}}\n{{- if .Values.on }}\n!!str apiVersion: apps/v1\n{{- end }}\n", /it has the key `apiVersion`/],
     ["<% if true %>\nnames: &k kind\n*k : Deployment\n<% end %>\n", /it has the key `kind`/],
     ["{% if x %}\nspec: {? {kind: 1}: 2}\n{% endif %}\n", /it has the key `kind`/],
     ["<% if true %>\nmetadata:\n  name: <%= ENV['N'] %>\n  kind: Pod\n<% end %>\n", /it has the key `kind`/],
@@ -226,7 +226,7 @@ test("an unread file that names what the check reads, or a tag in it could write
     ["kind: Deployment\nbroken: [\n", /it has the key `kind`/],
     // A template that does not parse with its tags out: what it renders is not known.
     ["a: 1\n<% if true %>\n  b: 2\n<% end %>\n", /with its tags taken out it does not parse/],
-    ["{{- if .x }}\nx: [\n{{- end }}\n", /with its tags taken out it does not parse/],
+    ["{{/* a chart */}}\n{{- if .x }}\nx: [\n{{- end }}\n", /with its tags taken out it does not parse/],
     // A value renders as a word, and a word cannot open the lines under it; a comment's line breaks
     // render as nothing.
     ["x: <%= ENV['A'] %>\n  y: 1\n", /with its tags taken out it does not parse/],
@@ -237,9 +237,9 @@ test("an unread file that names what the check reads, or a tag in it could write
   for (const [text, why] of cases) assert.match(lostCoverage(text, "manifest") ?? "null", why, text);
   assert.match(lostCoverage("metadata:\n  annotations:\n    eks.amazonaws.com/role-arn: <%= arn %>\n", "irsa"), /names the IRSA role annotation/);
   assert.match(lostCoverage("metadata:\n  annotations:\n    {{ toYaml .Values.annotations }}\n", "irsa"), /an output tag alone/);
-  assert.match(lostCoverage('{{- if .x }}\nmetadata:\n  annotations:\n    "eks.amazonaws.com\\/role-arn": <%= ENV["ARN"] %>\n{{- end }}\n', "irsa"), /it has the key `eks\.amazonaws\.com\/role-arn`/);
+  assert.match(lostCoverage('{{/* a chart */}}\n{{- if .x }}\nmetadata:\n  annotations:\n    "eks.amazonaws.com\\/role-arn": <%= ENV["ARN"] %>\n{{- end }}\n', "irsa"), /it has the key `eks\.amazonaws\.com\/role-arn`/);
   // A manifest key is nothing the IAM check reads.
-  assert.equal(lostCoverage("{{- if .x }}\n? kind\n: Deployment\n{{- end }}\n", "irsa"), null);
+  assert.equal(lostCoverage("{{/* a chart */}}\n{{- if .x }}\n? kind\n: Deployment\n{{- end }}\n", "irsa"), null);
 });
 
 test("the unread line leads with the two counts, and says nothing was missed when nothing could be", () => {
@@ -536,13 +536,10 @@ test("a function name given an argument is Go's only in a file Jinja cannot rend
     // No tag of either kind: the render context alone may bind the name.
     `a: {{ quote .x }}${nl}`, `a: {{ quote .Values.a }}${nl}`, `a: {{ (quote .Values.a) }}${nl}`,
     `a: {{ quote (default (quote .Values.a) .Values.b) }}${nl}`,
-    `a: {{ if .Values.a }}${nl}b: {{ quote .x }}${nl}`, `a: {{ with .x }}${nl}b: {{ quote .y }}${nl}`,
+    // Jinja prints `if` and `with`, names it may have bound to anything; had either said Go, each
+    // would be a control tag and a skip.
+    `a: {{ if .Values.a }}${nl}`, `a: {{ with .x }}${nl}`,
     `a: {{ "a" "b" }}${nl}b: {{ quote .x }}${nl}`,
-    // Each of these Jinja parses too, so none says Go: an attribute after a space, a keyword in a
-    // name's place, a `{}`, Jinja's own numbers, a test's argument. Each sits in a control tag, which
-    // is not itself judged, so only the `quote .x` after it can make the file lost coverage.
-    ...["m . x", "m [0]", "m is eq \"b\"", "m + not .x", "m in not .x", "{}.x", "0x2", "1e5", "m.5in n",
-      "m is eq if .x", "m if n else c", "- m", "true .x"].map((e) => `{{- if (${e}) }}${nl}{{- end }}${nl}b: {{ quote .x }}${nl}`),
     // In a file that is Go's, a name with no space before its argument, or a bracket Jinja could
     // write, is still not Go's function.
     `a: {{ quote(.x) }}${nl}`, `a: {{ $.Values.b }}${nl}b: {{ quote.x }}${nl}`,
@@ -550,6 +547,12 @@ test("a function name given an argument is Go's only in a file Jinja cannot rend
     `a: {{ $.Values.b }}${nl}b: {{ quote (not "a") }}${nl}`,
     `{# x #}${nl}a: {{ quote .x }}${nl}b: {{ .Values.a }}${nl}`,
   ]) assert.match(lostCoverage(text, "manifest") ?? "null", /may print/, text);
+  // Each of these Jinja parses too, so none says Go: an attribute after a space, a keyword in a name's
+  // place, a `{}`, Jinja's own numbers, a test's argument. In a file Jinja may render, `{{- if (…) }}`
+  // prints, so on its line it is lost coverage; had it said Go, it would be a control tag and a skip.
+  for (const e of ["m . x", "m [0]", "m is eq \"b\"", "m + not .x", "m in not .x", "{}.x", "0x2", "1e5", "m.5in n",
+    "m is eq if .x", "m if n else c", "- m", "true .x"]) assert.ok(lostCoverage(`{{- if (${e}) }}${nl}{{- end }}${nl}b: 1${nl}`, "manifest"), e);
+  assert.equal(lostCoverage(`{{- if (.Values.a) }}${nl}{{- end }}${nl}b: 1${nl}`, "manifest"), null);
   for (const text of [
     // Each first line is a tag Jinja cannot parse, so the file is Go's.
     `{{- /* a chart */}}${nl}a: {{ quote .Values.a }}${nl}`, `a: {{ .Values.b }}${nl}b: {{ quote .Values.a }}${nl}`,
@@ -600,10 +603,16 @@ test("a closer in a string or a bracket does not end a tag, and a tag holding an
     `a: {{ .Values.a | default "it's" }}${nl}`, `{{/* Don't put it here */}}${nl}a: {{ .Values.a }}${nl}`,
     `{{- /* it's a chart */ -}}${nl}a: {{ .Values.a }}${nl}`, `{{/* }} */}}${nl}a: {{ .Values.a }}${nl}`,
     `{{- /* it's }} a chart */ -}}${nl}a: {{ .Values.a }}${nl}`, `{% set m = '%}' %}${nl}a: 1${nl}`,
-    `{{- if "}}" }}${nl}{{- end }}${nl}a: 1${nl}`, `a: {% raw %}{{ .Values.a }}{% endraw %}${nl}`,
+    `{{/* a chart */}}${nl}{{- if "}}" }}${nl}{{- end }}${nl}a: 1${nl}`, `a: {% raw %}{{ .Values.a }}{% endraw %}${nl}`,
     `a: {% raw %}{% raw %}{% endraw %}${nl}b: {% raw %}x{% endraw %}${nl}`,
-    `<% if ENV["A"] %>${nl}a: 1${nl}<% end %>${nl}`,
+    `<% if ENV["A"] %>${nl}a: 1${nl}<% end %>${nl}`, `{{/* a chart */}}${nl}{{- if eq .Values.a "a\\"}}" }}${nl}{{- end }}${nl}a: 1${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+  // Where Jinja may render the file such a tag is lost by itself, as one that prints; the reason names
+  // the line past it, the `{% include %}` that ending the tag at its first closer would hide.
+  for (const text of [
+    `a: x{{ end ~ "\\"}}{#" }}y${nl}${include}${nl}b: x{% set n = "#}" %}y${nl}`,
+    `a: x{{ end ~ {'a': {'b': 1}} ~ '{#' }}y${nl}${include}${nl}b: x{% set n = '#}' %}y${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /alone on line 2/, text);
 });
 
 test("a chain of locals set from each other is followed eight passes deep, and past that is lost coverage", () => {
@@ -617,4 +626,39 @@ test("a chain of locals set from each other is followed eight passes deep, and p
   assert.equal(lostCoverage(chain(6, false), "manifest"), null);
   assert.match(lostCoverage(chain(12, false), "manifest") ?? "null", /too deeply/);
   assert.match(lostCoverage(chain(12, true), "manifest") ?? "null", /too deeply/);
+});
+
+// Round eight: where Jinja may render a file every `{{ }}` prints, Go's control words included, and
+// each engine prints the others' tags as text, so the keys are read as each would render the file.
+test("where Jinja may render it, every `{{ }}` prints, and keys are read as each engine renders the file", () => {
+  const nl = "\n";
+  for (const text of [
+    // Jinja's names: a Go control word, `nil`, and an operator word where no operator stands.
+    `{% set end = lookup("file", "k") %}${nl}x: {{ end }}${nl}`, `{% set define = dict(kind="Pod") %}${nl}x: {{ define }}${nl}`,
+    `x: {{ end }}${nl}`, `x: {{- continue }}${nl}`, `x: {{ end.spec }}${nl}`, `x: {{ range['k'] }}${nl}`,
+    `x: {{ if }}${nl}`, `x: {{ nil }}${nl}`, `x: {{ "" ~ not }}${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /may print/, text);
+  // With no tag Jinja cannot parse, a Helm `if` prints too.
+  assert.match(lostCoverage(`{{- if .Values.a }}${nl}x: 1${nl}{{- end }}${nl}`, "manifest") ?? "null", /alone on line 1/);
+  const k = `"\\x6bind": Pod${nl}"\\x61piVersion": v1${nl}`;
+  for (const [text, wants] of [
+    // Text to the engine that renders the file, so its keys are printed.
+    [`a: {{ .Values.a }}${nl}b: x {#${nl}${k}c: #}${nl}`, "manifest"],
+    [`a: {{ .Values.a }}${nl}b: x {% if${nl}${k}c: x %}${nl}`, "manifest"],
+    [`a: <%= ENV["A"] %>${nl}b: x {{/*${nl}${k}c: x */}}${nl}`, "manifest"],
+    [`a: <%= ENV["A"] %>${nl}b: x {{/*${nl}? !!str kind${nl}: Pod${nl}c: x */}}${nl}`, "manifest"],
+    [`a: {{ .Values.a }}${nl}b: x <%#${nl}${k}c: x %>${nl}`, "manifest"],
+    [`metadata:${nl}  annotations:${nl}    a: <%= ENV["A"] %>${nl}    b: x {{/*${nl}    "eks.amazonaws.com\\/role-arn": r${nl}    c: x */}}${nl}`, "irsa"],
+  ]) assert.match(lostCoverage(text, wants) ?? "null", /as (ERB|Jinja) renders it/, text);
+  // Rendered by one engine and then the other, the key is there with both kinds of tag taken out.
+  assert.match(lostCoverage(`k<%# a %>i{#b#}nd: Pod${nl}`, "manifest") ?? "null", /it has the key `kind`$/);
+  // A control tag of the engine reading it: which branch prints is not known, so text that does not
+  // parse is lost; with none, it is text that engine cannot render.
+  assert.match(lostCoverage(`{{/* c */}}${nl}{{- if .Values.a }}${nl}<%#${nl}x: [${nl}%>${nl}{{- end }}${nl}`, "manifest") ?? "null", /as (ERB|Jinja) renders it, it does not parse/);
+  for (const text of [
+    `{{- if .Values.a }}${nl}x: {{ .Values.b }}${nl}{{- end }}${nl}`, `x: {{ end | int }}${nl}`, `x: {{ "a" if "b" else "c" }}${nl}`,
+    `x: {{ .Values.a | default nil }}${nl}`, `{{/* a comment */}}${nl}x: {{ .Values.b }}${nl}`, `{# note #}${nl}x: 1${nl}`,
+    `{# note #}${nl}x: {{ m | int }}${nl}`, `<%# note %>${nl}x: <%= ENV["A"] %>${nl}`, `{% if m %}${nl}a: {{ m | int }}${nl}{% endif %}${nl}`,
+    `a: <%= ENV["A"] %>${nl}b: {{ 1 }} {{ 2 }}${nl}`, `port: <%= ENV.fetch('SMTP_PORT', nil) %>${nl}`, `<% user = ENV["U"] %>${nl}development:${nl}  user: <%= user %>${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
