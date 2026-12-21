@@ -248,24 +248,31 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   one over several lines, a tag that does not close, or a value whose tag is not one of the shapes
   known to print one line (below), as `spec: {{ toYaml .Values.pod | nindent 4 }}` or
   `doc: {{ toJson .Values.manifest }}` is not. An ERB control tag that is not a condition, an `end`
-  or an assignment may print too (`<% concat(...) %>`), and so may an assignment that holds a
-  second statement, a buffer (`_erbout`, `_buf`, `@output_buffer` or any instance variable), `<<`, a
-  method that changes a string in place, a call by name (`send`, `eval`), or a way to the buffer
-  that does not name it (`ObjectSpace`, a binding's locals). Only `<%#` is a comment tag: after
-  `<% #` the comment ends with its line, and the code after it is judged. A quote that may open no
-  string (in a comment, `?'`, `%q{}`, a regular expression, `$'`) hides none of the code after it. A
-  value inside a quoted string is lost coverage where a quote the value prints would end the string
-  with YAML after it: the string is still open at the end of the value's line, whose next lines
-  become keys; it is a key (`"{{ .Values.k }}": v`, printing `kind": Pod #`); or it is in a flow
-  collection (`{"a": "{{ .Values.c }}"}`, printing `x", "kind": "Pod`). So is a value outside quotes
-  in a flow collection (`{a: {{ .Values.c }}}`, printing `x, kind: Pod`). That is read with all the
-  tags taken out, and with each engine's, a raw block's included, as Go, which has none, renders
-  them. A tag ends where Jinja and Go end it, not at a closer inside one of its strings or, for
-  Jinja, its brackets. A tag holding another kind of tag is lost coverage, since the engine that
-  reads the inner one prints it (`<% %>` holding `{{` or `{%`, any other tag holding `<%`, a `{% %}`
-  or `{# #}` holding `{{`), and so is an `{% endraw %}` inside a tag, and locals set from each other
-  in a chain too long to follow in eight passes over the file. Where Jinja may render the file (it
-  has a `{% %}` or `{# #}` tag, or no `{{ }}` tag Jinja cannot parse), every `{{ }}` prints, Go's
+  or an assignment may print too (`<% concat(...) %>`), and so may an assignment of anything but one
+  of the shapes known to print one line (below), none of which calls anything that writes: a call
+  (`File.read(...)`, `Object.const_get(...)`), a method not among those, a second statement, a
+  comment, and an assignment to a name starting with `_`, which may be the buffer (`_erbout`,
+  `_buf`). Ruby reads a name before its first assignment as a method's, so a local is one only after
+  it. Only `<%#` is a comment tag: after `<% #` the comment ends with its line, and the code after
+  it is judged. A value inside a quoted string is lost coverage where a quote the value prints would
+  end the string with YAML after it: the string is still open at the end of the value's line, whose
+  next lines become keys; it is a key (`"{{ .Values.k }}": v`, printing `kind": Pod #`); or it is in
+  a flow collection (`{"a": "{{ .Values.c }}"}`, printing `x", "kind": "Pod`). So is a value outside
+  quotes in a flow collection (`{a: {{ .Values.c }}}`, printing `x, kind: Pod`). A value that prints
+  only a number is neither, as it prints no quote or comma: `Random.rand` given a literal integer or
+  range, `ENV["X"].to_i` or `ENV.fetch("X", 5).to_i`, or an expression piped last through `| int`
+  with no operator outside brackets. Outside quotes, a value in a key, or anywhere a key could start
+  (all but a mapping's value on its key's line, which a colon it prints makes no YAML), is lost
+  coverage too where the text before it on its line starts a key a check reads, or holds another
+  value: `kind{{ .Values.c }}` printing `: Pod`, `- {{ .Values.c }}` printing `kind: Pod`;
+  `- --name={{ .Values.c }}` and `a: kind{{ .Values.c }}` stay skips. That is read with all the tags
+  taken out, and with each engine's, a raw block's included, as Go, which has none, renders them. A
+  tag ends where Jinja and Go end it, not at a closer inside one of its strings or, for Jinja, its
+  brackets. A tag holding another kind of tag is lost coverage, since the engine that reads the
+  inner one prints it (`<% %>` holding `{{` or `{%`, any other tag holding `<%`, a `{% %}` or
+  `{# #}` holding `{{`), and so is an `{% endraw %}` inside a tag, and locals set from each other in
+  a chain too long to follow in eight passes over the file. Where Jinja may render the file (it has
+  a `{% %}` or `{# #}` tag, or no `{{ }}` tag Jinja cannot parse), every `{{ }}` prints, Go's
   control words included: to Jinja `end`, `if` and `nil` are names it may have bound to anything.
   Then the keys as YAML reads them, however they are spelled (`? kind`, an escaped or tagged key, an
   alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the role annotation) makes the
@@ -274,38 +281,36 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   prints the tags inside a `{% raw %}` block as text. A template that does not parse with its tags
   taken out is lost coverage too, and so is one that does not parse as an engine with a control tag
   in it (an `if`, not a raw block's ends) would render it. Render a template (`helm template`, or
-  `erb` for an ERB template) and run the gate over the output; repair a file that does not parse.
-  In factory mode this blocks as not-checked.
+  `erb` for an ERB template) and run the gate over the output; repair a file that does not parse. In
+  factory mode this blocks as not-checked.
 - **Skipped for a valid reason**: nothing in the file is what the check reads, and no tag in it
   could write it, as in a Rails `config/database.yml` whose ERB tags are control lines and plain
   values. The shapes known to print one line: an ENV read (`ENV["X"]`, `ENV.fetch(...)`,
-  `ENV.key?(...)`); a Go path (`.Values.a.b`, `$x`), not through `.Files`; an ERB local or Go
-  `$x` that every assignment in the same file sets to one of these;
-  literals, comparisons, `? :`, `||`; and functions, filters and methods that keep a scalar
-  (`quote`, `squote`, `default`, `upper`, `lower`, `trim`, `int`, `eq`, `index`, `upcase`,
-  `downcase`, `strip`, `to_s`, `to_i`, `include?`, `&.to_json` on an ENV value, and a few more).
-  A backslash or a backtick anywhere in the tag takes it out of these shapes, and so does a string
+  `ENV.key?(...)`); `Random.rand` given a literal integer or range; a Go path (`.Values.a.b`, `$x`),
+  not through `.Files`; an ERB local or Go `$x` that every assignment in the same file sets to one
+  of these; literals, comparisons, `? :`, `||`; and functions, filters and methods that keep a
+  scalar (`quote`, `squote`, `default`, `upper`, `lower`, `trim`, `int`, `eq`, `index`, `upcase`,
+  `downcase`, `strip`, `to_s`, `to_i`, `include?`, `&.to_json` on an ENV value, and a few more). A
+  backslash or a backtick anywhere in the tag takes it out of these shapes, and so does a string
   literal holding YAML structure or a line break (`{ } [ ] : , ? ! & * | > #`), since a literal is
   printed as it stands, and so does a Ruby character literal or symbol (`?:`, `:a`): a ternary's `?`
   and `:` need a space after them. Inside a Go `with` or `range` over anything else, `.` and paths
   from it are not plain; an `else` branch sees the enclosing dot, or what `else with` or
-  `else range` rebinds it to. A function's name is the function only where it is piped or given
-  an argument as Go writes it: `{{ count }}` alone is a variable, and `{{ quote (m) }}` is a Jinja
-  call; `{{ quote (.Values.a) }}` is Go. Jinja reads `{{ quote .x }}` as the attribute `quote.x`,
-  so a name given an argument is Go's function only in a file Jinja could not render at all: one
-  with no `{% %}` or `{# #}` tag and some `{{ }}` tag Jinja cannot parse, such as one starting
-  with `.` or `$`, a `{{/* */}}` comment, or two operands side by side (`default "a" .x`). A Helm
-  template made only of tags like `{{ quote .Values.a }}` or `{{- if .Values.a }}` is lost
-  coverage. A local is plain only if every assignment to it in the file is, since a branch or a
-  loop's next pass can print any of them. A Jinja variable may hold a dict, which prints as a
-  mapping, so a value using one must be that variable, its attributes and indexes, then filters
-  ending in one that gives a scalar
-  whatever it is given: `int`, `float`, `bool`, `length`, `count`, `wordcount` or `quote`. Filters
-  bind tighter than operators, so `{{ a ~ b | int }}` prints `a` as it is and is not that shape;
-  `{{ (a ~ b) | int }}` is. `Rails.env` and `ENV.fetch("X") { … }` with a plain fallback are
-  plain; other Rails values, credentials among them, are not.
-  Nothing was missed. When every unread file is one of these, the line says so and is
-  information, in factory mode too.
+  `else range` rebinds it to. A function's name is the function only where it is piped or given an
+  argument as Go writes it: `{{ count }}` alone is a variable, and `{{ quote (m) }}` is a Jinja
+  call; `{{ quote (.Values.a) }}` is Go. Jinja reads `{{ quote .x }}` as the attribute `quote.x`, so
+  a name given an argument is Go's function only in a file Jinja could not render at all: one with
+  no `{% %}` or `{# #}` tag and some `{{ }}` tag Jinja cannot parse, such as one starting with `.`
+  or `$`, a `{{/* */}}` comment, or two operands side by side (`default "a" .x`). A Helm template
+  made only of tags like `{{ quote .Values.a }}` or `{{- if .Values.a }}` is lost coverage. A Go
+  `$x` is plain only if every assignment to it in the file is, since a branch or a loop's next pass
+  can print any of them. A Jinja variable may hold a dict, which prints as a mapping, so a value
+  using one must be that variable, its attributes and indexes, then filters ending in one that gives
+  a scalar whatever it is given: `int`, `float`, `bool`, `length`, `count`, `wordcount` or `quote`.
+  Filters bind tighter than operators, so `{{ a ~ b | int }}` prints `a` as it is and is not that
+  shape; `{{ (a ~ b) | int }}` is. `Rails.env` and `ENV.fetch("X") { … }` with a plain fallback are
+  plain; other Rails values, credentials among them, are not. Nothing was missed. When every unread
+  file is one of these, the line says so and is information, in factory mode too.
 
 `{{` inside a comment or a string does not make a file a template, but for such a value inside a
 quoted string, or outside quotes in a flow collection, in a document that is no manifest as written

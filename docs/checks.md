@@ -708,7 +708,8 @@ annotation; or one of its template tags could write one: an output tag where a k
 its line, over several lines, a tag that does not close, a value whose tag is not one of the shapes
 known to print one line, which `docs/troubleshooting.md` lists (an ENV read, a variable path, a local
 assigned from one, a literal, a comparison, a filter or method that keeps a scalar), or an ERB control
-tag that is not a condition, an `end` or an assignment; or, read as YAML with its tags taken
+tag that is not a condition, an `end` or an assignment, or an assignment of anything else; or, read
+as YAML with its tags taken
 out, it has a `kind` or `apiVersion` key, or the role annotation, or does not parse), which blocks in factory mode, or as
 one skipped for a valid reason, which holds nothing the check reads and could write nothing, and
 never blocks. A file is a template when an unquoted `{{ … }}` stands where YAML
@@ -1430,9 +1431,10 @@ Listed so that a clean verdict is read for what it is.
   control reads templates as it always did. A template whose every expression is quoted parses as a
   manifest holding those strings, and is read as one; one with a document that is no manifest as
   written and has no `spec`, but in it a value inside a quoted string that runs on past the value's
-  line, is a key or is in a flow collection, or a value outside quotes in a flow collection, is
-  skipped and named, since a value that prints the quote, or a comma, ends the string or the entry
-  and what follows it becomes keys.
+  line, is a key or is in a flow collection, or a value outside quotes in a flow collection, a key
+  or where a key could start, is skipped and named, since a value that prints the quote, a comma or
+  a colon ends the string or the entry, or makes the text before it a key, and what follows it
+  becomes keys. One that prints only a number prints none of these.
   An ERB file that is not YAML until it is rendered, as a Rails `config/database.yml` with `<% if %>`
   lines is not, is skipped the same way and named as an ERB template; render it with `erb`. A
   skipped file whose text holds no manifest, and none of whose tags could write one, is named as

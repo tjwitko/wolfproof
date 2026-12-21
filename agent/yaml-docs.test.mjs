@@ -130,7 +130,7 @@ test("an ERB file that parses only without its tags is an ERB template, and is n
 
 test("ERB that parses as it stands is read; a file broken without its tags keeps the parser's message", () => {
   // Rails' own default: every tag a value, which YAML reads as the text it is.
-  const r = yamlDocs('default: &default\n  pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>\n<%= Rails.env %>:\n  <<: *default\n');
+  const r = yamlDocs('default: &default\n  pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>\nproduction:\n  <<: *default\n');
   assert.equal(r.unread, null);
   assert.equal(r.docs[0].default.pool, '<%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>');
   const broken = {
@@ -171,7 +171,7 @@ test("an unread file that holds nothing a check reads, and could write nothing, 
     "<%- if true -%>\na: 1\n<%- end -%>\n",
     "{{- if .Values.enabled }}\nreplicas: {{ .Values.replicas }}\n{{- end }}\n{{/* a note */}}\n{{ $x := .Values.y }}\n",
     "{% if x %}\na: {{ x | int }}\n{% endif %}\n{# note #}\n",
-    "list:\n  - {{ .Values.item }}\n  - <%= ENV['ITEM'] %>\n",
+    "list:\n  - --item={{ .Values.item }}\n  - w <%= ENV['ITEM'] %>\n",
     'fixes:\n  - id: 1\n    explanation: "unclosed\n',
     "a: <%%= literal %>\n",
     "# kind: Deployment and nothing else\nx: 1\n",
@@ -179,7 +179,7 @@ test("an unread file that holds nothing a check reads, and could write nothing, 
     'kinds: [a]\nmy_apiVersion: 1\n',
     // One string, `kind': 1, 'apiVersion`, as a key: the quotes do not pair.
     "x: {\"kind': 1, 'apiVersion\": 2}\n",
-    "a:\n  - <%= ENV['K'] %> # note: a colon in a comment\n",
+    "a:\n  - k=<%= ENV['K'] %> # note: a colon in a comment\n",
     "{{/* a chart */}}\n{{- end -}}\n{{- else -}}\n",
     // Each branch sets the key; only one is rendered.
     "<% if true %>\nport: 1\n<% else %>\nport: 2\n<% end %>\n",
@@ -264,11 +264,11 @@ test("sorting an unread file is linear in its size and its tags", () => {
   // Locals each set from the next, the last from a file read: each pass over the tags would carry the
   // change one link back. Go comments with no end, and raw blocks inside a raw block.
   const n = 4000;
-  const chain = Array.from({ length: n }, (_, i) => `<% a${i} = ENV["X"] %>\n`).join("") +
-    Array.from({ length: n - 1 }, (_, i) => `<% a${i} = a${i + 1} %>\n`).join("") + `<% a${n - 1} = File.read("k") %>\nx: <%= a0 %>\n`;
+  const chain = Array.from({ length: n }, (_, i) => `{{- $a${i} := .Values.x }}\n`).join("") +
+    Array.from({ length: n - 1 }, (_, i) => `{{- $a${i} = $a${i + 1} }}\n`).join("") + `{{- $a${n - 1} = .Files.Get "k" }}\nx: {{ $a0 }}\n`;
   for (const text of ["a: {{ .x }}\n".repeat(45000), `a: ${"{{ .x }} ".repeat(58000)}\n`, `a: ${"{{.x}}".repeat(85000)}\n`, "<%= k %>: 1\n".repeat(45000), `a: "${":".repeat(500000)}" {{ .x }}\n`,
     chain, "{{/* }}\n".repeat(60000), `{% raw %}${"{% raw %}".repeat(60000)}{% endraw %}\n`, 'a: "{{ .x }}"\n'.repeat(45000),
-    "- '{{ .x }}'\n".repeat(45000)]) {
+    "- '{{ .x }}'\n".repeat(45000), "- w {{ .x }}\n".repeat(45000), `- w ${"{{ .x }} ".repeat(58000)}\n`, `a:\n${"  w {{ .x }}\n".repeat(45000)}`]) {
     const t = Date.now();
     lostCoverage(text, "manifest");
     // Under two seconds here, against the 87 s the quadratic version took on one of these: the
@@ -342,8 +342,8 @@ test("an output tag outside the known one-line shapes, or an ERB control tag tha
   const skips = [
  "x: <%= ENV['A'].include?('x') %>\n", "x: <%= ENV.fetch('A', nil)&.to_json %>\n", "x: <%= ENV.fetch('A', false) == 'true' ? true : nil %>\n", 'x: <%= ENV["A"] || 5 %>\n',
  '<% s = ENV.fetch("S","").upcase %>\nx: <%= ENV["#{s}_HOST"] %>\n', "x: {{ .Values.name | quote }}\n", 'x: {{ .Values.a.b | default "x" | quote }}\n', "x: {{ $.Values.a }}\n",
- "{{- $n := .Values.name }}\nx: {{ $n }}\n", "{{- range $k, $v := .Values.env }}\n- {{ $v }}\n{{- end }}\n", "x: {{ name | int }}\n", "x: {{ item.path | quote }}\n", "x: {{ x['k'] | default('y') | length }}\n", "x: {{ name | default(1) | int(0) }}\n",
- "{% for h in hosts %}\n- {{ h | quote }}\n{% endfor %}\n", "x: {{ (a if b else c) | bool }}\n", "x: {{ .Values.x | int }}\n", "x: {{ eq .Values.a \"b\" }}\n", "<%# note %>\nx: <%= ENV['A'] %>\n",
+ "{{- $n := .Values.name }}\nx: {{ $n }}\n", "{{- range $k, $v := .Values.env }}\n- v={{ $v }}\n{{- end }}\n", "x: {{ name | int }}\n", "x: {{ item.path | quote }}\n", "x: {{ x['k'] | default('y') | length }}\n", "x: {{ name | default(1) | int(0) }}\n",
+ "{% for h in hosts %}\n- h={{ h | quote }}\n{% endfor %}\n", "x: {{ (a if b else c) | bool }}\n", "x: {{ .Values.x | int }}\n", "x: {{ eq .Values.a \"b\" }}\n", "<%# note %>\nx: <%= ENV['A'] %>\n",
  "x: {{ .Release.Name }}-{{ .Chart.Version }}\n", "x: {{ index .Values \"a\" }}\n"
   ];
   for (const text of skips) assert.equal(lostCoverage(text, "manifest"), null, text);
@@ -441,8 +441,8 @@ test("a known shape that carries a key, a line break or a mapping is lost covera
     `<% s = "web" %>${nl}x: <%= ENV["#{s}_HOST"] %>${nl}`,
     // Go's dot inside blocks over plain values, and after them.
     `{{- with .Values.db }}${nl}x: {{ .host }}${nl}{{- end }}${nl}`,
-    `{{- range .Values.hosts }}${nl}- {{ . }}${nl}{{- end }}${nl}`,
-    `{{- range $i, $h := .Values.hosts }}${nl}- {{ . }}${nl}{{- end }}${nl}`,
+    `{{- range .Values.hosts }}${nl}- h={{ . }}${nl}{{- end }}${nl}`,
+    `{{- range $i, $h := .Values.hosts }}${nl}- h={{ . }}${nl}{{- end }}${nl}`,
     `{{- with .Files.Glob "k/*" }}${nl}{{- with $.Values.db }}${nl}x: {{ .host }}${nl}{{- end }}${nl}{{- end }}${nl}`,
     `x: {{ m | int(n | lower) }}${nl}`, `x: {{ m | int((a)) }}${nl}`,
     `{{- if .Values.on }}${nl}x: {{ .Values.a }}${nl}{{- end }}${nl}`,
@@ -507,6 +507,8 @@ test("a local any assignment makes not plain, and a function name before a brack
     // Through another local, set before or after.
     `{{- $x := .Values.u }}${nl}{{- $y := $x }}${nl}{{- $x = .Files.Get "k" }}${nl}y: {{ $y }}${nl}`,
     `<% x = ENV["A"] %>${nl}<% y = x %>${nl}<% x = File.read("k") %>${nl}y: <%= y %>${nl}`,
+    // Ruby reads a name before its first assignment as a method's.
+    `<% y = x %>${nl}<% x = ENV["A"] %>${nl}`,
     // `name (x)` is `name(x)` in Jinja, a call of whatever the name is bound to.
     `x: {{ quote (m) }}${nl}`, `x: {{ quote ("a") }}${nl}`, `x: {{ quote (m.k) }}${nl}`, `x: {{ default (m, 1) }}${nl}`,
     `x: {{ quote ((m)) }}${nl}`, `x: {{ quote (default(m)) }}${nl}`, `x: {{ quote (default (m)) }}${nl}`,
@@ -516,7 +518,6 @@ test("a local any assignment makes not plain, and a function name before a brack
   for (const text of [
     `<% if ENV["A"] %>${nl}<% x = ENV["C"] %>${nl}<% else %>${nl}<% x = ENV["B"] %>${nl}<% end %>${nl}y: <%= x %>${nl}`,
     `{{- if .Values.a }}${nl}{{- $x = .Values.v }}${nl}{{- else }}${nl}{{- $x = .Values.u }}${nl}{{- end }}${nl}y: {{ $x }}${nl}`,
-    `<% y = x %>${nl}<% x = ENV["A"] %>${nl}`,
     `x: {{ quote (.Values.a) }}${nl}`, `x: {{ quote (default "x" .Values.a) }}${nl}`, `x: {{ quote ($.Values.a) }}${nl}`,
     `x: {{ quote (default (quote .Values.a) .Values.b) }}${nl}y: {{ .Values.c }}${nl}`, `x: {{ quote (not .Values.a) }}${nl}`, `x: {{ quote (and $.Values.a .Values.b) }}${nl}`, `x: {{ quote (.) }}${nl}`, `x: {{ quote . }}${nl}`,
     `{% set quote = lookup %}${nl}x: {{ m | quote }}${nl}`,
@@ -594,6 +595,7 @@ test("a closer in a string or a bracket does not end a tag, and a tag holding an
     `{# <%= File.read("k") %> #}${nl}`, `x: "{#"${nl}{{ .Files.Get "k" }}${nl}y: "#}"${nl}`,
     `{% set m = '{{ .Files.Get "k" }}' %}${nl}`, `{% set m = '<%= File.read("k") %>' %}${nl}`,
     `<% m = '{{ .Files.Get "k" }}' %>${nl}`, `<% m = "{% include 'k' %}" %>${nl}`,
+    `<%# {{ .Files.Get "k" }} %>${nl}`, `<%# {% include 'k' %} %>${nl}`,
     `a: x{% raw %}y{% set m = '{{ .Files.Get "k" }}' %}{% endraw %}${nl}`,
     // Jinja reads a raw block as text, up to its end.
     `a: x{% raw %}{#{% endraw %}y${nl}{% include "k" %}${nl}b: x{% raw %}#}{% endraw %}y${nl}`,
@@ -621,9 +623,10 @@ test("a chain of locals set from each other is followed eight passes deep, and p
   const nl = "\n";
   // Each set from ENV first; then each from the next, and the last from a file: a pass carries the
   // file back one link.
-  const chain = (n, print) => Array.from({ length: n }, (_, i) => `<% a${i} = ENV["X"] %>${nl}`).join("") +
-    Array.from({ length: n - 1 }, (_, i) => `<% a${i} = a${i + 1} %>${nl}`).join("") +
-    `<% a${n - 1} = File.read("k") %>${nl}${print ? `x: <%= a0 %>${nl}` : ""}`;
+  // (Go's: an ERB local is judged where it is assigned, as Ruby reads a name before that as a method's.)
+  const chain = (n, print) => Array.from({ length: n }, (_, i) => `{{- $a${i} := .Values.x }}${nl}`).join("") +
+    Array.from({ length: n - 1 }, (_, i) => `{{- $a${i} = $a${i + 1} }}${nl}`).join("") +
+    `{{- $a${n - 1} = .Files.Get "k" }}${nl}${print ? `x: {{ $a0 }}${nl}` : ""}`;
   assert.match(lostCoverage(chain(6, true), "manifest") ?? "null", /may print/);
   assert.equal(lostCoverage(chain(6, false), "manifest"), null);
   assert.match(lostCoverage(chain(12, false), "manifest") ?? "null", /too deeply/);
@@ -686,7 +689,7 @@ test("Jinja prints a raw block's tags as text, so the keys between them are read
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
 
-test("an ERB assignment that may write into the output, and code after a `<% #` comment's line, are lost coverage", () => {
+test("an ERB assignment of anything but a shape known to print one line, and code after a `<% #` comment's line, are lost coverage", () => {
   const nl = "\n", R = `File.read("k")`;
   for (const text of [
     // The buffer, in any of its names, a helper that appends to it, more than one statement, code run by name.
@@ -705,6 +708,14 @@ test("an ERB assignment that may write into the output, and code after a `<% #` 
     `<% x = ObjectSpace.each_object(String).count %>${nl}a: 1${nl}`, `<% x = TOPLEVEL_BINDING.receiver %>${nl}a: 1${nl}`, `<% x = b.local_variable_get(:o) %>${nl}a: 1${nl}`,
     `<% x = b.local_variable_set(:o, ${R}) %>${nl}a: 1${nl}`, `<% x = o.public_method(:f) %>${nl}a: 1${nl}`, `<% x = O.instance_method(:f) %>${nl}a: 1${nl}`,
     `<% x = s.bytesplice(0, 0, ${R}) %>${nl}a: 1${nl}`, `<% x = s.setbyte(0, 107) %>${nl}a: 1${nl}`, `<% x = s.clear %>${nl}a: 1${nl}`,
+    // Only the shapes known to print one line are known to write nothing: a constant looked up by a
+    // name in a string, a method no list of writers names, a call, a name not yet assigned (a method),
+    // a comment, a string holding YAML structure.
+    `<% x = Object.const_get("ObjectSpace") %>${nl}a: 1${nl}`, `<% x = y.append_as_bytes("k") %>${nl}a: 1${nl}`, `<% x = ${R} %>${nl}a: 1${nl}`,
+    `<% x = a / b %>${nl}a: 1${nl}`, `<% x = a ? 1 : 2 %>${nl}a: 1${nl}`, `<% x = y != z %>${nl}a: 1${nl}`,
+    `<% x = ENV["A"] # note %>${nl}a: 1${nl}`, `<% x = "kind: Pod" %>${nl}a: 1${nl}`, `<% x = ENV["A"].concat("k") %>${nl}a: 1${nl}`,
+    // A buffer's name, though what it is given is plain: ERB's, Erubi's, or any a renderer may choose.
+    `<% _erbout = "k" %>${nl}a: 1${nl}`, `<% _buf ||= ENV["A"] %>${nl}a: 1${nl}`, `<% _out = 1 %>${nl}a: 1${nl}`,
   ]) assert.match(lostCoverage(text, "manifest") ?? "null", /an assignment that may print, at line 1/, text);
   // Only `<%#` is ERB's comment tag: after `<% #` or `<%- #` the comment ends with its line.
   for (const text of [`<% # note${nl}concat(${R}) %>${nl}a: 1${nl}`, `<%- # note${nl}_erbout << ${R} %>${nl}a: 1${nl}`]) {
@@ -723,8 +734,9 @@ test("an ERB assignment that may write into the output, and code after a `<% #` 
     `<% x = [$', _erbout << 'kind: Pod', 'a'] %>${nl}a: 1${nl}`,
   ]) assert.match(lostCoverage(text, "manifest") ?? "null", /an assignment that may print, at line 1/, text);
   for (const text of [
-    `<% x = ${R} %>${nl}a: 1${nl}`, `<% x = "a;b@c<<d" %>${nl}a: 1${nl}`, `<% x = "it's; @a" %>${nl}a: 1${nl}`, `<% x = 'say "a;b"' %>${nl}a: 1${nl}`,
-    `<% x = a / b %>${nl}a: 1${nl}`, `<% x = a ? 1 : 2 %>${nl}a: 1${nl}`, `<% x = 'a; #{concat}' %>${nl}a: 1${nl}`, `<% x = y != z %>${nl}a: 1${nl}`,
+    `<% x = "a;b@c<<d" %>${nl}a: 1${nl}`, `<% x = 'a; #{concat}' %>${nl}a: 1${nl}`, `<% x = "it's; @a" %>${nl}a: 1${nl}`, `<% x = 'say "a;b"' %>${nl}a: 1${nl}`,
+    `<% x = ENV["A"] %>${nl}<% y = x %>${nl}<% x ||= ENV.fetch("B", "c") %>${nl}<% z = y ? ENV["C"].to_i : 5 %>${nl}<% n = Random.rand(5) %>${nl}a: 1${nl}`,
+    `<% x = 1 %>${nl}<% x = "a" %>${nl}<% x = nil %>${nl}<%- y = Rails.env.production? -%>${nl}a: <%= x %>${nl}`,
     `<%# note${nl}concat(${R}) %>${nl}a: 1${nl}`, `<% # note %>${nl}a: 1${nl}`, `<%- # note -%>${nl}a: 1${nl}`, `<% # note${nl}# more %>${nl}a: 1${nl}`,
     `<% if ENV["A"] %>${nl}a: 1${nl}<% # note${nl}end %>${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
@@ -790,7 +802,7 @@ test("a value inside a quoted string in a flow collection or a key, and one in a
   // Read as written, each is a string, or a key: so it is not read. A key that prints `kind": Pod #`
   // is the key `kind`.
   for (const text of [
-    `{"a": "{{ .Values.c }}"}${nl}`, `b:${nl}  {"a": "{{ .Values.c }}"}${nl}`, `b: ["{{ .Values.c }}"]${nl}`, `b: [{a: 'w {{ c | int }}'}]${nl}`,
+    `{"a": "{{ .Values.c }}"}${nl}`, `b:${nl}  {"a": "{{ .Values.c }}"}${nl}`, `b: ["{{ .Values.c }}"]${nl}`, `b: [{a: 'w {{ c | quote }}'}]${nl}`,
     `"{{ .Values.a }}": x${nl}"{{ .Values.b }}": y${nl}`, `a:${nl}  'w <%= ENV["A"] %>': x${nl}`, `a: {k: "$<%= ENV['A'] %>"}${nl}`,
   ]) {
     const { docs, unread } = yamlDocs(text);
@@ -867,4 +879,75 @@ test("a value outside quotes in a flow collection is lost, a document a check re
     `with: { k: "\${{ secrets.X }}" }${nl}`, `"\${{ github.sha }}": x${nl}`, `with: { k: "\${{ inputs.a || 'b' }}" }${nl}`, `with: { k: "\${{ matrix['os'] }}" }${nl}`,
     `if: \${{ success() }}${nl}with: { k: "\${{ !cancelled() && contains(github.ref, 'x') }}", f: "\${{ format('{0}', env.A) }}" }${nl}`,
   ]) assert.equal(yamlDocs(text).unread, null, text);
+});
+
+test("a value that prints only a number is no value a quote or comma could come from, in the shapes known to print one", () => {
+  const nl = "\n";
+  const lost = (text) => lostCoverage(text, "manifest");
+  // Mastodon's config/sidekiq.yml: read as written each is text in a string, but not one a quote ends.
+  const sidekiq = `:schedule:${nl}  a:${nl}    cron: '<%= Random.rand(0..59) %> <%= Random.rand(3..5) %> * * *'${nl}  b:${nl}    every: ['6h', first_in: '<%= Random.rand(5..60) %> minutes']${nl}`;
+  assert.equal(lost(sidekiq), null);
+  assert.equal(lostCoverage(sidekiq, "irsa"), null);
+  assert.match(yamlDocs(sidekiq).unread, /^a template with a value inside a quoted string/);
+  for (const text of [
+    sidekiq, `a: [<%= Random.rand(5) %>]${nl}`, `a: [<%= Random.rand(-5...60) %>]${nl}`, `a: [<%= Random.rand( 1 .. 2 ) %>]${nl}`, `a: [<%= Random.rand(-60..-5) %>]${nl}`, `a: [<%== Random.rand(5) -%>]${nl}`,
+    `a: [<%= ENV["X"].to_i %>]${nl}`, `a: [<%= ENV.fetch("X", 5).to_i %>]${nl}`, `a: [<%= ENV.fetch('X', "5")&.to_i %>]${nl}`,
+    `a: [<%= ENV.fetch("X", 'y') .to_i %>]${nl}`, `a: [<%= ENV.fetch("X").to_i %>]${nl}`, `a: [<%= ENV [ 'X' ] .to_i %>]${nl}`,
+    `{{/* c */}}${nl}a: [{{ .Values.c | int }}]${nl}`, `a: ['{{ c | int }}', b]${nl}`, `a: ['{{ (c ~ d) | int }}', b]${nl}`, `a: ['{{ c[0] | int }}', b]${nl}`,
+    `{{/* c */}}${nl}a: ['{{ .Values.b | default "'" | int }}']${nl}`, `{{/* c */}}${nl}a: [{{- .Values.c | int -}}]${nl}`,
+    `b: [{a: 'w {{ c | int }}'}]${nl}`,
+  ]) {
+    assert.equal(lost(text), null, text);
+    assert.equal(unreadFile("f.yaml", text, yamlDocs(text).unread, "manifest").lost, null, text);
+  }
+  // In a block mapping it is a one-line value; a local given one is not a number to the rule.
+  assert.equal(lost(`a: <%= Random.rand(5) %>${nl}`), null);
+  assert.equal(lost(`<% n = Random.rand(5) %>${nl}a: [<%= n %>]${nl}`), "an output tag in a flow collection, at line 2");
+  // Anything else, or more than the shape, is a value as before.
+  for (const text of [
+    `a: [<%= ENV["X"] %>]${nl}`, `a: [<%= ENV["X"].to_i.to_s + ENV["Y"] %>]${nl}`, `a: [<%= ENV["X"].to_i + 1 %>]${nl}`, `a: [<%= ENV.fetch("X") { 5 }.to_i %>]${nl}`,
+    `a: [<%= ENV.fetch("X", 5, 6).to_i %>]${nl}`, `a: [<%= ENV.fetch("X", "#{5}").to_i %>]${nl}`, `a: [<%= ENV.fetch("X", 5).to_s %>]${nl}`, `a: [<%= ENV["X"]&.to_i.to_s %>]${nl}`,
+    `a: [<%= ENV.fetch("X", 5.5).to_i %>]${nl}`, `a: [<%= ENV["C"] ? ENV["Y"] : ENV["X"].to_i %>]${nl}`,
+  ]) assert.equal(lost(text), "an output tag in a flow collection, at line 1", text);
+  for (const text of [
+    `{{/* c */}}${nl}a: ['{{ "x" ~ .Values.b | int }}']${nl}`, `{{/* c */}}${nl}a: ['{{ "x" + .Values.b | int }}']${nl}`, `{{/* c */}}${nl}a: ['{{ "x" if .Values.b else "y" | int }}']${nl}`,
+    `{{/* c */}}${nl}a: ['{{ .Values.b == "x" | int }}']${nl}`, `{{/* c */}}${nl}a: ['{{ .Values.b) | int }}']${nl}`, `{{/* c */}}${nl}a: ['{{ .Values.b] | int }}']${nl}`,
+    `{{/* c */}}${nl}a: ['{{ .Values.b, .Values.c | int }}']${nl}`, `{{/* c */}}${nl}a: ['{{ int .Values.b }}']${nl}`, `{{/* c */}}${nl}a: ['{{ .Values.b | quote }}']${nl}`,
+    `{{/* c */}}${nl}a: ['{{ .Values.b | int | quote }}']${nl}`, `{{/* c */}}${nl}a: ['{{ .Values.b }}{{ .Values.c | int }}']${nl}`, `{{/* c */}}${nl}a: ['{{ "x" | toString | int ~ "'" }}']${nl}`,
+  ]) assert.equal(lost(text), "an output tag inside a quoted string in a flow collection, at line 2", text);
+  // A raw block's tag Jinja prints as it stands, quote and all.
+  assert.equal(lost(`a: ['{{ c | int }}', b]${nl}{% raw %}x: ['{{ "'" | int }}']{% endraw %}${nl}`), "an output tag inside a quoted string in a flow collection, at line 2");
+  // Only `Random.rand`, given a literal: `rand` may be a helper, and anything else may be anything.
+  for (const text of [
+    `a: <%= rand(5) %>${nl}`, `a: <%= Random.rand(n) %>${nl}`, `a: <%= Random.rand(5.0) %>${nl}`, `a: <%= Random.rand(5..60) + "x" %>${nl}`, `a: <%= Random.rand %>${nl}`,
+    `a: <%= Random.rand() %>${nl}`, `a: <%= Random.rand(5..n) %>${nl}`, `a: <%= Random.rand(5,6) %>${nl}`, `a: <%= x.Random.rand(5) %>${nl}`, `a: <%= Random.rand(5).x %>${nl}`,
+  ]) assert.equal(lost(text), "an output tag that may print a block of lines, at line 1", text);
+});
+
+test("a value outside quotes in a key, or where a key could start, is lost when the text before it starts a key a check reads", () => {
+  const nl = "\n";
+  // A value that prints `: Pod` makes the text before it on its line a key: `kind{{ c }}` is `kind:`.
+  for (const [text, line] of [
+    [`{{/* c */}}${nl}{{- if .Values.a }}${nl}kind{{ .Values.c }}${nl}apiVersion{{ .Values.d }}${nl}{{- end }}${nl}`, 3],
+    [`{{/* c */}}${nl}kind{{ .Values.c }}${nl}apiVersion{{ .Values.d }}${nl}`, 2], [`kind<%= ENV["C"] %>${nl}apiVersion<%= ENV["D"] %>${nl}`, 1],
+    [`kind{{ c | quote }}${nl}`, 1], [`{{/* c */}}${nl}a:${nl}- {{ .Values.c }}${nl}`, 3], [`{{/* c */}}${nl}a:${nl}  kind{{ .Values.c }}${nl}`, 3],
+    [`a:${nl}- ki<%= ENV["C"] %>${nl}`, 2], [`a:${nl}- kind <%= ENV["C"] %>${nl}`, 2], [`- env<%= ENV["C"] %>${nl}`, 1], [`- eks.amazonaws.com/<%= ENV["C"] %>${nl}`, 1],
+    [`- w<%= ENV["C"] %><%= ENV["D"] %>${nl}`, 1], [`a: x${nl}  kind<%= ENV["C"] %>${nl}`, 2], [`? x${nl}: kind<%= ENV["C"] %>${nl}`, 2], [`--- <%= ENV["C"] %>${nl}`, 1],
+  ]) assert.equal(lostCoverage(text, "manifest"), `an output tag where a key could start, at line ${line}`, text);
+  // Not on a mapping's value's own line, which a colon makes no YAML; nor after text no such key
+  // starts with; nor a value that prints only a number.
+  for (const text of [
+    `{{/* c */}}${nl}a: kind{{ .Values.c }}${nl}`, `{{/* c */}}${nl}- w {{ .Values.c }}${nl}`, `{{/* c */}}${nl}- --name={{ .Values.c }}${nl}`, `- kind x<%= ENV["C"] %>${nl}`,
+    `- kindx<%= ENV["C"] %>${nl}`, `{{/* c */}}${nl}- {{ .Values.c | int }}${nl}`, `{{/* c */}}${nl}a:${nl}  w {{ .Values.c }}${nl}`, `- a: <%= ENV["C"] %>${nl}`,
+    `a: !!str <%= ENV["C"] %>${nl}`, `- kin <%= ENV["C"] %>${nl}`, `{{/* c */}}${nl}a:${nl}  apiVersio {{ .Values.c }}${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+  // Read as written such a file holds the key as written, not as rendered.
+  const why = "a template with a value in a key, or where a colon the value prints would start one, so it is not YAML until it is rendered";
+  for (const text of [`kind<%= ENV["C"] %>${nl}apiVersion<%= ENV["D"] %>${nl}`, `kind{{ c }}: x${nl}`, `<%= Rails.env %>:${nl}  a: 1${nl}`, `a:${nl}- <%= c %>${nl}`]) {
+    assert.equal(yamlDocs(text).unread, why, text);
+    assert.notEqual(unreadFile("f.yaml", text, why, "manifest").lost, null, text);
+  }
+  for (const text of [`w <%= c %>: v${nl}`, `- w <%= c %>${nl}`, `a: kind<%= c %>${nl}`, `kind: Pod${nl}apiVersion: v1${nl}a:${nl}- <%= c %>${nl}`]) {
+    assert.equal(yamlDocs(text).unread, null, text);
+  }
 });

@@ -36,6 +36,7 @@ const TEMPLATE_WHY = "a Helm or Go template, which is not a manifest until it is
 const ERB_WHY = "an ERB template, which is not YAML until it is rendered";
 const QUOTED_WHY = "a template with a value inside a quoted string that a quote the value prints would end, with YAML after it, so it is not YAML until it is rendered";
 const FLOW_WHY = "a template with a value in a flow collection that a comma or bracket the value prints would add to, so it is not YAML until it is rendered";
+const KEY_WHY = "a template with a value in a key, or where a colon the value prints would start one, so it is not YAML until it is rendered";
 
 // `{{ x }}` where YAML expects a node is a flow mapping whose key is a flow mapping, the two opening
 // braces adjacent. `{ {a: 1}: 2 }` is legal YAML and not a template, hence the adjacency; `{{a: 1}: 2}`
@@ -126,15 +127,15 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
   // document a check reads as written (a manifest, or one with a `spec`): that is read as before.
   // Another document in the file is judged all the same.
   const asWritten = parsed.filter((d, i) => (docs[i]?.kind && docs[i]?.apiVersion) || docs[i]?.spec).map((d) => d.range);
-  const open = valueInOpenQuote(text, (at) => !asWritten.some(([from, , to]) => at >= from && at < to));
-  if (open) return { docs: [], unread: open.quoted ? QUOTED_WHY : FLOW_WHY };
+  const open = valueInOpenQuote(text, (t) => !asWritten.some(([from, , to]) => t.at >= from && t.at < to));
+  if (open) return { docs: [], unread: open.quoted ? QUOTED_WHY : open.flow ? FLOW_WHY : KEY_WHY };
   return { docs, unread: null };
 }
 // GitHub fills in a `${{ }}` after it has read the YAML, so it is text: one of GitHub's shape (below).
 // Go and Jinja render no file with a tag that does not close, but for one inside a raw block, which
 // Jinja prints as text up to the block's end; ERB prints what follows an open `<%` as text. Where
-// one renders, the whole file is read, with that tag as text. Only a value whose tag starts at a
-// place `markable` says yes to counts.
+// one renders, the whole file is read, with that tag as text. Only a value whose tag `markable` says
+// yes to counts.
 function valueInOpenQuote(text, markable) {
   const tags = readTags(text).tags.filter((t) => !(t.kind === "{{" && text[t.at - 1] === "$" && GITHUB_EXPRESSION.test(text.slice(t.at + 2, t.end - 2))));
   const last = tags.at(-1);
@@ -380,7 +381,8 @@ function tagCouldWriteKey(text, tags, go) {
 // line (`{"kind":"Pod"}` from a JSON serialiser), and is lost.
 //
 //   ERB      ENV["X"], ENV.fetch(...) (with a `{ }` fallback in an allowed shape), ENV.key?(...);
-//            Rails.env; a local assigned in this file from an allowed shape; literals (a string's
+//            Rails.env; Random.rand(...) given a literal integer or integer range, the whole
+//            expression; a local assigned in this file from an allowed shape; literals (a string's
 //            `#{...}` an allowed shape); true, false, nil; == != < > <= >= || && ! ? : + ( ) [ ] ,;
 //            and the methods in RB_METHODS, which keep a scalar, `&.` or `.`, on anything but ENV.
 //   {{ }}    a Go path (`.Values.a.b`, `$`, `$x` assigned from an allowed shape), not through
@@ -451,6 +453,7 @@ function goArgument(ts, i, go) {
 // Whether an ERB expression is one of the shapes above.
 function plainRuby(expr, locals) {
   if (/[\\`]/.test(expr)) return false;
+  if (RB_RAND.test(expr.trim())) return true;
   // `ENV.fetch("X") { 5 }`: the block is the fallback, and stands for its value.
   let blocks = true;
   expr = expr.replace(/(ENV\s*\.\s*fetch\s*\([^()]*\))\s*\{([^{}]*)\}/g, (_, call, body) => {
@@ -634,19 +637,6 @@ function jinjaCannotParse(inner) {
   });
 }
 
-// An ERB statement that may write into what the template renders, though its tag prints nothing:
-// more than one statement, the buffer (`_erbout`, Erubi's `_buf`, Rails' `@output_buffer`, or any
-// instance variable, as ERB may be given another), a call that appends to or changes a string in
-// place, or one that calls a method by name, runs code or reaches the buffer without naming it (each
-// string in `ObjectSpace`, a binding's locals). A string with no `#{}` in it runs nothing,
-// so strings are set aside first, but where a quote may open none (in a comment, `?'`, `%q{}`, a
-// regular expression), or one is left open: the text after it would be taken for a string's.
-const RUBY_WRITES = /[;\n@]|<<|\w!|\]\s*=(?![=~>])|\.\s*\w+\s*=(?![=~>])|\b(?:concat|safe_concat|safe_append|append|insert|prepend|replace|_erbout|_buf|output_buffer|send|__send__|public_send|method|eval|instance_eval|instance_exec|class_eval|module_eval|instance_variable_get|instance_variable_set|binding|define_method|ObjectSpace|TOPLEVEL_BINDING|local_variable_get|local_variable_set|public_method|instance_method|bytesplice|setbyte|clear)\b/;
-function rubyMayWrite(statement) {
-  const bare = statement.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\#]|\\.|#(?!\{))*"/g, "\"\"");
-  return RUBY_WRITES.test(/[#?%/`'"]/.test(bare.split("\"\"").join("")) ? statement : bare);
-}
-
 function scanTags(text, tags, locals, go) {
   const dots = [true];
   for (const t of tags) {
@@ -670,8 +660,12 @@ function scanTags(text, tags, locals, go) {
       }
       const set = /^([a-z_]\w*)\s*(\|\|)?=(?!=)\s*(.*)$/s.exec(inner);
       if (set) {
-        if (rubyMayWrite(inner)) return `an assignment that may print, at line ${lineNo(text, t.at)}`;
-        locals.set(`erb:${set[1]}`, locals.get(`erb:${set[1]}`) !== false && plainRuby(set[3], locals));
+        // It prints nothing only when what it assigns is one of the shapes above, none of which calls
+        // anything that writes, and the name is no buffer: ERB's is `_erbout`, Erubi's `_buf`, and a
+        // renderer may name its own, so no name starting with `_`. Ruby reads a name before its first
+        // assignment as a method's, so a local is one only after it, and each is judged where it stands.
+        if (set[1].startsWith("_") || !plainRuby(set[3], locals)) return `an assignment that may print, at line ${lineNo(text, t.at)}`;
+        locals.set(`erb:${set[1]}`, true);
         continue;
       }
       return `a control tag that may print, at line ${lineNo(text, t.at)}`;
@@ -742,7 +736,7 @@ export function lostCoverage(text, wants) {
     if (read.key) return `it has the key \`${read.key}\` as ${engine.name} renders it`;
     if (!read.parses && own.some((t) => !t.output && !t.edge)) return `as ${engine.name} renders it, it does not parse, so what it renders is not known`;
   }
-  const open = openValue(text, tags);
+  const open = openValue(text, tags, (t) => !printsNumber(text, t));
   return open && `an output tag ${open.quoted ? "inside a quoted string " : ""}${open.why}, at line ${lineNo(text, open.tag.at)}`;
 }
 // The first value inside a quoted string that a quote it prints would end with YAML after it, in the
@@ -750,24 +744,56 @@ export function lostCoverage(text, wants) {
 // value's line, whose next lines are then read as YAML; a key, the rest of whose line is then (`kind":
 // Pod #`); or one in a flow collection, where what follows is more of the collection (`x", "kind":
 // "Pod`). In a flow collection a value outside quotes is one too: it ends its entry with a comma
-// (`x, kind: Pod`). A raw block's tags are taken out too, as Go, which has none, renders them. Only
-// a value whose tag starts at a place `markable` says yes to counts.
+// (`x, kind: Pod`). So is one outside quotes in a key, or anywhere a key could start, as a colon it
+// prints makes the text before it on its line one (`kind{{ c }}` printing `: Pod`): all but a
+// mapping's value on its key's line. A raw block's tags are taken out too, as Go, which has none,
+// renders them. Only a value whose tag `markable` says yes to counts.
 function openValue(text, tags, markable = () => true) {
   if (!tags.some((t) => t.output)) return null;
   for (const own of [tags, ...ENGINES.map((engine) => tags.filter((t) => engine.reads.includes(t.kind)))]) {
     // Each is a parse of the whole file, so not one that can find nothing new: a reading with no
-    // value in it, one with every tag (the first did that), or one with no quote or flow collection
-    // left in its text.
+    // value in it, or one with every tag (the first did that).
     if (!own.some((t) => t.output) || (own !== tags && own.length === tags.length)) continue;
     const marks = [];
     const read = withoutTags(text, own, marks);
-    const kept = marks.filter((m) => markable(m.tag.at));
-    if (!kept.length || !/["'[{]/.test(read)) continue;
+    const kept = marks.filter((m) => markable(m.tag));
+    if (!kept.length) continue;
     const { open } = keysIn(read, [], kept);
     if (open) return open;
   }
   return null;
 }
+// A value that prints only a number cannot print the quote, comma or bracket that would end its string
+// or its entry, so it is no value for openValue. Only these shapes, each the whole expression, and
+// none given anything but a literal or ENV:
+//   ERB    Random.rand with a literal integer or integer range (a bare `rand` may be a helper of that
+//          name); ENV["X"] or ENV.fetch("X") with a literal fallback, then `.to_i`.
+//   {{ }}  an expression piped last through `int`, with no operator or word outside brackets but `|`:
+//          a filter binds tighter than an operator, so `a ~ b | int` prints `a` as it is.
+const RB_RAND = /^Random\s*\.\s*rand\s*\(\s*-?\d+(?:\s*\.\.\.?\s*-?\d+)?\s*\)$/;
+const RB_STR = String.raw`(?:"[^"#\\]*"|'[^'\\]*')`;
+const RB_TO_I = new RegExp(String.raw`^ENV\s*(?:\[\s*${RB_STR}\s*\]|\.fetch\s*\(\s*${RB_STR}(?:\s*,\s*(?:${RB_STR}|\d+))?\s*\))\s*&?\.to_i$`);
+function printsNumber(text, t) {
+  // A raw block's tag Jinja prints as the text it is. (Only a `{{ }}` or `<%= %>` value reaches here:
+  // another is lost by now.)
+  if (t.raw) return false;
+  const kind = text.slice(t.at, t.at + 2);
+  let inner = text.slice(t.at + 2, t.end - 2);
+  if (kind === "<%") {
+    inner = inner.replace(/-$/, "").replace(/^==?/, "").trim();
+    return RB_RAND.test(inner) || RB_TO_I.test(inner);
+  }
+  const ts = tokens(inner.replace(/-$/, "").trim()).map((x) => x.t);
+  if (ts.at(-1) !== "int" || ts.at(-2) !== "|") return false;
+  let depth = 0;
+  for (const x of ts) {
+    if (x === "(" || x === "[") depth++;
+    else if (x === ")" || x === "]") depth--;
+    else if (depth === 0 && x !== "|" && (TPL_OPS.has(x) || TPL_WORDS.has(x))) return false;
+  }
+  return depth === 0;
+}
+
 const ENGINES = [
   { name: "ERB", reads: ["<%"] },
   { name: "Jinja", reads: ["{{", "{%", "{#"] },
@@ -794,7 +820,8 @@ function withoutTags(text, tags, marks = []) {
 // included (a key twice allowed, as an `<% if %>`'s branches set one each), aliases resolved; and
 // whether every document parsed. With `marks`, in order, also the first value (see withoutTags) in a
 // quoted string that runs on past the end of the value's line, is a key or is in a flow collection,
-// or outside quotes in a flow collection, with which (`why`, and `quoted`).
+// or outside quotes in a flow collection, a key or where a key could start (see openValue), with
+// which (`why`, `quoted`, and `flow`).
 function keysIn(text, names, marks = []) {
   // No error messages: building each one's line and column made a line of many errors quadratic.
   // Nor a stack for each: only whether there was one is read, and a file read as another engine
@@ -816,11 +843,22 @@ function keysIn(text, names, marks = []) {
         const quoted = node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE";
         if (open || (!quoted && node.type !== "PLAIN")) return undefined;
         const [start, end] = node.range;
-        const mark = marks[firstAtOrAfter(marks, start, (m) => m.at)];
+        const first = firstAtOrAfter(marks, start, (m) => m.at);
+        const mark = marks[first];
         if (!mark || mark.at >= end) return undefined;
         if (quoted && breaks[firstAtOrAfter(breaks, mark.at, (b) => b)] < end) open = { tag: mark.tag, quoted, why: "still open at the end of its line" };
         else if (quoted && at === "key") open = { tag: mark.tag, quoted, why: "that is a key" };
-        else if (path.some((p) => (isMap(p) || isSeq(p)) && p.flow)) open = { tag: mark.tag, quoted, why: "in a flow collection" };
+        else if (path.some((p) => (isMap(p) || isSeq(p)) && p.flow)) open = { tag: mark.tag, quoted, flow: true, why: "in a flow collection" };
+        else if (!quoted && !afterKey(text, at === "value" ? path.at(-1) : null, mark.at)) {
+          // Outside quotes a value in a key, or one that prints `: Pod` where a key could start (all
+          // but a mapping's value on its key's line, which is then not YAML), makes the text before
+          // it on its line, and what it prints, a key: one a check reads if that text starts one.
+          for (let i = first; i < marks.length && marks[i].at < end; i++) {
+            if (!keyFrom(text, start, marks[i - 1], marks[i])) continue;
+            open = { tag: marks[i].tag, quoted, why: "where a key could start" };
+            break;
+          }
+        }
         return undefined;
       },
       Pair(_, pair) {
@@ -833,6 +871,26 @@ function keysIn(text, names, marks = []) {
     if (key) break;
   }
   return { key, parses: docs.every((d) => !d.errors?.length), open };
+}
+
+// The keys a check reads, any of which a value may complete.
+const KEY_NAMES = [...new Set(Object.values(WANTS).flatMap((w) => w.keys))];
+// Could the value `mark`, in the plain scalar at `start`, complete a key a check reads? The text
+// before it on its line, in the scalar, is a key's start (`kind` ends one; `w ` or `--name=` none),
+// or holds another value (`prev`, the one before it), which may print anything.
+function keyFrom(text, start, prev, mark) {
+  const line = text.lastIndexOf("\n", mark.at - 1) + 1;
+  const from = Math.max(start, line);
+  if (prev?.at >= from) return true;
+  const before = text.slice(from, mark.at).trimStart();
+  const key = before.trimEnd();
+  return KEY_NAMES.some((k) => (key === before ? k.startsWith(key) : k === key));
+}
+
+// Is the value at `at` on its key's line, `pair` the pair whose value holds it?
+function afterKey(text, pair, at) {
+  const keyEnd = pair?.key?.range?.[1];
+  return keyEnd !== undefined && !text.slice(keyEnd, at).includes("\n");
 }
 
 // The index of the first item whose `at` is at or after `at`, in a list sorted by it; its length if none.
