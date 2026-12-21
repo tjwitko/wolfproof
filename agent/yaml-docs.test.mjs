@@ -267,11 +267,12 @@ test("sorting an unread file is linear in its size and its tags", () => {
   const chain = Array.from({ length: n }, (_, i) => `<% a${i} = ENV["X"] %>\n`).join("") +
     Array.from({ length: n - 1 }, (_, i) => `<% a${i} = a${i + 1} %>\n`).join("") + `<% a${n - 1} = File.read("k") %>\nx: <%= a0 %>\n`;
   for (const text of ["a: {{ .x }}\n".repeat(45000), `a: ${"{{ .x }} ".repeat(58000)}\n`, `a: ${"{{.x}}".repeat(85000)}\n`, "<%= k %>: 1\n".repeat(45000), `a: "${":".repeat(500000)}" {{ .x }}\n`,
-    chain, "{{/* }}\n".repeat(60000), `{% raw %}${"{% raw %}".repeat(60000)}{% endraw %}\n`]) {
+    chain, "{{/* }}\n".repeat(60000), `{% raw %}${"{% raw %}".repeat(60000)}{% endraw %}\n`, 'a: "{{ .x }}"\n'.repeat(45000),
+    "- '{{ .x }}'\n".repeat(45000)]) {
     const t = Date.now();
     lostCoverage(text, "manifest");
-    // Under half a second here and about one and a half on a CI runner, against the 87 s the
-    // quadratic version took on one of these: the budget leaves room for a slow runner, not for that.
+    // Under two seconds here, against the 87 s the quadratic version took on one of these: the
+    // budget leaves room for a slow runner, not for that.
     assert.ok(Date.now() - t < 10000, `${Date.now() - t} ms for ${text.slice(0, 20)}…`);
   }
 });
@@ -705,8 +706,20 @@ test("an ERB assignment that may write into the output, and code after a `<% #` 
     assert.match(lostCoverage(text, "manifest") ?? "null", /a control tag that may print, at line 1/, text);
   }
   assert.match(lostCoverage(`<% # note${nl}# more${nl}x = _erbout << ${R} %>${nl}a: 1${nl}`, "manifest") ?? "null", /an assignment that may print/);
+  // A quote that opens no string, in a comment, a character literal, `%q{}`, a regular expression or `$'`,
+  // or one left open, does not hide the code after it.
   for (const text of [
-    `<% x = ${R} %>${nl}a: 1${nl}`, `<% x = "a;b@c<<d" %>${nl}a: 1${nl}`, `<% x = 'a; #{concat}' %>${nl}a: 1${nl}`, `<% x = y != z %>${nl}a: 1${nl}`,
+    `<% x = 1 # it's${nl}_erbout << 'kind: Pod' %>${nl}a: 1${nl}`, `<% x = ?' + _erbout.to_s + '' %>${nl}a: 1${nl}`,
+    `<% x = %q{it's} + (_erbout << 'x').to_s %>${nl}a: 1${nl}`, `<% x = /it's/ =~ (concat 'x').to_s %>${nl}a: 1${nl}`,
+    `<% x = 1 # say "hi${nl}concat(File.read("k")) %>${nl}a: 1${nl}`, `<% x = 'a' + "b${nl}concat(${R}) %>${nl}a: 1${nl}`,
+    `<% x = 1 # a${nl}f(${R}) %>${nl}a: 1${nl}`, `<% x = \`a'\` + concat(${R}) + \`'\` %>${nl}a: 1${nl}`,
+    `<% x = 1 # a "b${nl}@y = 1 # "${nl}%>${nl}a: 1${nl}`, `<% x = ?'${nl}@y = 1${nl}z = ?' %>${nl}a: 1${nl}`,
+    `<% x = %q{"}${nl}@y = 1${nl}z = %q{"} %>${nl}a: 1${nl}`, `<% x = /"/${nl}@y = 1${nl}z = /"/ %>${nl}a: 1${nl}`,
+    `<% x = [$', _erbout << 'kind: Pod', 'a'] %>${nl}a: 1${nl}`,
+  ]) assert.match(lostCoverage(text, "manifest") ?? "null", /an assignment that may print, at line 1/, text);
+  for (const text of [
+    `<% x = ${R} %>${nl}a: 1${nl}`, `<% x = "a;b@c<<d" %>${nl}a: 1${nl}`, `<% x = "it's; @a" %>${nl}a: 1${nl}`, `<% x = 'say "a;b"' %>${nl}a: 1${nl}`,
+    `<% x = a / b %>${nl}a: 1${nl}`, `<% x = a ? 1 : 2 %>${nl}a: 1${nl}`, `<% x = 'a; #{concat}' %>${nl}a: 1${nl}`, `<% x = y != z %>${nl}a: 1${nl}`,
     `<%# note${nl}concat(${R}) %>${nl}a: 1${nl}`, `<% # note %>${nl}a: 1${nl}`, `<%- # note -%>${nl}a: 1${nl}`, `<% # note${nl}# more %>${nl}a: 1${nl}`,
     `<% if ENV["A"] %>${nl}a: 1${nl}<% # note${nl}end %>${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
@@ -736,7 +749,7 @@ test("a value inside a quoted string still open at the end of its line is lost c
   for (const text of [`"{{ .Values.c }}${nl}${hide}`, erb, go]) {
     const { docs, unread } = yamlDocs(text);
     assert.deepEqual(docs, []);
-    assert.match(unread ?? "null", /a value inside a quoted string that runs on past its line/);
+    assert.match(unread ?? "null", /a value inside a quoted string that a quote the value prints would end, with YAML after it/);
     assert.match(unreadFile("f.yaml", text, unread, "manifest").lost ?? "null", open);
   }
   for (const text of [
@@ -761,4 +774,54 @@ test("a value inside a quoted string still open at the end of its line is lost c
   ]) {
     assert.equal(yamlDocs(text).unread, null, text);
   }
+});
+
+test("a value inside a quoted string in a flow collection or a key, and one in a file with a tag that renders though it does not close, are lost", () => {
+  const nl = "\n", hide = `!!str kind: Pod${nl}!!str apiVersion: v1${nl}# "${nl}`;
+  const why = (text) => /an output tag inside a quoted string (.*), at line (\d+)$/.exec(lostCoverage(text, "manifest") ?? "null")?.slice(1).join(" | ");
+  // A value that prints `x", "kind": "Pod` closes the string inside the mapping, and adds keys to it.
+  assert.equal(why(`{{/* c */}}${nl}{{- if .Values.a }}${nl}{"a": "{{ .Values.c }}"}${nl}{{- end }}${nl}`), "in a flow collection | 3");
+  assert.equal(why(`{{/* c */}}${nl}a: "w {{ .Values.c }}${nl}  y"${nl}`), "still open at the end of its line | 2");
+  // Read as written, each is a string, or a key: so it is not read. A key that prints `kind": Pod #`
+  // is the key `kind`.
+  for (const text of [
+    `{"a": "{{ .Values.c }}"}${nl}`, `b:${nl}  {"a": "{{ .Values.c }}"}${nl}`, `b: ["{{ .Values.c }}"]${nl}`, `b: [{a: 'w {{ c | int }}'}]${nl}`,
+    `"{{ .Values.a }}": x${nl}"{{ .Values.b }}": y${nl}`, `a:${nl}  'w <%= ENV["A"] %>': x${nl}`, `a: {k: "$<%= ENV['A'] %>"}${nl}`,
+  ]) {
+    const { docs, unread } = yamlDocs(text);
+    assert.deepEqual(docs, [], text);
+    assert.match(unread ?? "null", /a value inside a quoted string that a quote the value prints would end/, text);
+    assert.notEqual(unreadFile("f.yaml", text, unread, "manifest").lost, null, text);
+  }
+  // On its own line in a block mapping or list, a value that prints a quote leaves no more than a
+  // comment after it; GitHub fills in `${{ }}` after reading the YAML.
+  for (const text of [
+    `a: "{{ .Values.c }}"${nl}`, `- '{{ .Values.c }}'${nl}`, `with: { k: "\${{ secrets.X }}" }${nl}`, `"\${{ github.sha }}": x${nl}`,
+  ]) assert.equal(yamlDocs(text).unread, null, text);
+  // ERB prints what follows an open `<%` as text, and Jinja prints one inside a raw block as text: each
+  // renders the file, so it is read whole, with that tag as text. Go and Jinja render none outside a
+  // raw block.
+  for (const text of [
+    `a: "<%= ENV['C'] %> <% x${nl}  y"${nl}`,
+    `"w <%= ENV['V'] %>${nl}${hide}# <% x = 1${nl}`, `"w {{ .Values.c }}${nl}${hide}# {% raw %}{{ x {% endraw %}${nl}`,
+    `"w {{ .Values.c }}${nl}${hide}# {%- raw -%} {# x${nl}`, `"w {{ .Values.c }}${nl}${hide}# {% endraw %}{% raw %}{{ x${nl}`,
+  ]) assert.match(yamlDocs(text).unread ?? "null", /quoted string/, text);
+  for (const text of [
+    `"w {{ .Values.c }}${nl}${hide}# {{ x${nl}`, `"w {{ .Values.c }}${nl}${hide}# {% raw %}{% endraw %}{{ x${nl}`,
+    `"w {{ .Values.c }}${nl}${hide}# {% raw %} x {% endraw %} {% x${nl}`,
+  ]) assert.equal(yamlDocs(text).unread, null, text);
+  // A container's `env` may be set in a fragment with no `kind`, so for the manifest contract it is
+  // what could be held.
+  for (const text of [
+    `{{/* c */}}${nl}containers:${nl}- env:${nl}  - name: A${nl}{{- range .Values.env }}${nl}  - name: {{ .name | quote }}${nl}{{- end }}${nl}`,
+    `{{/* c */}}${nl}{{- if .Values.a }}${nl}env:${nl}- name: A${nl}{{- end }}${nl}`, `{{/* c */}}${nl}{{- if .Values.a }}${nl}envFrom:${nl}- secretRef: {}${nl}{{- end }}${nl}`,
+    `{{/* c */}}${nl}{{- if .Values.a }}${nl}? !!str env${nl}: []${nl}{{- end }}${nl}`,
+  ]) {
+    assert.match(lostCoverage(text, "env") ?? "null", /^it (names|has the key)/, text);
+    assert.equal(lostCoverage(text, "manifest"), null, text);
+  }
+  for (const key of ["env", "envFrom", "containers"]) {
+    assert.equal(lostCoverage(`{{/* c */}}${nl}{{- if .Values.a }}${nl}${key}: []${nl}{{- end }}${nl}`, "env"), "it names `env:`, `envFrom:` or `containers:`");
+  }
+  assert.equal(lostCoverage(`{{/* c */}}${nl}{{- if .Values.a }}${nl}environment: []${nl}{{- end }}${nl}`, "env"), null);
 });

@@ -153,9 +153,10 @@ export function providedEnv(files) {
     if (![".yaml", ".yml"].includes(f.ext)) continue;
     const { docs, unread: why } = yamlDocs(f.text, { maxAliasCount: 100 });
     if (why) {
-      // Only a file that could hold a manifest could supply a variable; one skipped for a valid
-      // reason (agent/yaml-docs.mjs) supplies nothing, and the Kubernetes check names it.
-      if (lostCoverage(f.text, "manifest")) unread.push({ file: f.rel, why });
+      // Only a file that could hold a manifest, or a container's `env` or `envFrom` (a fragment
+      // with no `kind`, which a chart or a Kustomize overlay puts into one), could supply a variable;
+      // one that could hold neither (agent/yaml-docs.mjs) supplies nothing.
+      if (lostCoverage(f.text, "manifest") || lostCoverage(f.text, "env")) unread.push({ file: f.rel, why });
       continue;
     }
     for (const doc of docs) {

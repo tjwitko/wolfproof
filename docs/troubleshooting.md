@@ -251,20 +251,23 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   or an assignment may print too (`<% concat(...) %>`), and so may an assignment that holds a
   second statement, a buffer (`_erbout`, `_buf`, `@output_buffer` or any instance variable), `<<`,
   a method that changes a string in place, or a call by name (`send`, `eval`). Only `<%#` is a
-  comment tag: after `<% #` the comment ends with its line, and the code after it is judged. A value
-  inside a quoted string still open at the end of the value's line is lost coverage, since a value
-  that prints the quote ends the string there and the lines after it become keys; that is read with
-  all the tags taken out, and with each engine's, a raw block's included, as Go, which has none,
-  renders them. A tag ends where Jinja and Go end it, not at a closer inside one of its strings or,
-  for Jinja, its brackets. A tag holding another kind of tag is lost coverage, since the engine that
-  reads the inner one prints it (`<% %>` holding `{{` or `{%`, any other tag holding `<%`, a
-  `{% %}` or `{# #}` holding `{{`), and so is an `{% endraw %}` inside a tag, and locals set from
-  each other in a chain too long to follow in eight passes over the file. Where Jinja may render the
-  file (it has a `{% %}` or `{# #}` tag, or no `{{ }}` tag Jinja cannot parse), every `{{ }}`
-  prints, Go's control words included: to Jinja `end`, `if` and `nil` are names it may have bound to
-  anything. Then the keys as YAML reads them, however they are spelled (`? kind`, an escaped or
-  tagged key, an alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the role
-  annotation) makes the file lost coverage, a template's read with its tags taken out, and read
+  comment tag: after `<% #` the comment ends with its line, and the code after it is judged. A quote
+  that may open no string (in a comment, `?'`, `%q{}`, a regular expression, `$'`) hides none of the
+  code after it. A value inside a quoted string is lost coverage where a quote the value prints
+  would end the string with YAML after it: the string is still open at the end of the value's line,
+  whose next lines become keys; it is a key (`"{{ .Values.k }}": v`, printing `kind": Pod #`); or it
+  is in a flow collection (`{"a": "{{ .Values.c }}"}`, printing `x", "kind": "Pod`). That is read
+  with all the tags taken out, and with each engine's, a raw block's included, as Go, which has
+  none, renders them. A tag ends where Jinja and Go end it, not at a closer inside one of its
+  strings or, for Jinja, its brackets. A tag holding another kind of tag is lost coverage, since the
+  engine that reads the inner one prints it (`<% %>` holding `{{` or `{%`, any other tag holding
+  `<%`, a `{% %}` or `{# #}` holding `{{`), and so is an `{% endraw %}` inside a tag, and locals set
+  from each other in a chain too long to follow in eight passes over the file. Where Jinja may
+  render the file (it has a `{% %}` or `{# #}` tag, or no `{{ }}` tag Jinja cannot parse), every
+  `{{ }}` prints, Go's control words included: to Jinja `end`, `if` and `nil` are names it may have
+  bound to anything. Then the keys as YAML reads them, however they are spelled (`? kind`, an
+  escaped or tagged key, an alias): a `kind` or `apiVersion` key anywhere (for the IAM check, the
+  role annotation) makes the file lost coverage, a template's read with its tags taken out, and read
   again as each engine would render it, with only its own tags taken out, since each prints the
   others' as text; Jinja also prints the tags inside a `{% raw %}` block as text. A template that
   does not parse with its tags taken out is lost coverage too, and so is one that does not parse as
@@ -303,11 +306,13 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   Nothing was missed. When every unread file is one of these, the line says so and is
   information, in factory mode too.
 
-`{{` inside a comment or a string does not make a file a template, but for a value inside a quoted
-string that runs on past the value's line, in a file with no manifest as written (nor another
-document with a `spec`), which is not read as written. A file is an ERB template when it does not parse as YAML and does with its
-`<% %>` tags taken out, as a Rails `config/database.yml` with `<% if %> … <% else %>` lines
-does.
+`{{` inside a comment or a string does not make a file a template, but for such a value inside a
+quoted string, in a file with no manifest as written (nor another document with a `spec`), which is
+not read as written. Where a tag that does not close renders all the same, the file is read with
+that tag as text: an ERB `<%`, whose text ERB prints, or a `{{` inside a `{% raw %}` block. GitHub's
+`${{ }}` is filled in after the YAML is read, so it is text. A file is an ERB template when it does
+not parse as YAML and does with its `<% %>` tags taken out, as a Rails `config/database.yml` with
+`<% if %> … <% else %>` lines does.
 
 **"Rails routing is not read for N route(s)"** — each Rails route is followed to its controller's
 `before_action` callbacks, and the routes named here are those whose answer the project's code does

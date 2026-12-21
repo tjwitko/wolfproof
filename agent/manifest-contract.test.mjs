@@ -273,4 +273,17 @@ test("only a file that was not read makes a missing variable unknown", () => {
   const config = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed, "config/database.yml": 'a:\n<% if true %>\n  b: 2\n<% end %>\n', "data/broken.yml": "a: \"x\n b: c\n" }, checkManifestContract);
   assert.equal(config.unknown, null);
   assert.deepEqual(config.missing.map((m) => m.name), ["SUPPORT_API_KEY"]);
+  // A fragment that sets a container's env, with no kind (a Helm partial, a Kustomize patch), may
+  // supply it: not known.
+  for (const fragment of [
+    "containers:\n- env:\n  - name: SUPPORT_API_KEY\n{{- range .Values.env }}\n  - name: {{ .name | quote }}\n{{- end }}\n",
+    "{{- if .Values.a }}\nenv:\n- name: SUPPORT_API_KEY\n  value: {{ .Values.u | quote }}\n{{- end }}\n",
+    "{{- if .Values.a }}\nenvFrom:\n- secretRef:\n    name: {{ .Values.s | quote }}\n{{- end }}\n",
+    "containers:\n- env:\n<% if ENV['A'] %>\n  - name: SUPPORT_API_KEY\n<% end %>\n",
+    "containers:\n- env:\n  - name: SUPPORT_API_KEY\n   bad: x\n",
+  ]) {
+    const r = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), "chart/templates/_env.yaml": fragment }, checkManifestContract);
+    assert.deepEqual(r.missing, [], fragment);
+    assert.match(r.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(SUPPORT_API_KEY\), but 1 YAML file\(s\) were not read \(chart\/templates\/_env\.yaml: /, fragment);
+  }
 });
