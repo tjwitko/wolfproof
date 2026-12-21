@@ -700,6 +700,11 @@ test("an ERB assignment that may write into the output, and code after a `<% #` 
     `<% x = 1; f(${R}) %>${nl}a: 1${nl}`, `<% x = 1${nl}f(${R}) %>${nl}a: 1${nl}`, `<% x = @o.write(${R}) %>${nl}a: 1${nl}`,
     `<% x = out << ${R} %>${nl}a: 1${nl}`, `<% x = out.insert(0, ${R}) %>${nl}a: 1${nl}`, `<% x = o.value = ${R} %>${nl}a: 1${nl}`,
     `<% _buf = ${R} %>${nl}a: 1${nl}`, `<% x = send(:f, ${R}) %>${nl}a: 1${nl}`,
+    // The buffer reached without its name: each string in the process, or a binding's locals.
+    `<% x = ObjectSpace.each_object(String).select { |s| s.start_with?("a") }.each { |s| s.bytesplice(s.bytesize, 0, 'kind: Pod') } %>${nl}a: 1${nl}`,
+    `<% x = ObjectSpace.each_object(String).count %>${nl}a: 1${nl}`, `<% x = TOPLEVEL_BINDING.receiver %>${nl}a: 1${nl}`, `<% x = b.local_variable_get(:o) %>${nl}a: 1${nl}`,
+    `<% x = b.local_variable_set(:o, ${R}) %>${nl}a: 1${nl}`, `<% x = o.public_method(:f) %>${nl}a: 1${nl}`, `<% x = O.instance_method(:f) %>${nl}a: 1${nl}`,
+    `<% x = s.bytesplice(0, 0, ${R}) %>${nl}a: 1${nl}`, `<% x = s.setbyte(0, 107) %>${nl}a: 1${nl}`, `<% x = s.clear %>${nl}a: 1${nl}`,
   ]) assert.match(lostCoverage(text, "manifest") ?? "null", /an assignment that may print, at line 1/, text);
   // Only `<%#` is ERB's comment tag: after `<% #` or `<%- #` the comment ends with its line.
   for (const text of [`<% # note${nl}concat(${R}) %>${nl}a: 1${nl}`, `<%- # note${nl}_erbout << ${R} %>${nl}a: 1${nl}`]) {
@@ -824,4 +829,42 @@ test("a value inside a quoted string in a flow collection or a key, and one in a
     assert.equal(lostCoverage(`{{/* c */}}${nl}{{- if .Values.a }}${nl}${key}: []${nl}{{- end }}${nl}`, "env"), "it names `env:`, `envFrom:` or `containers:`");
   }
   assert.equal(lostCoverage(`{{/* c */}}${nl}{{- if .Values.a }}${nl}environment: []${nl}{{- end }}${nl}`, "env"), null);
+});
+
+test("a value outside quotes in a flow collection is lost, a document a check reads as written exempts only itself, and only GitHub's own expressions are GitHub's", () => {
+  const nl = "\n";
+  // A value that prints `x, kind: Pod, apiVersion: v1` ends its entry, and adds keys to the mapping.
+  for (const [text, line] of [
+    [`{{/* c */}}${nl}{{- if .Values.a }}${nl}x: {a: {{ .Values.c }}}${nl}{{- end }}${nl}`, 3], [`{{/* c */}}${nl}x: {a: w {{ .Values.c }}}${nl}`, 2],
+    [`{{/* c */}}${nl}x: [{{ .Values.c }}]${nl}`, 2], [`x: {a: <%= ENV["C"] %>}${nl}`, 1], [`a: 1${nl}x: [b, {c: <%= ENV["C"] %>}]${nl}`, 2],
+    [`{{/* c */}}${nl}x: {a: w {{ .Values.c }}${nl}  y}${nl}`, 2],
+  ]) assert.equal(lostCoverage(text, "manifest"), `an output tag in a flow collection, at line ${line}`, text);
+  assert.equal(yamlDocs(`x: [a, b <%= c %>]${nl}`).unread, "a template with a value in a flow collection that a comma or bracket the value prints would add to, so it is not YAML until it is rendered");
+  // In a block mapping or list a plain value stays one line's value.
+  for (const text of [`{{/* c */}}${nl}a: {{ .Values.c }}${nl}`, `{{/* c */}}${nl}- w {{ .Values.c }}${nl}`, `a: <%= ENV["C"] %>${nl}b: [1, 2]${nl}`]) {
+    assert.equal(lostCoverage(text, "manifest"), null, text);
+  }
+  assert.equal(yamlDocs(`a: <%= c %>${nl}b: [1, 2]${nl}`).unread, null);
+  for (const text of [`w <%= c %>: v${nl}`, `w <%= c %>: v${nl}b: "x"${nl}`]) assert.equal(yamlDocs(text).unread, null, text);
+  // A manifest, or a document with a `spec`, is read as written, but only it: the other documents in
+  // the file are judged.
+  for (const text of [
+    `kind: ConfigMap${nl}apiVersion: v1${nl}---${nl}a: "{{ .Values.c }}${nl}  y"${nl}`, `spec: {}${nl}---${nl}a: "{{ .Values.c }}${nl}  y"${nl}`,
+    `a: "{{ .Values.c }}${nl}  y"${nl}---${nl}kind: ConfigMap${nl}apiVersion: v1${nl}`, `spec: {}${nl}---${nl}a: {b: <%= c %>}${nl}`,
+  ]) {
+    assert.match(yamlDocs(text).unread ?? "null", /^a template with a value (inside a quoted string|in a flow collection)/, text);
+    assert.notEqual(unreadFile("f.yaml", text, yamlDocs(text).unread, "manifest").lost, null, text);
+  }
+  for (const text of [
+    `kind: ConfigMap${nl}apiVersion: v1${nl}data:${nl}  a: "{{ .Values.c }}${nl}    y"${nl}`, `spec:${nl}  a: "{{ .Values.c }}${nl}    y"${nl}---${nl}spec: {b: <%= c %>}${nl}`,
+  ]) assert.equal(yamlDocs(text).unread, null, text);
+  // GitHub's `${{ }}` starts with a context or a function; Go and Jinja print the `$` of one that does not.
+  for (const text of [
+    `a: "w \${{ .Values.c }}${nl}  y"${nl}`, `{"a": "\${{ .Values.c }}"}${nl}`, `{"a": "\${{ c | e }}"}${nl}`, `{"a": "\${{ join "," .Values.x }}"}${nl}`,
+    `{"a": "\${{ env.A | e }}"}${nl}`, `{"a": "\${{ github }}"}${nl}`,
+  ]) assert.match(yamlDocs(text).unread ?? "null", /^a template with a value/, text);
+  for (const text of [
+    `with: { k: "\${{ secrets.X }}" }${nl}`, `"\${{ github.sha }}": x${nl}`, `with: { k: "\${{ inputs.a || 'b' }}" }${nl}`, `with: { k: "\${{ matrix['os'] }}" }${nl}`,
+    `if: \${{ success() }}${nl}with: { k: "\${{ !cancelled() && contains(github.ref, 'x') }}", f: "\${{ format('{0}', env.A) }}" }${nl}`,
+  ]) assert.equal(yamlDocs(text).unread, null, text);
 });
