@@ -34,6 +34,7 @@ import { parseAllDocuments, visit, isMap, isAlias, isScalar } from "yaml";
 
 const TEMPLATE_WHY = "a Helm or Go template, which is not a manifest until it is rendered";
 const ERB_WHY = "an ERB template, which is not YAML until it is rendered";
+const QUOTED_WHY = "a template with a value inside a quoted string that runs on past its line, which is not YAML until it is rendered";
 
 // `{{ x }}` where YAML expects a node is a flow mapping whose key is a flow mapping, the two opening
 // braces adjacent. `{ {a: 1}: 2 }` is legal YAML and not a template, hence the adjacency; `{{a: 1}: 2}`
@@ -119,7 +120,17 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
     }
     docs.push(obj);
   }
+  // A value inside a quoted string that runs on past the value's line: read as written, the lines
+  // after it are text in the string; rendered, a value that prints the quote ends the string there.
+  // Not where a check reads a document as written (a manifest, or one with a `spec`): that is read
+  // as before.
+  if (!docs.some((d) => (d?.kind && d?.apiVersion) || d?.spec) && valueInOpenQuote(text)) return { docs: [], unread: QUOTED_WHY };
   return { docs, unread: null };
+}
+// A tag that does not close no engine renders.
+function valueInOpenQuote(text) {
+  const { tags } = readTags(text);
+  return !tags.some((t) => t.unclosed) && openValue(text, tags) !== null;
 }
 
 // --- lost coverage or a valid skip ------------------------------------------------------------------
@@ -702,6 +713,20 @@ export function lostCoverage(text, wants) {
     if (read.key) return `it has the key \`${read.key}\` as ${engine.name} renders it`;
     if (!read.parses && own.some((t) => !t.output && !t.edge)) return `as ${engine.name} renders it, it does not parse, so what it renders is not known`;
   }
+  const open = openValue(text, tags);
+  return open && `an output tag inside a quoted string still open at the end of its line, at line ${lineNo(text, open.tag.at)}`;
+}
+// The first value inside a quoted string still open at the end of the value's line, in the file read
+// with its tags all taken out or with each engine's: one that prints the quote closes the string
+// there, and the lines after it, read as text inside it, are read as YAML. A raw block's tags are
+// taken out too, as Go, which has none, renders them.
+function openValue(text, tags) {
+  if (!tags.some((t) => t.output)) return null;
+  for (const own of [tags, ...ENGINES.map((engine) => tags.filter((t) => engine.reads.includes(t.kind)))]) {
+    const marks = [];
+    const { open } = keysIn(withoutTags(text, own, marks), [], marks);
+    if (open) return open;
+  }
   return null;
 }
 const ENGINES = [
@@ -710,12 +735,17 @@ const ENGINES = [
 ];
 
 // The text with each template tag taken out: an output tag, which by now stands for a value, as a
-// word; a control tag as nothing, line breaks inside it included, as it renders.
-function withoutTags(text, tags) {
+// word; a control tag as nothing, line breaks inside it included, as it renders. Where each value's
+// word is goes in `marks`, with its tag.
+function withoutTags(text, tags, marks = []) {
   let bare = "";
   let from = 0;
   for (const t of tags) {
-    bare += text.slice(from, t.at) + (t.output ? "tag" : "");
+    bare += text.slice(from, t.at);
+    if (t.output) {
+      marks.push({ at: bare.length, tag: t });
+      bare += "tag";
+    }
     from = t.end;
   }
   return bare + text.slice(from);
@@ -723,13 +753,23 @@ function withoutTags(text, tags) {
 
 // The first of `names` that is a mapping key anywhere in the text's documents, salvaged ones
 // included (a key twice allowed, as an `<% if %>`'s branches set one each), aliases resolved; and
-// whether every document parsed.
-function keysIn(text, names) {
+// whether every document parsed. With `marks`, in order, also the first value (see withoutTags) in a
+// quoted string that runs on past the end of the value's line.
+function keysIn(text, names, marks = []) {
   // No error messages: building each one's line and column made a line of many errors quadratic.
   const docs = parseAllDocuments(text, { uniqueKeys: false, prettyErrors: false });
   let key = null;
+  let open = null;
+  const breaks = marks.length ? [...text.matchAll(/\n/g)].map((m) => m.index) : [];
   for (const doc of docs) {
     visit(doc, {
+      Scalar(_, node) {
+        if (open || (node.type !== "QUOTE_DOUBLE" && node.type !== "QUOTE_SINGLE")) return undefined;
+        const [start, end] = node.range;
+        const mark = marks[firstAtOrAfter(marks, start, (m) => m.at)];
+        if (mark && breaks[firstAtOrAfter(breaks, mark.at, (b) => b)] < end) open = mark;
+        return undefined;
+      },
       Pair(_, pair) {
         const k = isAlias(pair.key) ? pair.key.resolve(doc) : pair.key;
         if (!isScalar(k) || !names.includes(String(k.value))) return undefined;
@@ -739,7 +779,19 @@ function keysIn(text, names) {
     });
     if (key) break;
   }
-  return { key, parses: docs.every((d) => !d.errors?.length) };
+  return { key, parses: docs.every((d) => !d.errors?.length), open };
+}
+
+// The index of the first item whose `at` is at or after `at`, in a list sorted by it; its length if none.
+function firstAtOrAfter(list, at, of) {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (of(list[mid]) < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /**

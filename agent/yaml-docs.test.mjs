@@ -711,3 +711,54 @@ test("an ERB assignment that may write into the output, and code after a `<% #` 
     `<% if ENV["A"] %>${nl}a: 1${nl}<% # note${nl}end %>${nl}`,
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
+
+test("a value inside a quoted string still open at the end of its line is lost coverage, and a file read as written with one is unread", () => {
+  const nl = "\n", hide = `!!str kind: Pod${nl}!!str apiVersion: v1${nl}# "${nl}`;
+  const open = /an output tag inside a quoted string still open at the end of its line, at line (\d+)/;
+  // A value that prints the quote (`x": 1`) ends the string there, and the lines after it are keys.
+  for (const [text, line] of [
+    [`{{/* c */}}${nl}{{- if .Values.a }}${nl}"{{ .Values.c }}${nl}${hide}{{- end }}${nl}`, 3],
+    [`{% if m %}${nl}"{{ c | quote }}${nl}${hide}{% endif %}${nl}`, 2],
+    [`{% if m %}${nl}'{{ c | quote }}${nl}!!str kind: Pod${nl}!!str apiVersion: v1${nl}# '${nl}{% endif %}${nl}`, 2],
+    [`{{/* c */}}${nl}a:${nl}  "x${nl}  w {{ .Values.c }}${nl}  y"${nl}`, 4],
+    [`"{{ .Values.c }}${nl}${hide}`, 1],
+  ]) assert.equal(open.exec(lostCoverage(text, "manifest") ?? "null")?.[1], String(line), text);
+  // Only with ERB's tags taken out: with Jinja's comment taken out too, the string ends on the value's
+  // line. And only with Jinja's: Go renders the value a raw block holds, and an ERB comment as text.
+  const erb = `"<%= ENV['V'] %>{#${nl}!!str kind: Pod${nl}!!str apiVersion: v1${nl}# #}"${nl}`;
+  const go = `# {% raw %}${nl}'w {{ .Values.c }}<%#${nl}!!str kind: Pod${nl}!!str apiVersion: v1${nl}# %>'${nl}# {% endraw %}${nl}`;
+  assert.equal(open.exec(lostCoverage(erb, "manifest") ?? "null")?.[1], "1");
+  assert.equal(open.exec(lostCoverage(go, "manifest") ?? "null")?.[1], "2");
+  // And only with all the tags taken out: each engine's reading ends the string at a quote the other's
+  // tag holds.
+  assert.equal(open.exec(lostCoverage(`a: "w <%= '"' %> {{ '"' }}${nl}  z"${nl}`, "manifest") ?? "null")?.[1], "1");
+  // Read as written, each is a string: so it is not read, and is lost coverage.
+  for (const text of [`"{{ .Values.c }}${nl}${hide}`, erb, go]) {
+    const { docs, unread } = yamlDocs(text);
+    assert.deepEqual(docs, []);
+    assert.match(unread ?? "null", /a value inside a quoted string that runs on past its line/);
+    assert.match(unreadFile("f.yaml", text, unread, "manifest").lost ?? "null", open);
+  }
+  for (const text of [
+    `{{/* c */}}${nl}{{- if .Values.a }}${nl}a: "{{ .Values.c }}"${nl}{{- end }}${nl}`, `{{/* c */}}${nl}a: "x${nl}  y"${nl}b: {{ .Values.c }}${nl}`,
+    `{{/* c */}}${nl}a: "x${nl}  {{ .Values.c }} y"${nl}`, `{{/* c */}}${nl}a: |${nl}  "{{ .Values.c }}${nl}  y${nl}`, `a: 'x {{ c | int }}'${nl}`,
+  ]) assert.equal(lostCoverage(text, "manifest"), null, text);
+  // The first of two such values is named.
+  assert.equal(open.exec(lostCoverage(`a: "w {{ .Values.c }}${nl}  y"${nl}b: "w {{ .Values.d }}${nl}  y"${nl}`, "manifest") ?? "null")?.[1], "1");
+  // A tag found hidden there is no reason to read the file as written.
+  assert.match(yamlDocs(`a: "w {{ .Values.c }} {# <% x %> #}${nl}  y"${nl}`).unread ?? "null", /quoted string/);
+  // Closed on its line, or with no value in it, a quoted string is read as written, and so is a
+  // document a check reads as written (a manifest, or one with a `spec`), whatever its strings hold.
+  assert.equal(yamlDocs(`spec:${nl}  a: "w {{ .Values.c }}${nl}    y"${nl}`).unread, null);
+  assert.deepEqual(yamlDocs(`kind: ConfigMap${nl}apiVersion: v1${nl}data:${nl}  a: "w {{ .Values.c }}${nl}    y"${nl}`), {
+    docs: [{ kind: "ConfigMap", apiVersion: "v1", data: { a: "w {{ .Values.c }} y" } }], unread: null,
+  });
+  assert.match(yamlDocs(`kind: ConfigMap${nl}data:${nl}  a: "w {{ .Values.c }}${nl}    y"${nl}`).unread ?? "null", /quoted string/);
+  assert.match(yamlDocs(`apiVersion: v1${nl}data:${nl}  a: "w {{ .Values.c }}${nl}    y"${nl}`).unread ?? "null", /quoted string/);
+  for (const text of [
+    `run: "echo \${{ github.sha }}"${nl}`, `a: "x${nl}  \${{ github.sha }} y"${nl}`, `a: "x${nl}  y"${nl}`, `a: "{{ x"${nl}`,
+    `a: x {{ .Values.c }}${nl}b: "x${nl}  y"${nl}`, `a: "w {{ .Values.c }}${nl}  y"${nl}b: '{{ x'${nl}`,
+  ]) {
+    assert.equal(yamlDocs(text).unread, null, text);
+  }
+});

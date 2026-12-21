@@ -1428,7 +1428,10 @@ Listed so that a clean verdict is read for what it is.
   value or a list item is not a manifest yet, so the three checks that read manifests skip it and
   say so. Render it (`helm template`) and run the gate over the output; the workload-identity
   control reads templates as it always did. A template whose every expression is quoted parses as a
-  manifest holding those strings, and is read as one.
+  manifest holding those strings, and is read as one; one with no manifest as written (nor another
+  document with a `spec`), but a value inside a quoted string that runs on past the value's line,
+  is skipped and named, since a value that prints the quote ends the string and the lines after it
+  become keys.
   An ERB file that is not YAML until it is rendered, as a Rails `config/database.yml` with `<% if %>`
   lines is not, is skipped the same way and named as an ERB template; render it with `erb`. A
   skipped file whose text holds no manifest, and none of whose tags could write one, is named as

@@ -2213,9 +2213,11 @@ IAM check the IRSA role annotation) or one of its template tags could write it w
 output tag where a key goes, alone on its line or over several lines, a tag that does not close,
 a value whose tag is not one of the shapes known to print one line, as
 `{{ toYaml .Values.pod | nindent 4 }}`, `{{ toJson .Values.manifest }}` and
-`<%= File.read(path) %>` are not, or an ERB control tag that is not a condition, an `end` or an
-assignment), or, read as YAML with its tags taken out, it has a `kind` or
-`apiVersion` key (the role annotation, for the IAM check) or does not parse; it blocks in factory mode as before, under the same ids (`k8s-yaml-unread`,
+`<%= File.read(path) %>` are not, a value inside a quoted string still open at the end of the
+value's line, an ERB control tag that is not a condition, an `end` or an assignment, or an
+assignment that may write into the output), or, read as YAML with its tags taken out, it has a
+`kind` or `apiVersion` key (the role annotation, for the IAM check) or does not parse; it blocks
+in factory mode as before, under the same ids (`k8s-yaml-unread`,
 `k8s-none-read`, `iam-yaml-unread`), so a policy naming them is unchanged. One that holds none and
 could write none, a Rails `config/database.yml` say, is **skipped for a valid reason**: when every
 unread file is one, the line says nothing was missed and is information (`k8s-yaml-skipped`,
@@ -2224,7 +2226,11 @@ unread file is one, the line says nothing was missed and is information (`k8s-ya
 manifest sets is reported missing, and blocks, when the only unread files hold none. The exit code
 outside factory mode does not move. On the calibration projects, all 3 unread files are skipped for
 a valid reason (Mastodon's `config/email.yml`, RailsGoat's `config/database.yml`, a juice-shop data
-file that does not parse), and none may hold a manifest.
+file that does not parse), and none may hold a manifest. A file with no manifest as written (nor
+another document with a `spec`), but a template value inside a quoted string that runs on past
+the value's line, is no longer read as that string: it is named as not read, and may hold a
+manifest, since a value that prints the quote ends the string there and the lines after it become
+keys. A manifest as written is read as before. No calibration file is one.
 
 **After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
 checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is
