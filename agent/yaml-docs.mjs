@@ -210,7 +210,8 @@ const JINJA_CONTROL = /^(?:if|elif|else|endif|for|endfor|set|endset|macro|endmac
 
 /**
  * The template tags in the text: { at, end, output } each, or { at, unclosed: true } for one that
- * does not close (the scan stops there). `{{ }}`, `{% %}`, `{# #}` and ERB's `<% %>`; `<%%` is a
+ * does not close, or an ERB tag holding `%%>`, which renderers may end apart (`split`; the scan
+ * stops there). `{{ }}`, `{% %}`, `{# #}` and ERB's `<% %>`; `<%%` is a
  * literal `<%`. One pass, each tag found with indexOf.
  */
 function templateTags(text) {
@@ -223,6 +224,9 @@ function templateTags(text) {
     const closer = { "{{": "}}", "{%": "%}", "{#": "#}", "<%": "%>" }[m[0]];
     const close = m[0] === "{{" || m[0] === "{%" ? tagClose(text, at + 2, closer, seen) : text.indexOf(closer, at + 2);
     if (close === -1) { out.push({ at, unclosed: true }); break; }
+    // Inside an ERB tag `%%>` is a literal `%>` to ERB, which reads on to the next `%>`, and the end of
+    // the tag to a scanner that takes the first `%>`: where it ends is not known, so the scan stops.
+    if (m[0] === "<%" && text[close - 1] === "%") { out.push({ at, unclosed: true, split: true }); break; }
     const end = close + 2;
     const inner = text.slice(at + 2, close).replace(/^[-=~+]?/, (c) => (m[0] === "<%" ? c : "")).trim();
     let output;
@@ -341,6 +345,7 @@ function tagCouldWriteKey(text, tags, go) {
   // Tags come in order, so those on one line are a run of them: each line is built once.
   for (let i = 0; i < tags.length; ) {
     const first = tags[i];
+    if (first.split) return `an ERB tag holding \`%%>\`, which ERB reads as \`%>\` and not the tag's end, at line ${lineNo(text, first.at)}`;
     if (first.unclosed) return `a tag that does not close, at line ${lineNo(text, first.at)}`;
     const start = text.lastIndexOf("\n", first.at - 1) + 1;
     let stop = text.indexOf("\n", first.end);
@@ -775,7 +780,7 @@ function openValue(text, tags, markable = () => true) {
 //          a filter binds tighter than an operator, so `a ~ b | int` prints `a` as it is.
 const RB_RAND = /^Random\s*\.\s*rand\s*\(\s*-?\d+(?:\s*\.\.\.?\s*-?\d+)?\s*\)$/;
 const RB_STR = String.raw`(?:"[^"#\\]*"|'[^'\\]*')`;
-const RB_TO_I = new RegExp(String.raw`^ENV\s*(?:\[\s*${RB_STR}\s*\]|\.fetch\s*\(\s*${RB_STR}(?:\s*,\s*(?:${RB_STR}|\d+))?\s*\))\s*&?\.to_i$`);
+const RB_TO_I = new RegExp(String.raw`^ENV\s*(?:\[\s*${RB_STR}\s*\]|\.fetch\s*\(\s*${RB_STR}(?:\s*,\s*(?:${RB_STR}|\d+))?\s*\))\s*\.to_i$`);
 function printsNumber(text, t) {
   // A raw block's tag Jinja prints as the text it is. (Only a `{{ }}` or `<%= %>` value reaches here:
   // another is lost by now.)

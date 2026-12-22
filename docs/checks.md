@@ -705,8 +705,9 @@ a near miss for a real one; a YAML file none of the three read — a Helm or Go 
 template, or one that does not parse — named by file, as one that may hold what the check reads
 (its text names a manifest, `kind:` and `apiVersion:`, or for the IAM check the IRSA role
 annotation; or one of its template tags could write one: an output tag where a key goes, alone on
-its line, over several lines, a tag that does not close, a value whose tag is not one of the shapes
-known to print one line, which `docs/troubleshooting.md` lists (an ENV read, a variable path, a local
+its line, over several lines, a tag that does not close or an ERB tag holding `%%>`, a value
+whose tag is not one of the shapes known to print one line, which `docs/troubleshooting.md` lists
+(an ENV read, a variable path, a local
 assigned from one, a literal, a comparison, a filter or method that keeps a scalar), or an ERB control
 tag that is not a condition, an `end` or an assignment, or an assignment of anything else; or, read
 as YAML with its tags taken

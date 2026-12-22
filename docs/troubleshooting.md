@@ -269,7 +269,8 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   prints only a number, which prints no colon. That is read with all the tags taken out, and with
   each engine's, a raw block's included, as Go, which has none, renders them. A
   tag ends where Jinja and Go end it, not at a closer inside one of its strings or, for Jinja, its
-  brackets. A tag holding another kind of tag is lost coverage, since the engine that reads the
+  brackets. An ERB tag holding `%%>` is lost coverage, since ERB reads that as `%>` and reads on to
+  the next. A tag holding another kind of tag is lost coverage, since the engine that reads the
   inner one prints it (`<% %>` holding `{{` or `{%`, any other tag holding `<%`, a `{% %}` or
   `{# #}` holding `{{`), and so is an `{% endraw %}` inside a tag, and locals set from each other in
   a chain too long to follow in eight passes over the file. Where Jinja may render the file (it has

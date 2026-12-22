@@ -2210,8 +2210,8 @@ tags either keeps the parser's message.
 lines naming YAML files the manifest checks did not read now lead with two counts and sort each
 file. One **may hold** what the check reads when its text names it (`kind:` and `apiVersion:`; for
 the IAM check the IRSA role annotation) or one of its template tags could write it when rendered (an
-output tag where a key goes, alone on its line or over several lines, a tag that does not close, a
-value whose tag is not one of the shapes known to print one line, as
+output tag where a key goes, alone on its line or over several lines, a tag that does not close or
+an ERB tag holding `%%>`, a value whose tag is not one of the shapes known to print one line, as
 `{{ toYaml .Values.pod | nindent 4 }}`, `{{ toJson .Values.manifest }}` and `<%= File.read(path) %>`
 are not, a value inside a quoted string a quote it prints would end with YAML after it (the string
 runs on past the value's line, is a key or is in a flow collection), a value outside quotes in a

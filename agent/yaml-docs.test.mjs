@@ -579,6 +579,26 @@ test("a function name given an argument is Go's only in a file Jinja cannot rend
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
 });
 
+// ERB reads `%%>` inside a tag as `%>` and reads on: in the first case the comment ends with
+// its line and the call after it prints a manifest, which a scan ending the tag at the first `%>` reads
+// as a list item.
+test("an ERB tag holding `%%>` is lost coverage, wherever it is; `%%>` outside a tag is text", () => {
+  const nl = "\n";
+  const why = (line) => `an ERB tag holding \`%%>\`, which ERB reads as \`%>\` and not the tag's end, at line ${line}`;
+  for (const [text, line] of [
+    [`<% # note %%>${nl}- _erbout.<<("kind\\x3a Pod\\napiVersion\\x3a v1\\n") %>${nl}`, 1],
+    [`<%# a %> <% # note %%>${nl}- _erbout.<<("kind\\x3a Pod\\napiVersion\\x3a v1\\n") %>${nl}`, 1],
+    [`a: 1${nl}<%# c %%>${nl}b: 2 %>${nl}`, 2], [`a: <%= "x %%> y" %>${nl}`, 1], [`a: <%=%%>${nl}`, 1],
+  ]) {
+    assert.equal(lostCoverage(text, "manifest"), why(line), text);
+    assert.notEqual(unreadFile("f.yml", text, yamlDocs(text).unread ?? "x", "manifest").lost, null, text);
+  }
+  for (const text of [`<%% x %%>${nl}a: 1${nl}`, `a: 1 %%>${nl}`, `a: <%= ENV["P"] %>%%>${nl}`, `<% if ENV["A"] %>${nl}a: "100%"${nl}<% end %>${nl}`,
+    `{# 100%#}${nl}a: 1${nl}`]) {
+    assert.equal(lostCoverage(text, "manifest"), null, text);
+  }
+});
+
 // Round seven: a tag ends where Jinja's and Go's lexers end it, a tag of one engine may hold another's,
 // and a chain of locals is followed only so far.
 test("a closer in a string or a bracket does not end a tag, and a tag holding another kind of tag is lost coverage", () => {
@@ -901,7 +921,7 @@ test("a value that prints only a number is no value a quote or comma could come 
   assert.match(yamlDocs(`a: "<%= Random.rand(5) %>${nl}  b"${nl}`).unread, /^a template with a value inside a quoted string/);
   for (const text of [
     sidekiq, `a: [<%= Random.rand(5) %>]${nl}`, `a: [<%= Random.rand(-5...60) %>]${nl}`, `a: [<%= Random.rand( 1 .. 2 ) %>]${nl}`, `a: [<%= Random.rand(-60..-5) %>]${nl}`, `a: [<%== Random.rand(5) -%>]${nl}`,
-    `a: [<%= ENV["X"].to_i %>]${nl}`, `a: [<%= ENV.fetch("X", 5).to_i %>]${nl}`, `a: [<%= ENV.fetch('X', "5")&.to_i %>]${nl}`,
+    `a: [<%= ENV["X"].to_i %>]${nl}`, `a: [<%= ENV.fetch("X", 5).to_i %>]${nl}`, `a: [<%= ENV.fetch('X', "5") .to_i %>]${nl}`,
     `a: [<%= ENV.fetch("X", 'y') .to_i %>]${nl}`, `a: [<%= ENV.fetch("X").to_i %>]${nl}`, `a: [<%= ENV [ 'X' ] .to_i %>]${nl}`,
     `{{/* c */}}${nl}a: [{{ .Values.c | int }}]${nl}`, `a: ['{{ c | int }}', b]${nl}`, `a: ['{{ (c ~ d) | int }}', b]${nl}`, `a: ['{{ c[0] | int }}', b]${nl}`,
     `{{/* c */}}${nl}a: ['{{ .Values.b | default "'" | int }}']${nl}`, `{{/* c */}}${nl}a: [{{- .Values.c | int -}}]${nl}`,
@@ -916,7 +936,7 @@ test("a value that prints only a number is no value a quote or comma could come 
   // Anything else, or more than the shape, is a value as before.
   for (const text of [
     `a: [<%= ENV["X"] %>]${nl}`, `a: [<%= ENV["X"].to_i.to_s + ENV["Y"] %>]${nl}`, `a: [<%= ENV["X"].to_i + 1 %>]${nl}`, `a: [<%= ENV.fetch("X") { 5 }.to_i %>]${nl}`,
-    `a: [<%= ENV.fetch("X", 5, 6).to_i %>]${nl}`, `a: [<%= ENV.fetch("X", "#{5}").to_i %>]${nl}`, `a: [<%= ENV.fetch("X", 5).to_s %>]${nl}`, `a: [<%= ENV["X"]&.to_i.to_s %>]${nl}`,
+    `a: [<%= ENV.fetch("X", 5, 6).to_i %>]${nl}`, `a: [<%= ENV.fetch("X", "#{5}").to_i %>]${nl}`, `a: [<%= ENV.fetch("X", 5).to_s %>]${nl}`, `a: [<%= ENV["X"]&.to_i.to_s %>]${nl}`, `a: [<%= ENV["X"]&.to_i %>]${nl}`,
     `a: [<%= ENV.fetch("X", 5.5).to_i %>]${nl}`, `a: [<%= ENV["C"] ? ENV["Y"] : ENV["X"].to_i %>]${nl}`,
   ]) assert.equal(lost(text), "an output tag in a flow collection, at line 1", text);
   for (const text of [
@@ -954,7 +974,7 @@ test("a value outside quotes in a key, or where a key could start, is lost when 
   // Read as written such a file holds the key as written, not as rendered.
   const why = "a template with a value in a key, or where a colon the value prints would start one, so it is not YAML until it is rendered";
   for (const text of [`kind<%= ENV["C"] %>${nl}apiVersion<%= ENV["D"] %>${nl}`, `kind{{ c }}: x${nl}`, `<%= Rails.env %>:${nl}  a: 1${nl}`, `a:${nl}- <%= c %>${nl}`,
-    `kind<%= ENV["C"].to_i %>: x${nl}apiVersion<%= c %>: y${nl}`]) {
+    `kind<%= ENV["C"].to_i %>: x${nl}apiVersion<%= c %>: y${nl}`, `kind<%= ENV["C"]&.to_i %>: Pod${nl}apiVersion<%= ENV["D"]&.to_i %>: v1${nl}`]) {
     assert.equal(yamlDocs(text).unread, why, text);
     assert.notEqual(unreadFile("f.yaml", text, why, "manifest").lost, null, text);
   }
