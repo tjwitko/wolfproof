@@ -132,7 +132,7 @@ const ROLE_NAME_FROM_ARN = /:role\/(.+)$/;
 export function irsaAnnotatedRoles(projectDir, unread = []) {
   const out = [];
   for (const f of walkFiles(projectDir, [".yaml", ".yml"])) {
-    const { docs, unread: why } = yamlDocs(f.text);
+    const { docs, unread: why } = yamlDocs(f.text, { file: f.rel });
     if (why) {
       unread.push(unreadFile(f.rel, f.text, why, "irsa"));
       continue;

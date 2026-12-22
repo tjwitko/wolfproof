@@ -839,10 +839,12 @@ test("a value inside a quoted string in a flow collection or a key, and one in a
     assert.notEqual(unreadFile("f.yaml", text, unread, "manifest").lost, null, text);
   }
   // On its own line in a block mapping or list, a value that prints a quote leaves no more than a
-  // comment after it; GitHub fills in `${{ }}` after reading the YAML.
-  for (const text of [
-    `a: "{{ .Values.c }}"${nl}`, `- '{{ .Values.c }}'${nl}`, `with: { k: "\${{ secrets.X }}" }${nl}`, `"\${{ github.sha }}": x${nl}`,
-  ]) assert.equal(yamlDocs(text).unread, null, text);
+  // comment after it; in a file GitHub reads, GitHub fills in `${{ }}` after reading the YAML.
+  for (const text of [`a: "{{ .Values.c }}"${nl}`, `- '{{ .Values.c }}'${nl}`]) assert.equal(yamlDocs(text).unread, null, text);
+  for (const text of [`with: { k: "\${{ secrets.X }}" }${nl}`, `"\${{ github.sha }}": x${nl}`]) {
+    assert.equal(yamlDocs(text, { file: ".github/workflows/ci.yml" }).unread, null, text);
+    assert.match(yamlDocs(text).unread ?? "null", /^a template with a value/, text);
+  }
   // ERB prints what follows an open `<%` as text, and Jinja prints one inside a raw block as text: each
   // renders the file, so it is read whole, with that tag as text. Go and Jinja render none outside a
   // raw block.
@@ -898,15 +900,59 @@ test("a value outside quotes in a flow collection is lost, a document a check re
   for (const text of [
     `kind: ConfigMap${nl}apiVersion: v1${nl}data:${nl}  a: "{{ .Values.c }}${nl}    y"${nl}`, `spec:${nl}  a: "{{ .Values.c }}${nl}    y"${nl}---${nl}spec: {b: <%= c %>}${nl}`,
   ]) assert.equal(yamlDocs(text).unread, null, text);
-  // GitHub's `${{ }}` starts with a context or a function; Go and Jinja print the `$` of one that does not.
+  // GitHub's `${{ }}` starts with a context or a function; Go and Jinja print the `$` of one that does
+  // not, in a workflow too.
+  const workflow = { file: ".github/workflows/ci.yml" };
   for (const text of [
     `a: "w \${{ .Values.c }}${nl}  y"${nl}`, `{"a": "\${{ .Values.c }}"}${nl}`, `{"a": "\${{ c | e }}"}${nl}`, `{"a": "\${{ join "," .Values.x }}"}${nl}`,
     `{"a": "\${{ env.A | e }}"}${nl}`, `{"a": "\${{ github }}"}${nl}`,
-  ]) assert.match(yamlDocs(text).unread ?? "null", /^a template with a value/, text);
+  ]) {
+    assert.match(yamlDocs(text).unread ?? "null", /^a template with a value/, text);
+    assert.match(yamlDocs(text, workflow).unread ?? "null", /^a template with a value/, text);
+  }
   for (const text of [
     `with: { k: "\${{ secrets.X }}" }${nl}`, `"\${{ github.sha }}": x${nl}`, `with: { k: "\${{ inputs.a || 'b' }}" }${nl}`, `with: { k: "\${{ matrix['os'] }}" }${nl}`,
     `if: \${{ success() }}${nl}with: { k: "\${{ !cancelled() && contains(github.ref, 'x') }}", f: "\${{ format('{0}', env.A) }}" }${nl}`,
-  ]) assert.equal(yamlDocs(text).unread, null, text);
+  ]) {
+    assert.equal(yamlDocs(text, workflow).unread, null, text);
+    assert.match(yamlDocs(text).unread ?? "null", /^a template with a value/, text);
+  }
+});
+
+// GitHub fills in `${{ }}` only in what it reads: a workflow, an action, or a file shaped as a workflow.
+// In a Jinja or Ansible template `${{ vars.d }}` prints `$` and the value, which may close the quote it
+// stands in and add keys.
+test("`${{ }}` is GitHub's only in a file GitHub reads; elsewhere it is a value like any other", () => {
+  const nl = "\n";
+  const texts = [`a: {k: "\${{ env.c }}"}${nl}`, `a: "\${{ vars.d }}${nl}  b"${nl}`, `with: { k: "\${{ inputs.a || 'b' }}" }${nl}`];
+  const github = [".github/workflows/ci.yml", ".github/workflows/sub/ci.yaml", ".github/actions/setup/action.yml", ".github\\workflows\\ci.yml"];
+  const other = ["", "deploy/vars.yml", "templates/.github/workflows/ci.yml", ".github/ISSUE_TEMPLATE/bug.yml", ".github/dependabot.yml", ".githubx/workflows/ci.yml", "github/workflows/ci.yml"];
+  for (const text of texts) {
+    for (const file of github) assert.equal(yamlDocs(text, { file }).unread, null, `${file}: ${text}`);
+    for (const file of other) {
+      const { unread } = yamlDocs(text, { file });
+      assert.match(unread ?? "null", /^a template with a value (inside a quoted string|in a flow collection)/, `${file}: ${text}`);
+      assert.notEqual(unreadFile(file, text, unread, "manifest").lost, null, `${file}: ${text}`);
+      assert.notEqual(unreadFile(file, text, unread, "irsa").lost, null, `${file}: ${text}`);
+    }
+    // A file shaped as a workflow, with `on:` and `jobs:` at the top level, wherever it is.
+    for (const head of [`on: push${nl}jobs:${nl}  b: 1${nl}`, `"on": push${nl}'jobs' :${nl}  b: 1${nl}`]) {
+      assert.equal(yamlDocs(head + text, { file: "testdata/w.yml" }).unread, null, head + text);
+    }
+    for (const head of [`on: push${nl}`, `jobs:${nl}  b: 1${nl}`, `x:${nl}  on: push${nl}  jobs: 1${nl}`, `# on: push${nl}# jobs: 1${nl}`, `onx: push${nl}jobsy: 1${nl}`]) {
+      assert.match(yamlDocs(head + text, { file: "testdata/w.yml" }).unread ?? "null", /^a template with a value/, head + text);
+    }
+  }
+  // A number-only value where a key could start is set aside and the file judged again: GitHub's
+  // `${{ }}` is text in that reading too.
+  for (const text of [`- kind<%= ENV["C"].to_i %>: x${nl}- with: { k: "\${{ secrets.X }}" }${nl}`, `steps:${nl}  - kind{{ .Values.c | int }}: x${nl}  - with: { k: "\${{ secrets.X }}" }${nl}`]) {
+    assert.equal(yamlDocs(text, { file: ".github/workflows/ci.yml" }).unread, null, text);
+    assert.match(yamlDocs(text).unread ?? "null", /^a template with a value inside a quoted string/, text);
+  }
+  // A workflow's own `${{ github.sha }}`, in a command or a plain scalar, is read where it is.
+  for (const text of [`steps:${nl}  - run: echo "\${{ github.sha }}"${nl}`, `steps:${nl}  - with:${nl}      ref: \${{ github.sha }}${nl}`]) {
+    for (const file of [...github, ...other]) assert.equal(yamlDocs(text, { file }).unread, null, `${file}: ${text}`);
+  }
 });
 
 test("a value that prints only a number is no value a quote or comma could come from, in the shapes known to print one", () => {

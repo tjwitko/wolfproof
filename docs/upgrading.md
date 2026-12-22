@@ -2235,7 +2235,9 @@ or is in a flow collection, or a value outside quotes in a flow collection, a ke
 could start (`kind<%= ENV["C"] %>` on a line of its own), is no longer read as written: the file is
 named as not read, and may hold a manifest, since a value that prints the quote, a comma or a colon
 ends the string or the entry there, or makes the text before it a key, and what follows it becomes
-keys. A manifest as written is read as before, but another document in its file is judged. A value
+keys. A manifest as written is read as before, but another document in its file is judged. GitHub's
+`${{ }}` is text only in a file GitHub reads (under `.github/workflows/` or `.github/actions/`, or
+with `on:` and `jobs:` at the top level); elsewhere it is a value like any other. A value
 that prints only a number (`Random.rand` given a literal, an ENV read's `.to_i`, `| int`) prints
 none of these, so it alone makes the file skipped, not lost: Mastodon's `config/sidekiq.yml`, with
 `first_in: '<%= Random.rand(5..60) %> minutes'` in a flow list, is not read, and is skipped. Where a

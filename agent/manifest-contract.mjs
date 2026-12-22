@@ -151,7 +151,7 @@ export function providedEnv(files) {
       continue;
     }
     if (![".yaml", ".yml"].includes(f.ext)) continue;
-    const { docs, unread: why } = yamlDocs(f.text, { maxAliasCount: 100 });
+    const { docs, unread: why } = yamlDocs(f.text, { maxAliasCount: 100, file: f.rel });
     if (why) {
       // Only a file that could hold a manifest, or a container's `env` or `envFrom` (a fragment
       // with no `kind`, which a chart or a Kustomize overlay puts into one), could supply a variable;

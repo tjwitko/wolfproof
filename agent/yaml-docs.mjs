@@ -97,9 +97,10 @@ function isErbTemplate(text) {
 /**
  * The documents in a YAML file, as plain objects, with the reason the file was not read instead
  * when it was not: { docs, unread }. `docs` is every document that parsed, `unread` is null or one
- * sentence.
+ * sentence. `file` is the path from the project's root, which says whether GitHub reads it (see
+ * githubFile).
  */
-export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
+export function yamlDocs(text, { maxAliasCount = -1, file = "" } = {}) {
   const parsed = parseAllDocuments(text);
   // Before the errors: a template's control lines do not parse, and "a template" is the reason that
   // tells its author what to do about it.
@@ -129,18 +130,20 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
   // only a number prints no colon (see printsNumber), and the reading is made again without it.
   const asWritten = parsed.filter((d, i) => (docs[i]?.kind && docs[i]?.apiVersion) || docs[i]?.spec).map((d) => d.range);
   const outside = (t) => !asWritten.some(([from, , to]) => t.at >= from && t.at < to);
-  let open = valueInOpenQuote(text, outside);
-  if (open && !open.quoted && !open.flow) open = valueInOpenQuote(text, (t) => outside(t) && !printsNumber(text, t));
+  const github = githubFile(file, text);
+  let open = valueInOpenQuote(text, outside, github);
+  if (open && !open.quoted && !open.flow) open = valueInOpenQuote(text, (t) => outside(t) && !printsNumber(text, t), github);
   if (open) return { docs: [], unread: open.quoted ? QUOTED_WHY : open.flow ? FLOW_WHY : KEY_WHY };
   return { docs, unread: null };
 }
-// GitHub fills in a `${{ }}` after it has read the YAML, so it is text: one of GitHub's shape (below).
+// In a file GitHub reads (`github`), GitHub fills in a `${{ }}` after it has read the YAML, so it is
+// text: one of GitHub's shape (below). Anywhere else it is a Go or Jinja value after a `$`.
 // Go and Jinja render no file with a tag that does not close, but for one inside a raw block, which
 // Jinja prints as text up to the block's end; ERB prints what follows an open `<%` as text. Where
 // one renders, the whole file is read, with that tag as text. Only a value whose tag `markable` says
 // yes to counts.
-function valueInOpenQuote(text, markable) {
-  const tags = readTags(text).tags.filter((t) => !(t.kind === "{{" && text[t.at - 1] === "$" && GITHUB_EXPRESSION.test(text.slice(t.at + 2, t.end - 2))));
+function valueInOpenQuote(text, markable, github) {
+  const tags = readTags(text).tags.filter((t) => !(github && t.kind === "{{" && text[t.at - 1] === "$" && GITHUB_EXPRESSION.test(text.slice(t.at + 2, t.end - 2))));
   const last = tags.at(-1);
   if (!last?.unclosed) return openValue(text, tags, markable);
   if (!text.startsWith("<%", last.at) && !inRaw(text, last.at)) return null;
@@ -150,6 +153,16 @@ function valueInOpenQuote(text, markable) {
 // a `(`, and has no `|` but in `||`. A Go value starts with a `.` or a `$`, or calls a function with
 // no brackets, and a Go or Jinja value pipes or filters with one `|`.
 const GITHUB_EXPRESSION = /^\s*!?\s*(?:(?:github|env|vars|job|jobs|steps|runner|secrets|strategy|matrix|needs|inputs)\s*[.[]|(?:contains|startsWith|endsWith|format|join|toJSON|fromJSON|hashFiles|success|always|cancelled|failure)\s*\()[^|]*(?:\|\|[^|]*)*$/;
+// Whether GitHub reads the file: a workflow or an action under `.github/`, or a file shaped as a
+// workflow, with `on:` and `jobs:` at the top level. A Jinja or Ansible template that holds
+// `${{ vars.x }}` is neither, and there it prints a `$` and the value, which may be a mapping or
+// lines of text.
+const GITHUB_DIRS = /^\.github\/(?:workflows|actions)\//;
+const topKey = (k) => new RegExp(`^(?:${k}|"${k}"|'${k}')[ \\t]*:`, "m");
+const ON = topKey("on"), JOBS = topKey("jobs");
+function githubFile(file, text) {
+  return GITHUB_DIRS.test(file.split("\\").join("/")) || (ON.test(text) && JOBS.test(text));
+}
 // Whether `at` is inside a `{% raw %}` block.
 function inRaw(text, at) {
   let open = false;

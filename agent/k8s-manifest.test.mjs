@@ -272,3 +272,15 @@ test("a workflow's ${{ }} expression is not a Helm template, and the workflow is
   const alone = run({ ".github/workflows/ci.yml": workflow }, checkK8sManifests);
   assert.equal(alone.unknown, "no Kubernetes manifests found, in YAML or in Terraform");
 });
+
+// In a composite action `${{ }}` is GitHub's, filled in after the YAML is read; in a file GitHub does
+// not read it is a Jinja value, which can close its quote and add keys.
+test("${{ }} in a quoted flow value is text in a composite action, and a value anywhere GitHub does not read", () => {
+  const action = 'name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n      with: { key: "${{ inputs.key }}" }\n';
+  const base = { "k8s/deployment.yaml": deployment({ probe: true }), "app/main.py": APP_WITH_HEALTH };
+  assert.deepEqual(run({ ...base, ".github/actions/setup/action.yml": action }, checkK8sManifests).unread, []);
+  const r = run({ ...base, "ansible/vars.yml": action }, checkK8sManifests);
+  assert.deepEqual(r.unread.map((u) => u.file), ["ansible/vars.yml"]);
+  assert.match(r.unread[0].why, /^a template with a value inside a quoted string/);
+  assert.notEqual(r.unread[0].lost, null);
+});

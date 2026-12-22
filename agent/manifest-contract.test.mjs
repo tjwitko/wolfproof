@@ -253,6 +253,22 @@ test("a workflow with ${{ }} beside a manifest leaves a missing variable missing
   assert.deepEqual(advisories, []);
 });
 
+// GitHub fills in `${{ }}` in a composite action as in a workflow, after reading the YAML: the action
+// is read. The same text in a file GitHub does not read is a Jinja or Ansible value, which can close
+// its quote and print a container's env, so the missing variable is not known.
+test("${{ }} in a quoted flow value is text in a composite action, and a value anywhere GitHub does not read", () => {
+  const action = 'name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n      with: { key: "${{ inputs.key }}", path: "${{ env.HOME }}" }\n';
+  const base = { "server.js": "const url = process.env.DATABASE_URL;\nconsole.log(url.length);\n", "k8s/deploy.yaml": deployment([]) };
+  for (const rel of [".github/actions/setup/action.yml", ".github/workflows/ci.yml"]) {
+    const r = run({ ...base, [rel]: action }, checkManifestContract);
+    assert.equal(r.unknown, null, rel);
+    assert.deepEqual(r.missing.map((m) => m.name), ["DATABASE_URL"], rel);
+  }
+  const r = run({ ...base, "ansible/vars.yml": action }, checkManifestContract);
+  assert.deepEqual(r.missing, []);
+  assert.match(r.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(DATABASE_URL\), but 1 YAML file\(s\) were not read \(ansible\/vars\.yml: a template with a value/);
+});
+
 // Files that parse and are not manifests, with braces as text in each: none of them makes the
 // answer unknown. Only a file that was not read can.
 test("only a file that was not read makes a missing variable unknown", () => {
