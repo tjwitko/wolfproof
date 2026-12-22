@@ -2238,7 +2238,8 @@ ends the string or the entry there, or makes the text before it a key, and what 
 keys. A manifest as written is read as before, but another document in its file is judged. A value
 that prints only a number (`Random.rand` given a literal, an ENV read's `.to_i`, `| int`) prints
 none of these, so it alone makes the file skipped, not lost: Mastodon's `config/sidekiq.yml`, with
-`first_in: '<%= Random.rand(5..60) %> minutes'` in a flow list, is not read, and is skipped.
+`first_in: '<%= Random.rand(5..60) %> minutes'` in a flow list, is not read, and is skipped. Where a
+key could start it prints no colon, and the file is read as written, as before.
 
 **After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
 checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is

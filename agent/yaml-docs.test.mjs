@@ -220,6 +220,12 @@ test("an unread file that names what the check reads, or a tag in it could write
     ['<% if true %>\n"\\x6bind": Deployment\n<% end %>\n', /it has the key `kind`/],
     ["{{/* a chart */}}\n{{- if .Values.on }}\n!!str apiVersion: apps/v1\n{{- end }}\n", /it has the key `apiVersion`/],
     ["<% if true %>\nnames: &k kind\n*k : Deployment\n<% end %>\n", /it has the key `kind`/],
+    // An alias names the last node before it with its anchor, inside the anchored node too.
+    ["<% if true %>\nnames: [&k x, &k kind]\n*k : Deployment\n<% end %>\n", /it has the key `kind`/],
+    ["<% if true %>\nnames: &k [&j kind, *k]\n*j : Deployment\n<% end %>\n", /it has the key `kind`/],
+    ["<% if true %>\nnames: [&k kind, &k x]\n*k : Deployment\n<% end %>\n", /^null$/],
+    ["<% if true %>\n*k : Deployment\nnames: [&k kind]\n<% end %>\n", /^null$/],
+    ["<% if true %>\nx: &j y\n*j : 1\n---\nnames: &k kind\n*k : Deployment\n<% end %>\n", /it has the key `kind`/],
     ["{% if x %}\nspec: {? {kind: 1}: 2}\n{% endif %}\n", /it has the key `kind`/],
     ["<% if true %>\nmetadata:\n  name: <%= ENV['N'] %>\n  kind: Pod\n<% end %>\n", /it has the key `kind`/],
     // No template, and broken: the keys the parser salvaged.
@@ -262,13 +268,15 @@ test("the unread line leads with the two counts, and says nothing was missed whe
 // well under a second, not the minute and a half a scan of the line for each tag took.
 test("sorting an unread file is linear in its size and its tags", () => {
   // Locals each set from the next, the last from a file read: each pass over the tags would carry the
-  // change one link back. Go comments with no end, and raw blocks inside a raw block.
+  // change one link back. Go comments with no end, and raw blocks inside a raw block. Keys that are
+  // aliases, each of which the parser resolves by walking the document.
   const n = 4000;
   const chain = Array.from({ length: n }, (_, i) => `{{- $a${i} := .Values.x }}\n`).join("") +
     Array.from({ length: n - 1 }, (_, i) => `{{- $a${i} = $a${i + 1} }}\n`).join("") + `{{- $a${n - 1} = .Files.Get "k" }}\nx: {{ $a0 }}\n`;
   for (const text of ["a: {{ .x }}\n".repeat(45000), `a: ${"{{ .x }} ".repeat(58000)}\n`, `a: ${"{{.x}}".repeat(85000)}\n`, "<%= k %>: 1\n".repeat(45000), `a: "${":".repeat(500000)}" {{ .x }}\n`,
     chain, "{{/* }}\n".repeat(60000), `{% raw %}${"{% raw %}".repeat(60000)}{% endraw %}\n`, 'a: "{{ .x }}"\n'.repeat(45000),
-    "- '{{ .x }}'\n".repeat(45000), "- w {{ .x }}\n".repeat(45000), `- w ${"{{ .x }} ".repeat(58000)}\n`, `a:\n${"  w {{ .x }}\n".repeat(45000)}`]) {
+    "- '{{ .x }}'\n".repeat(45000), "- w {{ .x }}\n".repeat(45000), `- w ${"{{ .x }} ".repeat(58000)}\n`, `a:\n${"  w {{ .x }}\n".repeat(45000)}`,
+    `- &a k: 1\n${"- *a : 1\n".repeat(6000)}- {{ .x }}\n`]) {
     const t = Date.now();
     lostCoverage(text, "manifest");
     // Under two seconds here, against the 87 s the quadratic version took on one of these: the
@@ -889,6 +897,8 @@ test("a value that prints only a number is no value a quote or comma could come 
   assert.equal(lost(sidekiq), null);
   assert.equal(lostCoverage(sidekiq, "irsa"), null);
   assert.match(yamlDocs(sidekiq).unread, /^a template with a value inside a quoted string/);
+  assert.match(yamlDocs(`a: [<%= Random.rand(5) %>]${nl}`).unread, /^a template with a value in a flow collection/);
+  assert.match(yamlDocs(`a: "<%= Random.rand(5) %>${nl}  b"${nl}`).unread, /^a template with a value inside a quoted string/);
   for (const text of [
     sidekiq, `a: [<%= Random.rand(5) %>]${nl}`, `a: [<%= Random.rand(-5...60) %>]${nl}`, `a: [<%= Random.rand( 1 .. 2 ) %>]${nl}`, `a: [<%= Random.rand(-60..-5) %>]${nl}`, `a: [<%== Random.rand(5) -%>]${nl}`,
     `a: [<%= ENV["X"].to_i %>]${nl}`, `a: [<%= ENV.fetch("X", 5).to_i %>]${nl}`, `a: [<%= ENV.fetch('X', "5")&.to_i %>]${nl}`,
@@ -943,11 +953,14 @@ test("a value outside quotes in a key, or where a key could start, is lost when 
   ]) assert.equal(lostCoverage(text, "manifest"), null, text);
   // Read as written such a file holds the key as written, not as rendered.
   const why = "a template with a value in a key, or where a colon the value prints would start one, so it is not YAML until it is rendered";
-  for (const text of [`kind<%= ENV["C"] %>${nl}apiVersion<%= ENV["D"] %>${nl}`, `kind{{ c }}: x${nl}`, `<%= Rails.env %>:${nl}  a: 1${nl}`, `a:${nl}- <%= c %>${nl}`]) {
+  for (const text of [`kind<%= ENV["C"] %>${nl}apiVersion<%= ENV["D"] %>${nl}`, `kind{{ c }}: x${nl}`, `<%= Rails.env %>:${nl}  a: 1${nl}`, `a:${nl}- <%= c %>${nl}`,
+    `kind<%= ENV["C"].to_i %>: x${nl}apiVersion<%= c %>: y${nl}`]) {
     assert.equal(yamlDocs(text).unread, why, text);
     assert.notEqual(unreadFile("f.yaml", text, why, "manifest").lost, null, text);
   }
-  for (const text of [`w <%= c %>: v${nl}`, `- w <%= c %>${nl}`, `a: kind<%= c %>${nl}`, `kind: Pod${nl}apiVersion: v1${nl}a:${nl}- <%= c %>${nl}`]) {
+  // Nor where the value prints only a number.
+  for (const text of [`w <%= c %>: v${nl}`, `- w <%= c %>${nl}`, `a: kind<%= c %>${nl}`, `kind: Pod${nl}apiVersion: v1${nl}a:${nl}- <%= c %>${nl}`,
+    `kind{{ .Values.c | int }}: x${nl}`, `- kind<%= ENV["C"].to_i %>${nl}`, `kind: Pod${nl}apiVersion: v1${nl}a:${nl}- <%= c %>${nl}---${nl}kind<%= ENV["C"].to_i %>: x${nl}`]) {
     assert.equal(yamlDocs(text).unread, null, text);
   }
 });

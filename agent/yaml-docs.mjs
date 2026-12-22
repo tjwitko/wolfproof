@@ -125,9 +125,12 @@ export function yamlDocs(text, { maxAliasCount = -1 } = {}) {
   // A value inside a quoted string a quote it prints would end with YAML after it, or in a flow
   // collection (see openValue): read as written, that is text in the string or one entry. Not in a
   // document a check reads as written (a manifest, or one with a `spec`): that is read as before.
-  // Another document in the file is judged all the same.
+  // Another document in the file is judged all the same. Where a key could start, a value that prints
+  // only a number prints no colon (see printsNumber), and the reading is made again without it.
   const asWritten = parsed.filter((d, i) => (docs[i]?.kind && docs[i]?.apiVersion) || docs[i]?.spec).map((d) => d.range);
-  const open = valueInOpenQuote(text, (t) => !asWritten.some(([from, , to]) => t.at >= from && t.at < to));
+  const outside = (t) => !asWritten.some(([from, , to]) => t.at >= from && t.at < to);
+  let open = valueInOpenQuote(text, outside);
+  if (open && !open.quoted && !open.flow) open = valueInOpenQuote(text, (t) => outside(t) && !printsNumber(text, t));
   if (open) return { docs: [], unread: open.quoted ? QUOTED_WHY : open.flow ? FLOW_WHY : KEY_WHY };
   return { docs, unread: null };
 }
@@ -838,6 +841,7 @@ function keysIn(text, names, marks = []) {
   let open = null;
   const breaks = marks.length ? [...text.matchAll(/\n/g)].map((m) => m.index) : [];
   for (const doc of docs) {
+    let anchored = null;
     visit(doc, {
       Scalar(at, node, path) {
         const quoted = node.type === "QUOTE_DOUBLE" || node.type === "QUOTE_SINGLE";
@@ -862,7 +866,7 @@ function keysIn(text, names, marks = []) {
         return undefined;
       },
       Pair(_, pair) {
-        const k = isAlias(pair.key) ? pair.key.resolve(doc) : pair.key;
+        const k = isAlias(pair.key) ? (anchored ??= aliasTargets(doc)).get(pair.key) : pair.key;
         if (!isScalar(k) || !names.includes(String(k.value))) return undefined;
         key = String(k.value);
         return visit.BREAK;
@@ -871,6 +875,18 @@ function keysIn(text, names, marks = []) {
     if (key) break;
   }
   return { key, parses: docs.every((d) => !d.errors?.length), open };
+}
+
+// The node each alias in `doc` names: the last one before it with that anchor, as `Alias.resolve`
+// finds it. That walks the document for each alias, which a list of aliased keys made quadratic.
+function aliasTargets(doc) {
+  const latest = new Map();
+  const targets = new Map();
+  visit(doc, (_, node) => {
+    if (isAlias(node)) targets.set(node, latest.get(node.source));
+    else if (node?.anchor) latest.set(node.anchor, node);
+  });
+  return targets;
 }
 
 // The keys a check reads, any of which a value may complete.

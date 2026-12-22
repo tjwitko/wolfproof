@@ -265,8 +265,9 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   (all but a mapping's value on its key's line, which a colon it prints makes no YAML), is lost
   coverage too where the text before it on its line starts a key a check reads, or holds another
   value: `kind{{ .Values.c }}` printing `: Pod`, `- {{ .Values.c }}` printing `kind: Pod`;
-  `- --name={{ .Values.c }}` and `a: kind{{ .Values.c }}` stay skips. That is read with all the tags
-  taken out, and with each engine's, a raw block's included, as Go, which has none, renders them. A
+  `- --name={{ .Values.c }}` and `a: kind{{ .Values.c }}` stay skips, and so does a value that
+  prints only a number, which prints no colon. That is read with all the tags taken out, and with
+  each engine's, a raw block's included, as Go, which has none, renders them. A
   tag ends where Jinja and Go end it, not at a closer inside one of its strings or, for Jinja, its
   brackets. A tag holding another kind of tag is lost coverage, since the engine that reads the
   inner one prints it (`<% %>` holding `{{` or `{%`, any other tag holding `<%`, a `{% %}` or
