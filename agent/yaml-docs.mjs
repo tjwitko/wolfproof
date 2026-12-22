@@ -154,13 +154,19 @@ function valueInOpenQuote(text, markable, github) {
 // no brackets, and a Go or Jinja value pipes or filters with one `|`.
 const GITHUB_EXPRESSION = /^\s*!?\s*(?:(?:github|env|vars|job|jobs|steps|runner|secrets|strategy|matrix|needs|inputs)\s*[.[]|(?:contains|startsWith|endsWith|format|join|toJSON|fromJSON|hashFiles|success|always|cancelled|failure)\s*\()[^|]*(?:\|\|[^|]*)*$/;
 // Whether GitHub reads the file: a workflow or an action under `.github/`, or a file shaped as a
-// workflow, one document whose mapping has the keys `on` and `jobs`. A Jinja or Ansible template
-// that holds `${{ vars.x }}` is neither, and there it prints a `$` and the value, which may be a
-// mapping or lines of text. The shape is asked of the parsed document, not the text: `on:` and
-// `jobs:` lines inside a quoted string, or in another document of the file, are no workflow's keys.
+// workflow, one document whose mapping has the keys `on` and `jobs`, inside a `.github`, `.gitea`
+// or `.forgejo` directory at any depth (a theme's own `.github/workflows/`, a Forgejo workflow).
+// A Jinja or Ansible template that holds `${{ vars.x }}` is neither, and there it prints a `$` and
+// the value, which may be a mapping or lines of text. The shape is asked of the parsed document,
+// not the text: `on:` and `jobs:` lines inside a quoted string, or in another document of the
+// file, are no workflow's keys. Outside those directories the shape counts for nothing: a template
+// in `config/` with the keys `on` and `jobs` is still a template, and Jinja prints its `${{ }}`.
 const GITHUB_DIRS = /^\.github\/(?:workflows|actions)\//;
+const WORKFLOW_DIRS = new Set([".github", ".gitea", ".forgejo"]);
 function githubFile(file, parsed) {
-  if (GITHUB_DIRS.test(file.split("\\").join("/"))) return true;
+  const path = file.split("\\").join("/");
+  if (GITHUB_DIRS.test(path)) return true;
+  if (!path.split("/").slice(0, -1).some((d) => WORKFLOW_DIRS.has(d))) return false;
   const top = parsed.length === 1 ? parsed[0].contents : null;
   if (!isMap(top)) return false;
   const keys = new Set(top.items.map((p) => (isScalar(p.key) ? p.key.value : null)));

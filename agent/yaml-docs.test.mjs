@@ -927,6 +927,11 @@ test("`${{ }}` is GitHub's only in a file GitHub reads; elsewhere it is a value 
   const texts = [`a: {k: "\${{ env.c }}"}${nl}`, `a: "\${{ vars.d }}${nl}  b"${nl}`, `with: { k: "\${{ inputs.a || 'b' }}" }${nl}`];
   const github = [".github/workflows/ci.yml", ".github/workflows/sub/ci.yaml", ".github/actions/setup/action.yml", ".github\\workflows\\ci.yml"];
   const other = ["", "deploy/vars.yml", "templates/.github/workflows/ci.yml", ".github/ISSUE_TEMPLATE/bug.yml", ".github/dependabot.yml", ".githubx/workflows/ci.yml", "github/workflows/ci.yml"];
+  // Where a file shaped as a workflow is one: in a `.github`, `.gitea` or `.forgejo` directory at
+  // any depth, a whole path segment.
+  const workflowDirs = [".forgejo/workflows/w.yml", ".gitea/workflows/w.yml", "themes/core/.github/workflows/w.yml", ".github/skills/a/w.yml", "a\\.gitea\\w.yml"];
+  const elsewhere = ["", "testdata/w.yml", "config/ci.yml", "ci/w.yml", ".githubx/w.yml", "x.github/w.yml", "a/.forgejox/w.yml", ".Forgejo/w.yml", ".forgejo", "a/.gitea", "github/w.yml"];
+  const wf = workflowDirs[0];
   for (const text of texts) {
     for (const file of github) assert.equal(yamlDocs(text, { file }).unread, null, `${file}: ${text}`);
     for (const file of other) {
@@ -935,28 +940,43 @@ test("`${{ }}` is GitHub's only in a file GitHub reads; elsewhere it is a value 
       assert.notEqual(unreadFile(file, text, unread, "manifest").lost, null, `${file}: ${text}`);
       assert.notEqual(unreadFile(file, text, unread, "irsa").lost, null, `${file}: ${text}`);
     }
-    // A file shaped as a workflow, one document whose mapping has the keys `on` and `jobs`, wherever
-    // it is, however the keys are spelled.
+    // A file shaped as a workflow, one document whose mapping has the keys `on` and `jobs`, however
+    // the keys are spelled, in a workflow directory; anywhere else it is a template like any other.
     for (const head of [`on: push${nl}jobs:${nl}  b: 1${nl}`, `"on": push${nl}'jobs' :${nl}  b: 1${nl}`, `---${nl}? on${nl}: push${nl}"\\x6aobs": {}${nl}`]) {
-      assert.equal(yamlDocs(head + text, { file: "testdata/w.yml" }).unread, null, head + text);
+      for (const file of workflowDirs) assert.equal(yamlDocs(head + text, { file }).unread, null, `${file}: ${head + text}`);
+      for (const file of elsewhere) {
+        const { unread } = yamlDocs(head + text, { file });
+        assert.match(unread ?? "null", /^a template with a value/, `${file}: ${head + text}`);
+        assert.notEqual(unreadFile(file, head + text, unread, "manifest").lost, null, `${file}: ${head + text}`);
+        assert.notEqual(unreadFile(file, head + text, unread, "irsa").lost, null, `${file}: ${head + text}`);
+      }
     }
     // Keys as YAML reads them: under YAML 1.1 `on` is `true`, no workflow's key, so the file is judged.
     for (const head of [`on: push${nl}`, `jobs:${nl}  b: 1${nl}`, `x:${nl}  on: push${nl}  jobs: 1${nl}`, `# on: push${nl}# jobs: 1${nl}`, `onx: push${nl}jobsy: 1${nl}`, `%YAML 1.1${nl}---${nl}on: push${nl}jobs: {}${nl}`]) {
-      assert.match(yamlDocs(head + text, { file: "testdata/w.yml" }).unread ?? "null", /^a template with a value/, head + text);
+      assert.match(yamlDocs(head + text, { file: wf }).unread ?? "null", /^a template with a value/, head + text);
     }
     // Asked of the parsed document, not the text: a workflow's keys in another document of the file,
     // before or after, are not this document's.
     for (const file of [`on: push${nl}jobs: {}${nl}---${nl}${text}`, `${text}---${nl}on: push${nl}jobs: {}${nl}`]) {
-      assert.match(yamlDocs(file, { file: "testdata/w.yml" }).unread ?? "null", /^a template with a value/, file);
+      assert.match(yamlDocs(file, { file: wf }).unread ?? "null", /^a template with a value/, file);
       assert.notEqual(lostCoverage(file, "manifest"), null, file);
     }
   }
   // `on:` and `jobs:` lines inside a quoted string are text in it: the document is that string, and
   // a value that ends the quote prints keys after it.
   const inQuote = `"\${{ vars.d }}${nl}on: x${nl}jobs: y${nl}"${nl}`;
-  assert.match(yamlDocs(inQuote, { file: "testdata/w.yml" }).unread ?? "null", /^a template with a value inside a quoted string/);
+  assert.match(yamlDocs(inQuote, { file: wf }).unread ?? "null", /^a template with a value inside a quoted string/);
   assert.notEqual(lostCoverage(inQuote, "manifest"), null);
   assert.equal(yamlDocs(inQuote, { file: ".github/workflows/ci.yml" }).unread, null);
+  // Shaped as a workflow outside a workflow directory, a value that prints `"}`, a line break and
+  // `---` starts a document of its own, which Jinja renders.
+  const shaped = `on: push${nl}jobs:${nl}  b:${nl}    with: { k: "\${{ vars.d }}" }${nl}`;
+  for (const file of ["config/ci.yml", "ci/deploy.yml"]) {
+    const { unread } = yamlDocs(shaped, { file });
+    assert.match(unread ?? "null", /^a template with a value inside a quoted string/, file);
+    assert.notEqual(unreadFile(file, shaped, unread, "manifest").lost, null, file);
+  }
+  for (const file of [".github/workflows/ci.yml", ...workflowDirs]) assert.equal(yamlDocs(shaped, { file }).unread, null, file);
   // A number-only value where a key could start is set aside and the file judged again: GitHub's
   // `${{ }}` is text in that reading too.
   for (const text of [`- kind<%= ENV["C"].to_i %>: x${nl}- with: { k: "\${{ secrets.X }}" }${nl}`, `steps:${nl}  - kind{{ .Values.c | int }}: x${nl}  - with: { k: "\${{ secrets.X }}" }${nl}`]) {
