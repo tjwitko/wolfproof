@@ -319,12 +319,12 @@ quoted string, or outside quotes in a flow collection, in a document that is no 
 and has no `spec`: the file is not read as written. Where a tag that does not close renders all the
 same, the file is read with that tag as text: an ERB `<%`, whose text ERB prints, or a `{{` inside a
 `{% raw %}` block. In a file GitHub reads (under `.github/workflows/` or `.github/actions/`, or one
-with `on:` and `jobs:` at the top level), GitHub's `${{ }}` is filled in after the YAML is read, so
-it is text: one that starts with a GitHub context and a `.` or `[` (`${{ secrets.X }}`), or a GitHub
-function and a `(`, and pipes nothing but `||`. Any other `${{`, and every `${{` in any other file
-(`${{ vars.x }}` in an Ansible template), is Go's or Jinja's, which print the `$`. A file is an
-ERB template when it does not parse as YAML and does with its `<% %>` tags taken out, as a Rails
-`config/database.yml` with `<% if %> … <% else %>` lines does.
+document whose mapping has the keys `on` and `jobs`), GitHub's `${{ }}` is filled in after the YAML
+is read, so it is text: one that starts with a GitHub context and a `.` or `[` (`${{ secrets.X }}`),
+or a GitHub function and a `(`, and pipes nothing but `||`. Any other `${{`, and every `${{` in any
+other file (`${{ vars.x }}` in an Ansible template), is Go's or Jinja's, which print the `$`. A file
+is an ERB template when it does not parse as YAML and does with its `<% %>` tags taken out, as a
+Rails `config/database.yml` with `<% if %> … <% else %>` lines does.
 
 **"Rails routing is not read for N route(s)"** — each Rails route is followed to its controller's
 `before_action` callbacks, and the routes named here are those whose answer the project's code does

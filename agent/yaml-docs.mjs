@@ -130,7 +130,7 @@ export function yamlDocs(text, { maxAliasCount = -1, file = "" } = {}) {
   // only a number prints no colon (see printsNumber), and the reading is made again without it.
   const asWritten = parsed.filter((d, i) => (docs[i]?.kind && docs[i]?.apiVersion) || docs[i]?.spec).map((d) => d.range);
   const outside = (t) => !asWritten.some(([from, , to]) => t.at >= from && t.at < to);
-  const github = githubFile(file, text);
+  const github = githubFile(file, parsed);
   let open = valueInOpenQuote(text, outside, github);
   if (open && !open.quoted && !open.flow) open = valueInOpenQuote(text, (t) => outside(t) && !printsNumber(text, t), github);
   if (open) return { docs: [], unread: open.quoted ? QUOTED_WHY : open.flow ? FLOW_WHY : KEY_WHY };
@@ -154,14 +154,17 @@ function valueInOpenQuote(text, markable, github) {
 // no brackets, and a Go or Jinja value pipes or filters with one `|`.
 const GITHUB_EXPRESSION = /^\s*!?\s*(?:(?:github|env|vars|job|jobs|steps|runner|secrets|strategy|matrix|needs|inputs)\s*[.[]|(?:contains|startsWith|endsWith|format|join|toJSON|fromJSON|hashFiles|success|always|cancelled|failure)\s*\()[^|]*(?:\|\|[^|]*)*$/;
 // Whether GitHub reads the file: a workflow or an action under `.github/`, or a file shaped as a
-// workflow, with `on:` and `jobs:` at the top level. A Jinja or Ansible template that holds
-// `${{ vars.x }}` is neither, and there it prints a `$` and the value, which may be a mapping or
-// lines of text.
+// workflow, one document whose mapping has the keys `on` and `jobs`. A Jinja or Ansible template
+// that holds `${{ vars.x }}` is neither, and there it prints a `$` and the value, which may be a
+// mapping or lines of text. The shape is asked of the parsed document, not the text: `on:` and
+// `jobs:` lines inside a quoted string, or in another document of the file, are no workflow's keys.
 const GITHUB_DIRS = /^\.github\/(?:workflows|actions)\//;
-const topKey = (k) => new RegExp(`^(?:${k}|"${k}"|'${k}')[ \\t]*:`, "m");
-const ON = topKey("on"), JOBS = topKey("jobs");
-function githubFile(file, text) {
-  return GITHUB_DIRS.test(file.split("\\").join("/")) || (ON.test(text) && JOBS.test(text));
+function githubFile(file, parsed) {
+  if (GITHUB_DIRS.test(file.split("\\").join("/"))) return true;
+  const top = parsed.length === 1 ? parsed[0].contents : null;
+  if (!isMap(top)) return false;
+  const keys = new Set(top.items.map((p) => (isScalar(p.key) ? p.key.value : null)));
+  return keys.has("on") && keys.has("jobs");
 }
 // Whether `at` is inside a `{% raw %}` block.
 function inRaw(text, at) {

@@ -935,14 +935,28 @@ test("`${{ }}` is GitHub's only in a file GitHub reads; elsewhere it is a value 
       assert.notEqual(unreadFile(file, text, unread, "manifest").lost, null, `${file}: ${text}`);
       assert.notEqual(unreadFile(file, text, unread, "irsa").lost, null, `${file}: ${text}`);
     }
-    // A file shaped as a workflow, with `on:` and `jobs:` at the top level, wherever it is.
-    for (const head of [`on: push${nl}jobs:${nl}  b: 1${nl}`, `"on": push${nl}'jobs' :${nl}  b: 1${nl}`]) {
+    // A file shaped as a workflow, one document whose mapping has the keys `on` and `jobs`, wherever
+    // it is, however the keys are spelled.
+    for (const head of [`on: push${nl}jobs:${nl}  b: 1${nl}`, `"on": push${nl}'jobs' :${nl}  b: 1${nl}`, `---${nl}? on${nl}: push${nl}"\\x6aobs": {}${nl}`]) {
       assert.equal(yamlDocs(head + text, { file: "testdata/w.yml" }).unread, null, head + text);
     }
-    for (const head of [`on: push${nl}`, `jobs:${nl}  b: 1${nl}`, `x:${nl}  on: push${nl}  jobs: 1${nl}`, `# on: push${nl}# jobs: 1${nl}`, `onx: push${nl}jobsy: 1${nl}`]) {
+    // Keys as YAML reads them: under YAML 1.1 `on` is `true`, no workflow's key, so the file is judged.
+    for (const head of [`on: push${nl}`, `jobs:${nl}  b: 1${nl}`, `x:${nl}  on: push${nl}  jobs: 1${nl}`, `# on: push${nl}# jobs: 1${nl}`, `onx: push${nl}jobsy: 1${nl}`, `%YAML 1.1${nl}---${nl}on: push${nl}jobs: {}${nl}`]) {
       assert.match(yamlDocs(head + text, { file: "testdata/w.yml" }).unread ?? "null", /^a template with a value/, head + text);
     }
+    // Asked of the parsed document, not the text: a workflow's keys in another document of the file,
+    // before or after, are not this document's.
+    for (const file of [`on: push${nl}jobs: {}${nl}---${nl}${text}`, `${text}---${nl}on: push${nl}jobs: {}${nl}`]) {
+      assert.match(yamlDocs(file, { file: "testdata/w.yml" }).unread ?? "null", /^a template with a value/, file);
+      assert.notEqual(lostCoverage(file, "manifest"), null, file);
+    }
   }
+  // `on:` and `jobs:` lines inside a quoted string are text in it: the document is that string, and
+  // a value that ends the quote prints keys after it.
+  const inQuote = `"\${{ vars.d }}${nl}on: x${nl}jobs: y${nl}"${nl}`;
+  assert.match(yamlDocs(inQuote, { file: "testdata/w.yml" }).unread ?? "null", /^a template with a value inside a quoted string/);
+  assert.notEqual(lostCoverage(inQuote, "manifest"), null);
+  assert.equal(yamlDocs(inQuote, { file: ".github/workflows/ci.yml" }).unread, null);
   // A number-only value where a key could start is set aside and the file judged again: GitHub's
   // `${{ }}` is text in that reading too.
   for (const text of [`- kind<%= ENV["C"].to_i %>: x${nl}- with: { k: "\${{ secrets.X }}" }${nl}`, `steps:${nl}  - kind{{ .Values.c | int }}: x${nl}  - with: { k: "\${{ secrets.X }}" }${nl}`]) {
