@@ -108,11 +108,31 @@ export function summaryRules(taintRules) {
   return taintRules.filter((r) => r.languages.some((l) => DEFINITIONS[l])).map((r) => summaryRule(`${r.id}--summary`, r, r["pattern-sinks"]));
 }
 
+// A temporary directory that cannot be made (TMPDIR a file, or not writable) is a TempDirError
+// naming the directory and the error, for the caller to report what it could not check; it is
+// never a crash of the whole check.
+export class TempDirError extends Error {}
+export function makeTempDir(prefix) {
+  const under = tmpdir();
+  try {
+    return mkdtempSync(path.join(under, prefix));
+  } catch (e) {
+    throw new TempDirError(`could not make a temporary directory under ${under} (${e?.code || e?.message})`);
+  }
+}
+
 export function writeRules(rules) {
-  const dir = mkdtempSync(path.join(tmpdir(), "sast-hops-"));
+  const text = YAML.stringify({ rules }, { lineWidth: 0 });
+  const dir = makeTempDir("sast-hops-");
   const file = path.join(dir, "rules.yaml");
-  writeFileSync(file, YAML.stringify({ rules }, { lineWidth: 0 }));
-  return { file, done: () => rmSync(dir, { recursive: true, force: true }) };
+  const done = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    writeFileSync(file, text);
+  } catch (e) {
+    done();
+    throw new TempDirError(`could not write a file in a temporary directory under ${path.dirname(dir)} (${e?.code || e?.message})`);
+  }
+  return { file, done };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -25,9 +25,8 @@
 // project's .semgrepignore and a probe with `src/` in one scanned nothing; and `--disable-nosem`,
 // because an inline `# nosemgrep` is a suppression the code's author writes -- the .gitleaksignore
 // defect in another form.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
-import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -38,7 +37,7 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, loadTaintRules, summaryRules, hopRules, toSummary, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { MAX_HOPS, LANG_OF_EXT, loadTaintRules, summaryRules, hopRules, toSummary, definitionsIn, qualifierOf, writeRules, makeTempDir, TempDirError } from "./sast-hops.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
 export const SAST_EXT = new Set([".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".java", ".rb", ".cs", ".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".php", ".kt"]);
@@ -328,6 +327,17 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
   try {
     writeCopies(projectDir, literals, copies);
     if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits });
+    if (copies.dirError) {
+      // No directory for the copies: those files are left out, and the rest are scanned as usual.
+      const failed = new Set(copies.failed.map((f) => f.file));
+      const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits });
+      const named = copies.failed.map((f) => path.relative(projectDir, f.file));
+      const line =
+        `${copies.dirError} for copies of ${named.length} file(s) over ${MAX_FILE_BYTES / (1024 * 1024)} MB without their base64 and hex literals, ` +
+        `so injection in them was not checked: ${named.slice(0, 10).join(", ")}${named.length > 10 ? `, +${named.length - 10} more` : ""}.`;
+      // could-not-run: sast-incomplete
+      return { ...r, couldNotRun: [...(r.couldNotRun || []), line] };
+    }
     // A file whose copy could not be written is not given to semgrep at all: whole, it is over
     // --max-target-bytes and would be skipped without a word.
     const failed = new Set(copies.failed.map((f) => f.file));
@@ -346,13 +356,17 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
 
 // Each file in `literals` written to a temporary directory under its own relative path, so a rule's
 // paths: filter sees the same name. A copy that cannot be written (a path too long under TMPDIR, a
-// full disk) is put in `copies.failed`, and the directory is left for the caller to remove.
+// full disk) is put in `copies.failed`, and the directory is left for the caller to remove. A
+// directory that cannot be made puts every file in `copies.failed`, and the reason in `copies.dirError`.
 function writeCopies(projectDir, literals, copies) {
   if (!literals.size) return;
   try {
-    copies.dir = realpathSync(mkdtempSync(path.join(tmpdir(), "wolfproof-literals-")));
+    copies.dir = makeTempDir("wolfproof-literals-");
+    copies.dir = realpathSync(copies.dir);
   } catch (e) {
-    for (const file of literals.keys()) copies.failed.push({ file, why: e?.code || e?.message });
+    if (!(e instanceof TempDirError)) throw e;
+    copies.dirError = e.message;
+    for (const file of literals.keys()) copies.failed.push({ file, why: e.message });
     return;
   }
   for (const [file, text] of literals) {
@@ -398,14 +412,24 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   const unparsed = new Set();
   // The first pass carries the helper summary rules beside the project's own (#22, sast-hops.mjs).
   const taint = loadTaintRules();
-  const summaryConfig = writeRules(summaryRules(taint));
+  // Without a directory for them the first pass runs the project's rules alone, and the helper pass
+  // is named as not checked below.
+  let summaryConfig = null;
+  let helperError = null;
+  try {
+    summaryConfig = writeRules(summaryRules(taint));
+  } catch (e) {
+    if (!(e instanceof TempDirError)) throw e;
+    helperError = e.message;
+  }
   const summaryResults = [];
   const spent = { ms: 0 };
   let first;
   try {
-    first = inBatches(files, (batch, timeoutMs) => run(batch, [RULES, summaryConfig.file], timeoutMs, copies), limits, spent);
+    const configs = summaryConfig ? [RULES, summaryConfig.file] : [RULES];
+    first = inBatches(files, (batch, timeoutMs) => run(batch, configs, timeoutMs, copies), limits, spent);
   } finally {
-    summaryConfig.done();
+    summaryConfig?.done();
   }
   if (first.missing) return notInstalled();
   // could-not-run: sast-incomplete
@@ -422,7 +446,16 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached, ...first.refused]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
   // first pass's findings and what it left out are reported as they are.
-  const hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies });
+  let hops;
+  if (helperError) hops = { error: helperError };
+  else {
+    try {
+      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies });
+    } catch (e) {
+      if (!(e instanceof TempDirError)) throw e;
+      hops = { error: e.message };
+    }
+  }
   // could-not-run: sast-incomplete
   if (hops.error) couldNotRun.push(`${hops.error}; injection through project helpers was not checked.`);
   // could-not-run: sast-incomplete

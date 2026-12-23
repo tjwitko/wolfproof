@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync, readlinkSync, chmodSync } from "fs";
 import { spawnSync } from "child_process";
+import fsModule from "fs";
+import { syncBuiltinESMExports } from "module";
 import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -251,6 +253,114 @@ scanner("a copy that cannot be written is named as not checked, and nothing is l
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+// A temporary directory that cannot be made, TMPDIR a file say, is a could-not-run line naming the
+// directory and the error, not a crash of the check: the helper pass's rules and the copies of files
+// over 1 MB each need one, and what does not need one is still scanned and reported.
+const ownTmp = (fn) => {
+  const own = mkdtempSync(path.join(tmpdir(), "sast-tmpfile-"));
+  try {
+    return fn(own);
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+};
+const noDir = (file) => `could not make a temporary directory under ${file} (ENOTDIR)`;
+
+scanner("with no temporary directory for the helper pass, the direct pass still runs and reports, and the helper pass is not checked", () => {
+  ownTmp((own) => {
+    const file = path.join(own, "tmp");
+    writeFileSync(file, "a file, not a directory\n");
+    within({ "small.py": FLASK }, (d) => {
+      const r = withTmpdir(file, () => sastFailures(d));
+      assert.equal(r.failures.length, 2, r.failures.join("\n"));
+      assert.match(r.failures.join("\n"), /command injection — .*\bsmall\.py:6\b/);
+      assert.match(r.failures.join("\n"), /SQL injection — .*\bsmall\.py:9\b/);
+      assert.deepEqual(r.couldNotRun, [`${noDir(file)}; injection through project helpers was not checked.`]);
+    });
+    assert.deepEqual(readdirSync(own), ["tmp"], "nothing left behind");
+  });
+});
+
+scanner("with no temporary directory at all, the helper pass and the files over 1 MB are each named as not checked, and the rest is reported", () => {
+  ownTmp((own) => {
+    const file = path.join(own, "tmp");
+    writeFileSync(file, "a file, not a directory\n");
+    within({ "big/app.py": `A = """${b64(1100 * 1024)}"""\n${FLASK}`, "small.py": FLASK }, (d) => {
+      const r = withTmpdir(file, () => sastFailures(d));
+      const failures = r.failures.join("\n");
+      assert.match(failures, /command injection — .*\bsmall\.py:6\b/, "the rest is scanned");
+      assert.doesNotMatch(failures, /app\.py/, "the file not copied is not scanned whole");
+      assert.deepEqual(r.couldNotRun, [
+        `${noDir(file)}; injection through project helpers was not checked.`,
+        `${noDir(file)} for copies of 1 file(s) over 1 MB without their base64 and hex literals, so injection in them was not checked: big/app.py.`,
+      ]);
+    });
+    assert.deepEqual(readdirSync(own), ["tmp"], "nothing left behind");
+  });
+});
+
+// A file over 1 MB with no copy is not given to semgrep whole, where it would be skipped without a
+// word: only the rest is, in one call, and no helper pass runs.
+test("with no temporary directory for the copies, a file over 1 MB is not given to semgrep at all", () => {
+  ownTmp((own) => {
+    const file = path.join(own, "tmp");
+    writeFileSync(file, "a file, not a directory\n");
+    within({ "big.py": `A = """${b64(1100 * 1024)}"""\nINJECTED\n`, "a.py": "INJECTED\n" }, (d) =>
+      withFakeSemgrep({}, (calls) => {
+        const r = withTmpdir(file, () => sastFailures(d));
+        assert.deepEqual(calls(), [1]);
+        assert.match(r.failures.join("\n"), /command injection — .*\ba\.py:1\b/);
+        assert.equal(r.couldNotRun.length, 2, JSON.stringify(r.couldNotRun));
+        assert.match(r.couldNotRun[1], /so injection in them was not checked: big\.py\.$/);
+      })
+    );
+  });
+});
+
+// A directory that was made but whose rules file cannot be written (a full disk) is removed, and the
+// helper pass named as not checked: in the first pass, and in a hop after the first pass's helpers
+// were found.
+const failingWrite = (nth, fn) => {
+  const real = fsModule.writeFileSync;
+  let n = 0;
+  fsModule.writeFileSync = (p, ...rest) => {
+    if (String(p).endsWith(`${path.sep}rules.yaml`) && path.basename(path.dirname(String(p))).startsWith("sast-hops-") && ++n === nth) {
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    }
+    return real(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    return fn();
+  } finally {
+    fsModule.writeFileSync = real;
+    syncBuiltinESMExports();
+  }
+};
+const HELPER = {
+  "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+  "app.py": `from flask import Flask, request\nfrom lib import helper\napp = Flask(__name__)\n@app.get("/h")\ndef h():\n    helper(request.args["c"])\n    return "ok"\n${FLASK.split("\n").slice(1).join("\n")}`,
+};
+
+scanner("a rules file that cannot be written leaves no directory behind, and the helper pass is named as not checked", () => {
+  ownTmp((own) => {
+    within(HELPER, (d) => {
+      const whole = withTmpdir(own, () => sastFailures(d));
+      assert.match(whole.failures.join("\n"), /command injection — .*\bapp\.py:6\b/, "the helper pass finds the call through helper()");
+      assert.equal(whole.couldNotRun, undefined);
+      for (const nth of [1, 2]) {
+        const r = withTmpdir(own, () => failingWrite(nth, () => sastFailures(d)));
+        const failures = r.failures.join("\n");
+        assert.match(failures, /command injection — .*\bapp\.py:12\b/, `write ${nth}: the direct pass is reported`);
+        assert.doesNotMatch(failures, /\bapp\.py:6\b/, `write ${nth}: no finding through the helper`);
+        assert.deepEqual(r.couldNotRun, [`could not write a file in a temporary directory under ${own} (ENOSPC); injection through project helpers was not checked.`], `write ${nth}`);
+        // semgrep keeps its own files there; none of ours is left.
+        assert.deepEqual(readdirSync(own).filter((e) => /^(?:sast-hops|wolfproof-literals)-/.test(e)), [], `write ${nth}: nothing left behind`);
+      }
+    });
+  });
 });
 
 test("a file over 1 MB that is still over without its literals is not a target", () => {
