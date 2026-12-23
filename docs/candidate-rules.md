@@ -1942,7 +1942,7 @@ advisory. Six deliberate breakages were each caught by a test.
 
 **Still open:** the class a Sinatra filter belongs to in a modular app. Resolving Rails routes to
 controller actions, and judging them by `before_action`, `only:`/`except:`, `skip_before_action` and
-the class chain, was fixed after v1.24.0: see `docs/checks.md` and the upgrade note.
+the class chain, was fixed in v1.25.0: see `docs/checks.md` and the upgrade note.
 
 ### 27. Flask's decorators and `before_request` hooks — done, calibrated
 
@@ -3376,7 +3376,7 @@ blocked before and after; the upgrade note says why. Large files are read in lin
 file of blank import lines, or of `func()` repeated on one line, is read in under a quarter of a
 second.
 
-### 59. A JavaScript route chained after another, each with its own path, was not read, nor was Koa's `router.del` — fixed after v1.24.0
+### 59. A JavaScript route chained after another, each with its own path, was not read, nor was Koa's `router.del` — fixed in v1.25.0
 
 A route call returns its app or router in Express, Koa and Hono, so routes can be chained, each with
 its own path. Only the first route of such a chain was read; Hono's builder form, `const app = new
@@ -3394,7 +3394,7 @@ and `del` is one of Koa's methods where the upgrade note says. All three reprodu
 `DELETE /u/:id` open, and Hono's `GET /a` with it. On the calibration projects only hono-examples
 moves, 38 to 42 routes, the four new ones protected; the upgrade note says why.
 
-### 60. A template value in a quoted string in a flow mapping, or in a quoted key, could add keys unseen — fixed after v1.24.0
+### 60. A template value in a quoted string in a flow mapping, or in a quoted key, could add keys unseen — fixed in v1.25.0
 
 A YAML file with template tags that parses as written is read as written. A value inside a quoted
 string that closes on its own line was taken to stay inside it, but a value that prints a quote ends

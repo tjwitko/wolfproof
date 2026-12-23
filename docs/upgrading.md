@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.24.0
+wolfproof 1.25.0
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.24.0
-- uses: tjwitko/wolfproof@v1.24.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.25.0
+- uses: tjwitko/wolfproof@v1.25.0
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.24.0
+npm install --save-dev github:tjwitko/wolfproof#v1.25.0
 ```
 
 ## 3. Refresh what setup wrote
@@ -2149,7 +2149,7 @@ remove, AuthRequired(cfg))`, both of which were credited.
 is never closed is read to its line's end as before, but no further than the next route's call on
 that line, so `r.Delete("/x", r.Delete("/y", requireAuth(h)` credits `/y` and not `/x`.
 
-### After v1.24.0
+### In v1.25.0
 
 Rails routes are now judged; JavaScript route chains, two more Go refusals and gitea's own Go
 middleware are read; a code file over 512 KB only for base64 or hex is read; and a YAML file that
@@ -2160,7 +2160,7 @@ such a YAML file can now pass. On the calibration projects five move and no verd
 and after. Rails adds 483 routes, 101 of them open, in Mastodon, RailsGoat and rubygems.org; gitea
 goes from 799 to 734 of its 823 routes open; and hono-examples gains 4 routes, all protected.
 
-**After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
+**In v1.25.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
 checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is
 followed to its controller's action and judged by the `before_action` callbacks that run for it,
 through the class chain, concerns, `only:`/`except:` and `skip_before_action` (the full list is in
@@ -2187,7 +2187,7 @@ such as `disallow_unauthenticated_api_access?`, 31 behind its redirect of anonym
 permalinks, 9 ActivityPub inbox and FASP endpoints whose signature check is not one this check
 reads, and 20 others. All three still block.
 
-**After v1.24.0: a JavaScript route chained after another, each with its own path, is read, and so
+**In v1.25.0: a JavaScript route chained after another, each with its own path, is read, and so
 is Koa's `router.del`.** A route call returns its app or router in Express, Koa and Hono, but only
 the first route of `app.get('/a', h).delete('/u/:id', h2)` was read, and none of Hono's builder form,
 `const app = new Hono().get('/a', h).delete('/u/:id', h2)`, which Hono's typed client needs; Koa's
@@ -2200,7 +2200,7 @@ chain is placed where it is mounted, as one built a call at a time is. On the ca
 only hono-examples moves: 38 to 42 routes, the four of its Stytch example's API, each covered by its
 own `Consumer.authenticateSession...()` middleware, so 37 stay open and its verdict holds.
 
-**After v1.24.0: two more ways a Go handler refuses are read.** `http.Error(w, msg, 401)` with the
+**In v1.25.0: two more ways a Go handler refuses are read.** `http.Error(w, msg, 401)` with the
 status written as a number now refuses, as `http.StatusUnauthorized` did. And values whose braces
 nest up to three deep, `gin.H{"error": gin.H{"code": 1}}`, may stand between gin's
 `c.JSON(401, ...)` and its `c.Abort()`, where one pair was allowed before. A handler that reads a
@@ -2208,7 +2208,7 @@ credential header and refuses in one of these ways was reported open, and is now
 credential checked in the handler. On the calibration projects nothing moves: gitea and the three Go
 webhook deliverables use neither.
 
-**After v1.24.0: a Go middleware named `req` and a token or a sign-in counts, as gitea writes its
+**In v1.25.0: a Go middleware named `req` and a token or a sign-in counts, as gitea writes its
 own.** `reqToken()` and `reqSignIn` in a route's call, or handed to a `Use`, are read as requiring
 authentication, as `requireToken()` and `requireLogin()` were; `req` counts so only in a name of two
 words, since it as often names the request. `Sign` and `In` now read as one word, so
@@ -2216,7 +2216,7 @@ words, since it as often names the request. `Sign` and `In` now read as one word
 only gitea moves: 799 to 734 of its 823 routes open, the 65 whose own call names `reqToken()` (55)
 or `reqSignIn` (10). gitea stays blocked.
 
-**After v1.24.0: a code file over 512 KB only for strings of base64 or hex is read.** A JavaScript,
+**In v1.25.0: a code file over 512 KB only for strings of base64 or hex is read.** A JavaScript,
 TypeScript or Python module holding base64 in a string was skipped by every source check, and
 the run exited 3, with no way out that fitted a data module. It is now read with the text of its
 longest data literals replaced, on the same lines, until it is under 512 KB; injection reads the same
@@ -2231,7 +2231,7 @@ replaced, told by the bytes it starts with; a module of base64 or hex of anythin
 is skipped there and the run exits 3, as before, with the reason in the `source_files` entry. On the
 calibration projects nothing moves: no file in them is over 512 KB only for base64 or hex.
 
-**After v1.24.0: an ERB file that is YAML once rendered is named as an ERB template.** A Rails
+**In v1.25.0: an ERB file that is YAML once rendered is named as an ERB template.** A Rails
 `config/database.yml` with `<% if %>` on a line of its own, or `<%= { a: 1 }.to_json %>` as a
 value, does not parse as YAML, and the three manifest checks named it with the parser's message
 ("Implicit keys need to be on a single line"). When a file does not parse and does once its ERB
@@ -2242,7 +2242,7 @@ mode, where it still blocks as not checked. A file whose tags parse as they stan
 (`password: <%= ENV["DB_PASSWORD"] %>`) is read as before, and one that does not parse without its
 tags either keeps the parser's message.
 
-**After v1.24.0: a YAML file that holds nothing a check reads no longer blocks factory mode.** The
+**In v1.25.0: a YAML file that holds nothing a check reads no longer blocks factory mode.** The
 lines naming YAML files the manifest checks did not read now lead with two counts and sort each
 file. One **may hold** what the check reads when its text names it (`kind:` and `apiVersion:`; for
 the IAM check the IRSA role annotation) or one of its template tags could write it when rendered (an
