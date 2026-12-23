@@ -2151,6 +2151,42 @@ that line, so `r.Delete("/x", r.Delete("/y", requireAuth(h)` credits `/y` and no
 
 ### After v1.24.0
 
+Rails routes are now judged; JavaScript route chains, two more Go refusals and gitea's own Go
+middleware are read; a code file over 512 KB only for base64 or hex is read; and a YAML file that
+holds nothing a check reads stops blocking factory mode. Verdicts can move both ways: a Rails app
+that passed with the not-checked advisory can now exit 1, and a factory run whose only block was
+such a YAML file can now pass. On the calibration projects five move and no verdict does: over all
+48, routes go from 3,846 to 4,333 and open ones from 1,966 to 2,002, with 31 projects blocked before
+and after. Rails adds 483 routes, 101 of them open, in Mastodon, RailsGoat and rubygems.org; gitea
+goes from 799 to 734 of its 823 routes open; and hono-examples gains 4 routes, all protected.
+
+**After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
+checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is
+followed to its controller's action and judged by the `before_action` callbacks that run for it,
+through the class chain, concerns, `only:`/`except:` and `skip_before_action` (the full list is in
+`docs/checks.md`). A route nothing protects is reported open, so **a Rails app that passed with the
+not-checked advisory can now exit 1**, with each open route named with its `controller#action`. What
+the project's code does not decide (a library's controller, a guard under an `if:` condition, an
+action that begins with Pundit's `authorize`, a mounted engine) stays in the `auth-rails-unread`
+advisory, now one entry per route with the reason, where it was one per file. So does a callback
+that refuses only under a condition this check cannot prove is about the caller: a project's own
+callback counts only when its refusal is guarded by a sign-in or credential check, never by its name,
+and not when the check rests on a parameter, a header other than `Authorization`, or a cookie that is
+not signed or encrypted. On the calibration projects: RailsGoat goes from the advisory to 19 routes,
+17 open (its password-reset, sign-up and tutorial pages, and the two mobile API reads), 3 exempt, and
+30 not checked, because its sign-in check also accepts an unsigned `auth_token` cookie. rubygems.org
+goes to 175 routes, 61 open (the public gem API and the sign-up and password flows among them) and 43
+not checked: 11 in its controller that inherits Clearance's, 8 engines and `mount_avo`, 10 pages
+whose pagination check redirects on a parameter, 9 email-confirmation, WebAuthn, MFA and
+dashboard steps, 3 webhook and token-exchange endpoints whose signature or token check is not one
+this check reads, one that begins with `authorize`, and one under a condition. Mastodon goes from 4
+routes to 293, 26 open (23 Rails routes: its public pages, `.well-known` endpoints and the instance
+API; 3 in its streaming server, as before), 3 exempt with its `/health`, and 386 not checked: 198
+actions that begin with `authorize`, 128 whose sign-in guard runs or is skipped only under a setting
+such as `disallow_unauthenticated_api_access?`, 31 behind its redirect of anonymous callers to
+permalinks, 9 ActivityPub inbox and FASP endpoints whose signature check is not one this check
+reads, and 20 others. All three still block.
+
 **After v1.24.0: a JavaScript route chained after another, each with its own path, is read, and so
 is Koa's `router.del`.** A route call returns its app or router in Express, Koa and Hono, but only
 the first route of `app.get('/a', h).delete('/u/:id', h2)` was read, and none of Hono's builder form,
@@ -2243,33 +2279,6 @@ directory at any depth); elsewhere it is a value like any other, in a workflow-s
 `config/sidekiq.yml`, with `first_in: '<%= Random.rand(5..60) %> minutes'` in a flow list, is not
 read, and is skipped. Where a key could start it prints no colon, and the file is read as written,
 as before.
-
-**After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
-checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is
-followed to its controller's action and judged by the `before_action` callbacks that run for it,
-through the class chain, concerns, `only:`/`except:` and `skip_before_action` (the full list is in
-`docs/checks.md`). A route nothing protects is reported open, so **a Rails app that passed with the
-not-checked advisory can now exit 1**, with each open route named with its `controller#action`. What
-the project's code does not decide (a library's controller, a guard under an `if:` condition, an
-action that begins with Pundit's `authorize`, a mounted engine) stays in the `auth-rails-unread`
-advisory, now one entry per route with the reason, where it was one per file. So does a callback
-that refuses only under a condition this check cannot prove is about the caller: a project's own
-callback counts only when its refusal is guarded by a sign-in or credential check, never by its name,
-and not when the check rests on a parameter, a header other than `Authorization`, or a cookie that is
-not signed or encrypted. On the calibration projects: RailsGoat goes from the advisory to 19 routes,
-17 open (its password-reset, sign-up and tutorial pages, and the two mobile API reads), 3 exempt, and
-30 not checked, because its sign-in check also accepts an unsigned `auth_token` cookie. rubygems.org
-goes to 175 routes, 61 open (the public gem API and the sign-up and password flows among them) and 43
-not checked: 11 in its controller that inherits Clearance's, 8 engines and `mount_avo`, 10 pages
-whose pagination check redirects on a parameter, 9 email-confirmation, WebAuthn, MFA and
-dashboard steps, 3 webhook and token-exchange endpoints whose signature or token check is not one
-this check reads, one that begins with `authorize`, and one under a condition. Mastodon goes from 4
-routes to 293, 26 open (23 Rails routes: its public pages, `.well-known` endpoints and the instance
-API; 3 in its streaming server, as before), 3 exempt with its `/health`, and 386 not checked: 198
-actions that begin with `authorize`, 128 whose sign-in guard runs or is skipped only under a setting
-such as `disallow_unauthenticated_api_access?`, 31 behind its redirect of anonymous callers to
-permalinks, 9 ActivityPub inbox and FASP endpoints whose signature check is not one this check
-reads, and 20 others. All three still block.
 
 ## Keeping current
 

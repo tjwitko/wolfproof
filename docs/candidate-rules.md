@@ -3376,6 +3376,43 @@ blocked before and after; the upgrade note says why. Large files are read in lin
 file of blank import lines, or of `func()` repeated on one line, is read in under a quarter of a
 second.
 
+### 59. A JavaScript route chained after another, each with its own path, was not read, nor was Koa's `router.del` — fixed after v1.24.0
+
+A route call returns its app or router in Express, Koa and Hono, so routes can be chained, each with
+its own path. Only the first route of such a chain was read; Hono's builder form, `const app = new
+Hono().get(...).delete(...)`, which Hono's typed client needs, gave no route at all; and
+`router.del`, @koa/router's name for `delete`, was not read as a route. An open route written so was
+neither judged nor listed as unread.
+
+**Measured** on v1.24.0, with the authentication check: beside a `requireAuth` middleware, Express
+`app.get('/a', requireAuth, h).delete('/u/:id', h2)` gave `GET /a`, protected, and nothing else;
+Hono's `new Hono().get('/a', h).delete('/u/:id', h2)` and Koa's `router.del('/u/:id', h)` each gave
+"no HTTP routes were identified".
+
+**Fixed:** each link of a chain whose receiver makes routes is read as a route with its own path,
+and `del` is one of Koa's methods where the upgrade note says. All three reproductions report
+`DELETE /u/:id` open, and Hono's `GET /a` with it. On the calibration projects only hono-examples
+moves, 38 to 42 routes, the four new ones protected; the upgrade note says why.
+
+### 60. A template value in a quoted string in a flow mapping, or in a quoted key, could add keys unseen — fixed after v1.24.0
+
+A YAML file with template tags that parses as written is read as written. A value inside a quoted
+string that closes on its own line was taken to stay inside it, but a value that prints a quote ends
+the string, and in a flow mapping or a quoted key what follows becomes keys. So `{"metadata":
+{"name": "{{ .Values.c }}"}}`, with `c` set to `x"}, "kind": "Pod", "apiVersion": "v1", "z": {"a":
+"b`, renders a Pod the manifest checks never read, and `"{{ .Values.c }}": x` with `c` set to
+`kind": Pod #` makes the key `kind`. Jinja and ERB values do the same.
+
+**Measured** on v1.24.0 in factory mode: a project whose only YAML file is `{"metadata": {"name":
+"{{ .Values.c }}"}}`, `{a: "{{ .Values.c }}"}` or `"{{ .Values.c }}": x` exits 0, with no Kubernetes
+manifests found. Go's text/template, jinja2 and erb render such values to a Pod.
+
+**Fixed:** a value in a quoted string in a flow collection, or in a quoted key, now keeps a file
+like these from being read as written: it is named as not read and may hold a manifest, which blocks
+in factory mode. All three reproductions exit 1 in factory mode. GitHub's `${{ }}` is text only in a
+file GitHub reads, as the upgrade note says, so the same forms spelled `${{ … }}` in any other file
+are caught too.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
