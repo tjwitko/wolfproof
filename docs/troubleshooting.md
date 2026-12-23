@@ -314,18 +314,17 @@ the files that **may hold** what the check reads, and the files **skipped for a 
   plain; other Rails values, credentials among them, are not. Nothing was missed. When every unread
   file is one of these, the line says so and is information, in factory mode too.
 
-`{{` inside a comment or a string does not make a file a template, but for such a value inside a
-quoted string, or outside quotes in a flow collection, in a document that is no manifest as written
-and has no `spec`: the file is not read as written. Where a tag that does not close renders all the
-same, the file is read with that tag as text: an ERB `<%`, whose text ERB prints, or a `{{` inside a
-`{% raw %}` block. In a file GitHub reads (under `.github/workflows/` or `.github/actions/`, or one
-document whose mapping has the keys `on` and `jobs` in a `.github`, `.gitea` or `.forgejo` directory
-at any depth), GitHub's `${{ }}` is filled in after the YAML is read, so it is text: one that starts
-with a GitHub context and a `.` or `[` (`${{ secrets.X }}`), or a GitHub function and a `(`, and
-pipes nothing but `||`. Any other `${{`, and every `${{` in any other file (`${{ vars.x }}` in an
-Ansible template), is Go's or Jinja's, which print the `$`. A file is an ERB template when it does
-not parse as YAML and does with its `<% %>` tags taken out, as a Rails `config/database.yml` with
-`<% if %> … <% else %>` lines does.
+`{{` inside a comment or a string does not make a file a template, but such a value inside a quoted
+string, or outside quotes in a flow collection, can keep the file from being read as written. Where
+a tag that does not close renders all the same, the file is read with that tag as text: an ERB `<%`,
+whose text ERB prints, or a `{{` inside a `{% raw %}` block. In a file GitHub reads (under
+`.github/workflows/` or `.github/actions/`, or one document whose mapping has the keys `on` and
+`jobs` in a `.github`, `.gitea` or `.forgejo` directory at any depth), GitHub's `${{ }}` is filled
+in after the YAML is read, so it is text: one that starts with a GitHub context and a `.` or `[`
+(`${{ secrets.X }}`), or a GitHub function and a `(`, and pipes nothing but `||`. Any other `${{`,
+and every `${{` in any other file (`${{ vars.x }}` in an Ansible template), is Go's or Jinja's,
+which print the `$`. A file is an ERB template when it does not parse as YAML and does with its `<%
+%>` tags taken out, as a Rails `config/database.yml` with `<% if %> … <% else %>` lines does.
 
 **"Rails routing is not read for N route(s)"** — each Rails route is followed to its controller's
 `before_action` callbacks, and the routes named here are those whose answer the project's code does

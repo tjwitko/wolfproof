@@ -2229,13 +2229,12 @@ fragment with no `kind`, such as a Helm partial), so a variable no manifest sets
 missing, and blocks, when the only unread files hold none. The exit code outside factory mode does
 not move. On the calibration projects, 4 files are unread, and all 4 are skipped for a valid reason
 (Mastodon's `config/email.yml` and `config/sidekiq.yml`, RailsGoat's `config/database.yml`, a
-juice-shop data file that does not parse). A document that is no manifest as written and has no
-`spec`, but has a template value inside a quoted string that runs on past the value's line, is a key
-or is in a flow collection, or a value outside quotes in a flow collection, a key or where a key
-could start (`kind<%= ENV["C"] %>` on a line of its own), is no longer read as written: the file is
-named as not read, and may hold a manifest, since a value that prints the quote, a comma or a colon
-ends the string or the entry there, or makes the text before it a key, and what follows it becomes
-keys. A manifest as written is read as before, but another document in its file is judged. GitHub's
+juice-shop data file that does not parse). A template value inside a quoted string that runs on past
+the value's line, is a key or is in a flow collection, or a value outside quotes in a flow
+collection, a key or where a key could start (`kind<%= ENV["C"] %>` on a line of its own), can now
+keep a file from being read as written: the file is named as not read, and may hold a manifest,
+since a value that prints the quote, a comma or a colon ends the string or the entry there, or makes
+the text before it a key, and what follows it becomes keys. GitHub's
 `${{ }}` is text only in a file GitHub reads (under `.github/workflows/` or `.github/actions/`, or
 one document whose mapping has the keys `on` and `jobs` in a `.github`, `.gitea` or `.forgejo`
 directory at any depth); elsewhere it is a value like any other, in a workflow-shaped file in
