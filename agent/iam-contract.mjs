@@ -10,7 +10,7 @@ import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { hclResources, hclBlocks, hclAttr, blockAt, TF_SERVICE_ACCOUNT, hclVariableDefaults } from "./hcl-blocks.mjs";
 import { trustStatements, subjectAllowed, denies, podShape, ownAttribute, sharedSid, withoutHclComments } from "./trust-statements.mjs";
-import { yamlDocs, unreadYamlLine } from "./yaml-docs.mjs";
+import { yamlDocs, unreadYamlLine, unreadFile } from "./yaml-docs.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
 
@@ -132,9 +132,9 @@ const ROLE_NAME_FROM_ARN = /:role\/(.+)$/;
 export function irsaAnnotatedRoles(projectDir, unread = []) {
   const out = [];
   for (const f of walkFiles(projectDir, [".yaml", ".yml"])) {
-    const { docs, unread: why } = yamlDocs(f.text);
+    const { docs, unread: why } = yamlDocs(f.text, { file: f.rel });
     if (why) {
-      unread.push({ file: f.rel, why });
+      unread.push(unreadFile(f.rel, f.text, why, "irsa"));
       continue;
     }
     for (const obj of docs) {
@@ -578,7 +578,7 @@ export function checkIrsa(projectDir) {
       ran: false,
       unknown:
         "no ServiceAccount declares an IRSA role annotation, in YAML or in Terraform" +
-        (unread.length ? ` (${unread.length} YAML file(s) were not read: ${unread.slice(0, 5).map((u) => `${u.file}, ${u.why}`).join("; ")})` : ""),
+        (unread.some((u) => u.lost) ? ` (${unread.filter((u) => u.lost).length} YAML file(s) that may hold one were not read: ${unread.filter((u) => u.lost).slice(0, 5).map((u) => `${u.file}, ${u.why}`).join("; ")})` : ""),
       broken: [],
       unmatched: [],
       mismatchedSubject: [],
@@ -741,7 +741,7 @@ export function iamContractFailures(projectDir) {
 
   const irsa = checkIrsa(projectDir);
   if (irsa.ran && irsa.unread.length > 0) {
-    advisories.push(unreadYamlLine("iam", irsa.unread, "An IRSA annotation in them was not checked against its role."));
+    advisories.push(unreadYamlLine("iam", irsa.unread, "irsa", "An IRSA annotation in them was not checked against its role."));
   }
   if (irsa.ran && irsa.broken.length > 0) {
     const list = irsa.broken

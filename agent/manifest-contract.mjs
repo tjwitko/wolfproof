@@ -21,7 +21,7 @@ import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { yamlDocs } from "./yaml-docs.mjs";
+import { yamlDocs, lostCoverage } from "./yaml-docs.mjs";
 import { readSource } from "./source-files.mjs";
 
 
@@ -151,9 +151,12 @@ export function providedEnv(files) {
       continue;
     }
     if (![".yaml", ".yml"].includes(f.ext)) continue;
-    const { docs, unread: why } = yamlDocs(f.text, { maxAliasCount: 100 });
+    const { docs, unread: why } = yamlDocs(f.text, { maxAliasCount: 100, file: f.rel });
     if (why) {
-      unread.push({ file: f.rel, why });
+      // Only a file that could hold a manifest, or a container's `env` or `envFrom` (a fragment
+      // with no `kind`, which a chart or a Kustomize overlay puts into one), could supply a variable;
+      // one that could hold neither (agent/yaml-docs.mjs) supplies nothing.
+      if (lostCoverage(f.text, "manifest") || lostCoverage(f.text, "env")) unread.push({ file: f.rel, why });
       continue;
     }
     for (const doc of docs) {

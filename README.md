@@ -423,7 +423,9 @@ So that a clean verdict is read for what it is:
   formats get advisories only.
 - **Helm templates, until rendered.** The manifest checks skip a file with an unquoted `{{ … }}`
   where YAML expects a value, and name it; run `helm template` and gate the output. An ERB file that
-  is not YAML until rendered is skipped and named the same way; render it with `erb`.
+  is not YAML until rendered is skipped and named the same way; render it with `erb`. One whose text
+  holds no manifest, and none of whose tags could write one, is named as skipped for a valid reason
+  and blocks nothing in factory mode.
 - **Files the secret scan does not read.** Third-party trees, images, fonts, Office files, PDFs,
   `.exe`, gems, rule files, archives, and anything else it takes for a binary file. In
   [factory mode](docs/factory-mode.md#where-the-checks-do-not-look) a change that writes one of these

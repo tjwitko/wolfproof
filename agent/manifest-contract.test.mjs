@@ -253,6 +253,22 @@ test("a workflow with ${{ }} beside a manifest leaves a missing variable missing
   assert.deepEqual(advisories, []);
 });
 
+// GitHub fills in `${{ }}` in a composite action as in a workflow, after reading the YAML: the action
+// is read. The same text in a file GitHub does not read is a Jinja or Ansible value, which can close
+// its quote and print a container's env, so the missing variable is not known.
+test("${{ }} in a quoted flow value is text in a composite action, and a value anywhere GitHub does not read", () => {
+  const action = 'name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n      with: { key: "${{ inputs.key }}", path: "${{ env.HOME }}" }\n';
+  const base = { "server.js": "const url = process.env.DATABASE_URL;\nconsole.log(url.length);\n", "k8s/deploy.yaml": deployment([]) };
+  for (const rel of [".github/actions/setup/action.yml", ".github/workflows/ci.yml"]) {
+    const r = run({ ...base, [rel]: action }, checkManifestContract);
+    assert.equal(r.unknown, null, rel);
+    assert.deepEqual(r.missing.map((m) => m.name), ["DATABASE_URL"], rel);
+  }
+  const r = run({ ...base, "ansible/vars.yml": action }, checkManifestContract);
+  assert.deepEqual(r.missing, []);
+  assert.match(r.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(DATABASE_URL\), but 1 YAML file\(s\) were not read \(ansible\/vars\.yml: a template with a value/);
+});
+
 // Files that parse and are not manifests, with braces as text in each: none of them makes the
 // answer unknown. Only a file that was not read can.
 test("only a file that was not read makes a missing variable unknown", () => {
@@ -265,8 +281,29 @@ test("only a file that was not read makes a missing variable unknown", () => {
   const read = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed }, checkManifestContract);
   assert.equal(read.unknown, null);
   assert.deepEqual(read.missing.map((m) => m.name), ["SUPPORT_API_KEY"]);
-  const broken = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed, "k8s/broken.yaml": "kind: Deployment\n bad: b\n" }, checkManifestContract);
-  assert.deepEqual(broken.missing, []);
-  assert.match(broken.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(SUPPORT_API_KEY\), but 1 YAML file\(s\) were not read \(k8s\/broken\.yaml: did not parse as YAML/);
-  assert.match(broken.unknown, /Render templates \(`helm template`, or `erb` for an ERB template\) and run the gate over the output$/);
+  // A broken file that names only its kind, with no apiVersion, env or containers line, is read
+  // for the keys that parsed before the error, and `kind` alone makes it a manifest.
+  for (const text of ["apiVersion: apps/v1\nkind: Deployment\n bad: b\n", "kind: Deployment\n bad: b\n"]) {
+    const broken = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed, "k8s/broken.yaml": text }, checkManifestContract);
+    assert.deepEqual(broken.missing, [], text);
+    assert.match(broken.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(SUPPORT_API_KEY\), but 1 YAML file\(s\) were not read \(k8s\/broken\.yaml: did not parse as YAML/, text);
+    assert.match(broken.unknown, /Render templates \(`helm template`, or `erb` for an ERB template\) and run the gate over the output$/, text);
+  }
+  // A file that holds no manifest could supply nothing: the missing variable stands.
+  const config = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), ...parsed, "config/database.yml": 'a:\n<% if true %>\n  b: 2\n<% end %>\n', "data/broken.yml": "a: \"x\n b: c\n" }, checkManifestContract);
+  assert.equal(config.unknown, null);
+  assert.deepEqual(config.missing.map((m) => m.name), ["SUPPORT_API_KEY"]);
+  // A fragment that sets a container's env, with no kind (a Helm partial, a Kustomize patch), may
+  // supply it: not known.
+  for (const fragment of [
+    "containers:\n- env:\n  - name: SUPPORT_API_KEY\n{{- range .Values.env }}\n  - name: {{ .name | quote }}\n{{- end }}\n",
+    "{{- if .Values.a }}\nenv:\n- name: SUPPORT_API_KEY\n  value: {{ .Values.u | quote }}\n{{- end }}\n",
+    "{{- if .Values.a }}\nenvFrom:\n- secretRef:\n    name: {{ .Values.s | quote }}\n{{- end }}\n",
+    "containers:\n- env:\n<% if ENV['A'] %>\n  - name: SUPPORT_API_KEY\n<% end %>\n",
+    "containers:\n- env:\n  - name: SUPPORT_API_KEY\n   bad: x\n",
+  ]) {
+    const r = run({ "src/main.py": code, "k8s/deployment.yaml": deployment(["S3_BUCKET"]), "chart/templates/_env.yaml": fragment }, checkManifestContract);
+    assert.deepEqual(r.missing, [], fragment);
+    assert.match(r.unknown, /^1 variable\(s\) the code requires are set by no manifest that was read \(SUPPORT_API_KEY\), but 1 YAML file\(s\) were not read \(chart\/templates\/_env\.yaml: /, fragment);
+  }
 });

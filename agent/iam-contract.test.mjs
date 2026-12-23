@@ -341,9 +341,16 @@ test("a ServiceAccount in a Helm template is not read, and the check says so", (
   const tmpl = "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: app-sa\n  annotations:\n    eks.amazonaws.com/role-arn: {{ .Values.roleArn }}\n";
   const alone = run({ "chart/templates/sa.yaml": tmpl }, checkIrsa);
   assert.equal(alone.ran, false);
-  assert.match(alone.unknown, /no ServiceAccount declares an IRSA role annotation, in YAML or in Terraform \(1 YAML file\(s\) were not read: chart\/templates\/sa\.yaml, a Helm or Go template/);
+  assert.match(alone.unknown, /no ServiceAccount declares an IRSA role annotation, in YAML or in Terraform \(1 YAML file\(s\) that may hold one were not read: chart\/templates\/sa\.yaml, a Helm or Go template/);
+  // A file that holds no annotation, and could write none, is not one that might have.
+  assert.equal(run({ "config/database.yml": "a:\n<% if true %>\n  b: 1\n<% end %>\n" }, checkIrsa).unknown, "no ServiceAccount declares an IRSA role annotation, in YAML or in Terraform");
+  // `${{ }}` in a quoted flow value: GitHub's in a composite action, which is read; a Jinja value
+  // anywhere GitHub does not read, which could write the annotation.
+  const action = 'name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n      with: { key: "${{ inputs.key }}" }\n';
+  assert.equal(run({ ".github/actions/setup/action.yml": action }, checkIrsa).unknown, "no ServiceAccount declares an IRSA role annotation, in YAML or in Terraform");
+  assert.match(run({ "ansible/vars.yml": action }, checkIrsa).unknown, /\(1 YAML file\(s\) that may hold one were not read: ansible\/vars\.yml, a template with a value inside a quoted string/);
   const { advisories } = run({ "chart/templates/sa.yaml": tmpl, "k8s/sa.yaml": sa("arn:aws:iam::123456789012:role/app-role") }, iamContractFailures);
-  assert.ok(advisories.some((a) => /^iam: 1 YAML file\(s\) were not read — chart\/templates\/sa\.yaml \(a Helm or Go template.*An IRSA annotation in them was not checked/.test(a)), advisories.join("\n"));
+  assert.ok(advisories.some((a) => /^iam: 1 YAML file\(s\) were not read: 1 may hold an IRSA role annotation, not checked — chart\/templates\/sa\.yaml \(a Helm or Go template[^)]*; it names the IRSA role annotation\)\. An IRSA annotation in them was not checked/.test(a)), advisories.join("\n"));
 });
 
 // --- a trust policy written as a data "aws_iam_policy_document" ---------------------------------

@@ -2206,6 +2206,45 @@ mode, where it still blocks as not checked. A file whose tags parse as they stan
 (`password: <%= ENV["DB_PASSWORD"] %>`) is read as before, and one that does not parse without its
 tags either keeps the parser's message.
 
+**After v1.24.0: a YAML file that holds nothing a check reads no longer blocks factory mode.** The
+lines naming YAML files the manifest checks did not read now lead with two counts and sort each
+file. One **may hold** what the check reads when its text names it (`kind:` and `apiVersion:`; for
+the IAM check the IRSA role annotation) or one of its template tags could write it when rendered (an
+output tag where a key goes, alone on its line or over several lines, a tag that does not close or
+an ERB tag holding `%%>`, a value whose tag is not one of the shapes known to print one line, as
+`{{ toYaml .Values.pod | nindent 4 }}`, `{{ toJson .Values.manifest }}` and `<%= File.read(path) %>`
+are not, a value inside a quoted string a quote it prints would end with YAML after it (the string
+runs on past the value's line, is a key or is in a flow collection), a value outside quotes in a
+flow collection, a value outside quotes in a key or where a key could start after text that starts a
+key the check reads, an ERB control tag that is not a condition, an `end` or an assignment, or an
+assignment of anything but those shapes), or, read as YAML with its tags taken out, it has a `kind`
+or `apiVersion` key (the role annotation, for the IAM check) or does not parse; it blocks in factory
+mode as before, under the same ids (`k8s-yaml-unread`, `k8s-none-read`, `iam-yaml-unread`), so a
+policy naming them is unchanged. One that holds none and could write none, a Rails
+`config/database.yml` say, is **skipped for a valid reason**: when every unread file is one, the
+line says nothing was missed and is information (`k8s-yaml-skipped`, `iam-yaml-skipped`), and with
+no manifest anywhere the Kubernetes check says it found none (`k8s-none`). The manifest contract
+counts only files that may hold a manifest or a container's `env:`, `envFrom:` or `containers:` (a
+fragment with no `kind`, such as a Helm partial), so a variable no manifest sets is reported
+missing, and blocks, when the only unread files hold none. The exit code outside factory mode does
+not move. On the calibration projects, 4 files are unread, and all 4 are skipped for a valid reason
+(Mastodon's `config/email.yml` and `config/sidekiq.yml`, RailsGoat's `config/database.yml`, a
+juice-shop data file that does not parse). A document that is no manifest as written and has no
+`spec`, but has a template value inside a quoted string that runs on past the value's line, is a key
+or is in a flow collection, or a value outside quotes in a flow collection, a key or where a key
+could start (`kind<%= ENV["C"] %>` on a line of its own), is no longer read as written: the file is
+named as not read, and may hold a manifest, since a value that prints the quote, a comma or a colon
+ends the string or the entry there, or makes the text before it a key, and what follows it becomes
+keys. A manifest as written is read as before, but another document in its file is judged. GitHub's
+`${{ }}` is text only in a file GitHub reads (under `.github/workflows/` or `.github/actions/`, or
+one document whose mapping has the keys `on` and `jobs` in a `.github`, `.gitea` or `.forgejo`
+directory at any depth); elsewhere it is a value like any other, in a workflow-shaped file in
+`config/` too. A value that prints only a number (`Random.rand` given a literal, an ENV read's
+`.to_i`, `| int`) prints none of these, so it alone makes the file skipped, not lost: Mastodon's
+`config/sidekiq.yml`, with `first_in: '<%= Random.rand(5..60) %> minutes'` in a flow list, is not
+read, and is skipped. Where a key could start it prints no colon, and the file is read as written,
+as before.
+
 **After v1.24.0: Rails routes are judged, and an open one blocks.** Rails routes were reported as not
 checked, one line per routes file. Now each route in `config/routes.rb`, and the files it draws, is
 followed to its controller's action and judged by the `before_action` callbacks that run for it,
