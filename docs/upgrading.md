@@ -2288,10 +2288,15 @@ their base64 and hex literals, to temporary directories under `TMPDIR`. A direct
 make (`TMPDIR` a file, or not writable) used to throw out of the check: `sast` was reported as
 crashed and nothing it would have found was reported. Now each is a could-not-run line that names
 the directory and the error ("could not make a temporary directory under /tmp/x (ENOTDIR);
-injection through project helpers was not checked."), and the rest is scanned and reported as
-usual: the direct pass's findings still block. The run is incomplete, exit 3, as before, in factory
-mode too. A rules file that could not be written once its directory was made is reported the same
-way, and its directory removed.
+injection through project helpers was not checked."), and the rest is scanned. A rules file that
+could not be written once its directory was made, or a directory that could not be resolved, is
+reported the same way, and the directory removed. Semgrep writes temporary files of its own under
+`TMPDIR` for some rules, JavaScript's, TypeScript's and PHP's among them: a file it could not check
+for that is named in a could-not-run line with semgrep's error ("semgrep could not use a temporary
+file of its own under /tmp/x (Not a directory)"), where it was named before as a file that could
+not be fully parsed. A file with a syntax error is still named as not fully parsed. What no line
+names was scanned, and its findings are reported. The run is incomplete, exit 3, as before, in
+factory mode too.
 
 ## Keeping current
 

@@ -29,6 +29,7 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, w
 import { spawnSync } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
+import { tmpdir } from "os";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
@@ -362,7 +363,12 @@ function writeCopies(projectDir, literals, copies) {
   if (!literals.size) return;
   try {
     copies.dir = makeTempDir("wolfproof-literals-");
-    copies.dir = realpathSync(copies.dir);
+    // Set before it is resolved, so that the caller removes it if this fails.
+    try {
+      copies.dir = realpathSync(copies.dir);
+    } catch (e) {
+      throw new TempDirError(`could not resolve the temporary directory ${copies.dir} (${e?.code || e?.message})`);
+    }
   } catch (e) {
     if (!(e instanceof TempDirError)) throw e;
     copies.dirError = e.message;
@@ -380,6 +386,20 @@ function writeCopies(projectDir, literals, copies) {
     }
   }
   copies.size = copies.map.size;
+}
+
+// Semgrep writes temporary files of its own for some rules, under the same TMPDIR. One it cannot
+// open there fails the file with an error semgrep calls a syntax error, naming the temporary file:
+// `Sys_error("<TMPDIR>/semgrep-core….mvar-pattern: Not a directory")`. The reason (`Not a
+// directory`) when an error is that, else null: a syntax error in the file names no such path.
+const SYS_ERROR = /Sys_error\("([^"]*)"\)/;
+function semgrepTempFailure(e) {
+  const m = SYS_ERROR.exec(String(e?.message ?? ""));
+  if (!m) return null;
+  const under = tmpdir();
+  if (!m[1].startsWith(under.endsWith(path.sep) ? under : under + path.sep)) return null;
+  const at = m[1].lastIndexOf(": ");
+  return at === -1 ? "an error" : m[1].slice(at + 2);
 }
 
 function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
@@ -410,6 +430,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   let version = null;
   const results = [];
   const unparsed = new Set();
+  const tempFailed = new Map();
   // The first pass carries the helper summary rules beside the project's own (#22, sast-hops.mjs).
   const taint = loadTaintRules();
   // Without a directory for them the first pass runs the project's rules alone, and the helper pass
@@ -437,13 +458,30 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   for (const doc of first.docs) {
     version ||= doc.version || null;
     for (const x of doc.results || []) (String(x.check_id).endsWith("--summary") ? summaryResults : results).push(x);
-    for (const e of doc.errors || []) if (e.path) unparsed.add(path.relative(projectDir, e.path));
+    for (const e of doc.errors || []) {
+      if (!e.path) continue;
+      const why = semgrepTempFailure(e);
+      if (why) tempFailed.set(e.path, why);
+      else unparsed.add(path.relative(projectDir, e.path));
+    }
   }
+  // A file semgrep could not check because a temporary file of its own failed is not checked, not
+  // unparsed, whatever else it said of the file.
+  for (const file of tempFailed.keys()) unparsed.delete(path.relative(projectDir, file));
   // A file the first pass did not scan defined no helper anyone knows of, so calls to its helpers go
   // unchecked as well; it is not scanned again for calls of its own, which would only time out again.
   // could-not-run: sast-incomplete
   const couldNotRun = [...linkLines, ...leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define")];
-  const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached, ...first.refused]);
+  if (tempFailed.size) {
+    const named = [...tempFailed.keys()].map((file) => path.relative(projectDir, file)).sort();
+    const why = [...new Set(tempFailed.values())].join(", ");
+    // could-not-run: sast-incomplete
+    couldNotRun.push(
+      `semgrep could not use a temporary file of its own under ${tmpdir()} (${why}), so injection in ${named.length} file(s) was not checked, ` +
+        `nor injection through the helpers they define: ${named.slice(0, 10).join(", ")}${named.length > 10 ? `, +${named.length - 10} more` : ""}.`
+    );
+  }
+  const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached, ...first.refused, ...tempFailed.keys()]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
   // first pass's findings and what it left out are reported as they are.
   let hops;
