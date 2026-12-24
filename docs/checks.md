@@ -1356,9 +1356,6 @@ check:
   cloud credentials there, or in `~/.aws`, reach those providers.
 - **Go**: `go mod tidy` and `go build` in a `golang` container with network, the project mounted
   read-only. This compiles the project without running it, and fetches the modules `go.mod` names.
-- **Git**: the gate runs git in the project. A repository that arrives with its own `.git`
-  directory, as an archive or on a shared disk rather than as a fresh clone, has git run what its
-  `.git/config` names (`core.fsmonitor`, for one), as any git command there would.
 
 So treat a run of wolfproof on a project as running that project's code. Run it on a project you did
 not write only where that code can do no harm: in CI, on a runner that holds no secrets you care
