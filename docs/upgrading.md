@@ -2383,6 +2383,12 @@ project's control, and passes checkov only the settings that choose what it repo
   configuration, global and system, and not from the repository's. A repository whose own
   configuration sets a filter driver (other than Git LFS's) can now show files as changed that did
   not show before, in the uncommitted-work check and in factory mode's comparison with the base.
+  The Action's fetch of the base in factory mode is one of those commands: it uses your own ssh
+  command, proxy and credential helpers, never the `ext::` transport, and the repository's
+  `remote.<name>.uploadpack` no longer applies. A checkout that could fetch only through a credential
+  helper set in the repository's own configuration now gets factory mode's exit 3 for commits that
+  are not all in the checkout. `actions/checkout` keeps its token as a header, not a helper, and is
+  not affected.
 - checkov reads `.checkov.yaml` or `.checkov.yml` from the directory it scans and the one it is
   started in. The gate reads those files first, and starts checkov only when every setting in them is
   one that chooses what checkov reports (listed in

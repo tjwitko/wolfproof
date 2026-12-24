@@ -40,7 +40,9 @@ export function fetchForFactory(projectDir, base, { deepen = DEEPEN } = {}) {
   const fetched = [];
   const fetch = (...args) => {
     fetched.push(args.join(" "));
-    return git("fetch", "--no-tags", "--quiet", ...args).status === 0;
+    // git-upload-pack by name: remote.<name>.uploadpack can be given more than once, and git takes the
+    // repository's first (lib/git-guard.mjs).
+    return git("fetch", "--no-tags", "--quiet", "--upload-pack=git-upload-pack", ...args).status === 0;
   };
   if (!resolve(base)) {
     if (/[~^]/.test(base)) fetch("--deepen=1", "origin");
