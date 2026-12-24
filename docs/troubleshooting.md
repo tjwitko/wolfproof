@@ -71,6 +71,18 @@ A line that says "semgrep was stopped by SIGKILL" (or another signal) "and not b
 means something else ended Semgrep, usually the system's out-of-memory killer: the batch was split and
 retried like a slow one, and these files were still stopped alone. Give the run more memory.
 
+**`exit 3` and "could not make a temporary directory under DIR", or "semgrep could not use a
+temporary file of its own under DIR"** — the injection check writes the rules of its helper pass,
+and copies of code files over 1 MB without their base64 and hex literals, to temporary directories
+under `TMPDIR` (`/tmp` when it is not set), and could not make one there: the error in brackets
+says why, `ENOTDIR` when `TMPDIR` names a file, `EACCES` when it is not writable, `ENOSPC` when
+the disk is full. Semgrep writes temporary files of its own there for some rules, JavaScript's,
+TypeScript's and PHP's among them, and a file it could not check for that is named in a line of its
+own, with semgrep's error (`Not a directory`, `Permission denied`). Each line says what was left
+out: injection through project helpers, or the files it names. What no line names was scanned, and
+its findings are reported. Point `TMPDIR` at a directory the gate can write to, or unset it, and
+run again.
+
 **`exit 3` and "the project could not be copied into the Go container, so the Go build did not run"**
 — the Go build copies the project inside its container and builds the copy, and the copy failed, so
 nothing was built. tar's own message follows. Two causes are common. A file or directory the container

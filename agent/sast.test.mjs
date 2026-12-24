@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync, readlinkSync, chmodSync } from "fs";
 import { spawnSync } from "child_process";
+import fsModule from "fs";
+import { syncBuiltinESMExports } from "module";
 import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -253,6 +255,203 @@ scanner("a copy that cannot be written is named as not checked, and nothing is l
   }
 });
 
+// A temporary directory that cannot be made, TMPDIR a file say, is a could-not-run line naming the
+// directory and the error, not a crash of the check: the helper pass's rules and the copies of files
+// over 1 MB each need one, and what does not need one is still scanned and reported.
+const ownTmp = (fn) => {
+  const own = mkdtempSync(path.join(tmpdir(), "sast-tmpfile-"));
+  try {
+    return fn(own);
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+};
+const noDir = (file) => `could not make a temporary directory under ${file} (ENOTDIR)`;
+
+scanner("with no temporary directory for the helper pass, the direct pass still runs and reports, and the helper pass is not checked", () => {
+  ownTmp((own) => {
+    const file = path.join(own, "tmp");
+    writeFileSync(file, "a file, not a directory\n");
+    within({ "small.py": FLASK }, (d) => {
+      const r = withTmpdir(file, () => sastFailures(d));
+      assert.equal(r.failures.length, 2, r.failures.join("\n"));
+      assert.match(r.failures.join("\n"), /command injection — .*\bsmall\.py:6\b/);
+      assert.match(r.failures.join("\n"), /SQL injection — .*\bsmall\.py:9\b/);
+      assert.deepEqual(r.couldNotRun, [`${noDir(file)}; injection through project helpers was not checked.`]);
+    });
+    assert.deepEqual(readdirSync(own), ["tmp"], "nothing left behind");
+  });
+});
+
+scanner("with no temporary directory at all, the helper pass and the files over 1 MB are each named as not checked, and the rest is reported", () => {
+  ownTmp((own) => {
+    const file = path.join(own, "tmp");
+    writeFileSync(file, "a file, not a directory\n");
+    within({ "big/app.py": `A = """${b64(1100 * 1024)}"""\n${FLASK}`, "small.py": FLASK }, (d) => {
+      const r = withTmpdir(file, () => sastFailures(d));
+      const failures = r.failures.join("\n");
+      assert.match(failures, /command injection — .*\bsmall\.py:6\b/, "the rest is scanned");
+      assert.doesNotMatch(failures, /app\.py/, "the file not copied is not scanned whole");
+      assert.deepEqual(r.couldNotRun, [
+        `${noDir(file)}; injection through project helpers was not checked.`,
+        `${noDir(file)} for copies of 1 file(s) over 1 MB without their base64 and hex literals, so injection in them was not checked: big/app.py.`,
+      ]);
+    });
+    assert.deepEqual(readdirSync(own), ["tmp"], "nothing left behind");
+  });
+});
+
+// A file over 1 MB with no copy is not given to semgrep whole, where it would be skipped without a
+// word: only the rest is, in one call, and no helper pass runs.
+test("with no temporary directory for the copies, a file over 1 MB is not given to semgrep at all", () => {
+  ownTmp((own) => {
+    const file = path.join(own, "tmp");
+    writeFileSync(file, "a file, not a directory\n");
+    within({ "big.py": `A = """${b64(1100 * 1024)}"""\nINJECTED\n`, "a.py": "INJECTED\n" }, (d) =>
+      withFakeSemgrep({}, (calls) => {
+        const r = withTmpdir(file, () => sastFailures(d));
+        assert.deepEqual(calls(), [1]);
+        assert.match(r.failures.join("\n"), /command injection — .*\ba\.py:1\b/);
+        assert.equal(r.couldNotRun.length, 2, JSON.stringify(r.couldNotRun));
+        assert.match(r.couldNotRun[1], /so injection in them was not checked: big\.py\.$/);
+      })
+    );
+  });
+});
+
+// Semgrep writes temporary files of its own under TMPDIR for some rules, JavaScript's and
+// TypeScript's among them. A file it could not check for that is named as not checked, with its
+// reason, and not as unparsed; a file with a real syntax error is still unparsed.
+const EXPRESS = `const express = require("express");
+const { exec } = require("child_process");
+const app = express();
+app.get("/run", (req, res) => {
+  exec(req.query.cmd, (err, out) => res.send(out));
+});
+`;
+scanner("with TMPDIR a file, the JavaScript and TypeScript files semgrep could not check are named as not checked, not as unparsed", () => {
+  const files = { "app.js": EXPRESS, "web/app.ts": EXPRESS, "bad.js": "function ( {\n", "small.py": FLASK };
+  ownTmp((own) => {
+    within(files, (d) => {
+      const whole = withTmpdir(own, () => sastFailures(d));
+      assert.match(whole.failures.join("\n"), /command injection — [^\n]*\bapp\.js:5\b[^\n]*\bweb\/app\.ts:5\b/, "both are found with a usable TMPDIR");
+      assert.equal(whole.couldNotRun, undefined);
+      const file = path.join(own, "tmp");
+      writeFileSync(file, "a file, not a directory\n");
+      const r = withTmpdir(file, () => sastFailures(d));
+      const failures = r.failures.join("\n");
+      assert.match(failures, /command injection — .*\bsmall\.py:6\b/, "Python is still reported");
+      assert.doesNotMatch(failures, /app\.[jt]s/);
+      assert.deepEqual(r.couldNotRun, [
+        `semgrep could not use a temporary file of its own under ${file} (Not a directory), so injection in 2 file(s) was not checked, ` +
+          "nor injection through the helpers they define: app.js, web/app.ts.",
+        `${noDir(file)}; injection through project helpers was not checked.`,
+      ]);
+      const unparsed = r.advisories.filter((a) => /could not be fully parsed/.test(a));
+      assert.equal(unparsed.length, 1, r.advisories.join("\n"));
+      assert.match(unparsed[0], /^sast: 1 file\(s\) could not be fully parsed, so parts of them were not checked — bad\.js\.$/);
+    });
+  });
+});
+
+// Which errors are semgrep's own temporary files: one under TMPDIR, whatever else semgrep said of the
+// file; one elsewhere is a parse error like any other. A file not checked is not given to the helper
+// pass either.
+test("only an error naming a temporary file under TMPDIR is semgrep's own, and its file is left out of the helper pass", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "t.py": "TEMP_FAIL ALSO_SYNTAX\nfrom lib import helper\nhelper(x)\n",
+    "e.py": "TEMP_FAIL ELSEWHERE\n",
+    "g.py": "INJECTED\n",
+  };
+  ownTmp((own) =>
+    within(files, (d) =>
+      withFakeSemgrep({}, (calls) => {
+        const r = withTmpdir(own, () => sastFailures(d));
+        assert.deepEqual(calls(), [4, "hop 1"], "the helper pass is given lib.py, not t.py");
+        assert.match(r.failures.join("\n"), /command injection — .*\bg\.py:1\b/);
+        assert.deepEqual(r.couldNotRun, [
+          `semgrep could not use a temporary file of its own under ${own} (Not a directory), so injection in 1 file(s) was not checked, nor injection through the helpers they define: t.py.`,
+        ]);
+        assert.ok(r.advisories.includes("sast: 1 file(s) could not be fully parsed, so parts of them were not checked — e.py."), r.advisories.join("\n"));
+      })
+    )
+  );
+});
+
+// The copies' directory made but not resolved: the files over 1 MB are named as not checked with the
+// error, the rest is reported, and the directory is removed.
+scanner("a directory for the copies that cannot be resolved is named, and removed", () => {
+  ownTmp((own) => {
+    within({ "big/app.py": `A = """${b64(1100 * 1024)}"""\n${FLASK}`, "small.py": FLASK }, (d) => {
+      const real = fsModule.realpathSync;
+      fsModule.realpathSync = (p, ...rest) => {
+        if (path.basename(String(p)).startsWith("wolfproof-literals-")) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+        return real(p, ...rest);
+      };
+      syncBuiltinESMExports();
+      let r;
+      try {
+        r = withTmpdir(own, () => sastFailures(d));
+      } finally {
+        fsModule.realpathSync = real;
+        syncBuiltinESMExports();
+      }
+      const failures = r.failures.join("\n");
+      assert.match(failures, /command injection — .*\bsmall\.py:6\b/, "the rest is scanned");
+      assert.doesNotMatch(failures, /app\.py/);
+      assert.equal(r.couldNotRun.length, 1, JSON.stringify(r.couldNotRun));
+      const dir = (own + path.sep + "wolfproof-literals-").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      assert.match(r.couldNotRun[0], new RegExp(`^could not resolve the temporary directory ${dir}\\w+ \\(EIO\\) for copies of 1 file\\(s\\) over 1 MB without their base64 and hex literals, so injection in them was not checked: big/app\\.py\\.$`));
+    });
+    assert.deepEqual(readdirSync(own).filter((e) => /^(?:sast-hops|wolfproof-literals)-/.test(e)), [], "nothing left behind");
+  });
+});
+
+// A directory that was made but whose rules file cannot be written (a full disk) is removed, and the
+// helper pass named as not checked: in the first pass, and in a hop after the first pass's helpers
+// were found.
+const failingWrite = (nth, fn) => {
+  const real = fsModule.writeFileSync;
+  let n = 0;
+  fsModule.writeFileSync = (p, ...rest) => {
+    if (String(p).endsWith(`${path.sep}rules.yaml`) && path.basename(path.dirname(String(p))).startsWith("sast-hops-") && ++n === nth) {
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    }
+    return real(p, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    return fn();
+  } finally {
+    fsModule.writeFileSync = real;
+    syncBuiltinESMExports();
+  }
+};
+const HELPER = {
+  "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+  "app.py": `from flask import Flask, request\nfrom lib import helper\napp = Flask(__name__)\n@app.get("/h")\ndef h():\n    helper(request.args["c"])\n    return "ok"\n${FLASK.split("\n").slice(1).join("\n")}`,
+};
+
+scanner("a rules file that cannot be written leaves no directory behind, and the helper pass is named as not checked", () => {
+  ownTmp((own) => {
+    within(HELPER, (d) => {
+      const whole = withTmpdir(own, () => sastFailures(d));
+      assert.match(whole.failures.join("\n"), /command injection — .*\bapp\.py:6\b/, "the helper pass finds the call through helper()");
+      assert.equal(whole.couldNotRun, undefined);
+      for (const nth of [1, 2]) {
+        const r = withTmpdir(own, () => failingWrite(nth, () => sastFailures(d)));
+        const failures = r.failures.join("\n");
+        assert.match(failures, /command injection — .*\bapp\.py:12\b/, `write ${nth}: the direct pass is reported`);
+        assert.doesNotMatch(failures, /\bapp\.py:6\b/, `write ${nth}: no finding through the helper`);
+        assert.deepEqual(r.couldNotRun, [`could not write a file in a temporary directory under ${own} (ENOSPC); injection through project helpers was not checked.`], `write ${nth}`);
+        // semgrep keeps its own files there; none of ours is left.
+        assert.deepEqual(readdirSync(own).filter((e) => /^(?:sast-hops|wolfproof-literals)-/.test(e)), [], `write ${nth}: nothing left behind`);
+      }
+    });
+  });
+});
+
 test("a file over 1 MB that is still over without its literals is not a target", () => {
   within({ "big.py": `${"x = f(1)\n".repeat(120_000)}s = "${b64(1100 * 1024)}"\n`, "go.go": `package main\nvar s = "${b64(1100 * 1024)}"\n` }, (d) =>
     assert.deepEqual(sastTargets(d), [])
@@ -502,7 +701,15 @@ const results = hop ? [] : files.flatMap((f, i) => [
     extra: { severity: "INFO", message: "summary~~helper~~cmd", metadata: { category: "command injection" } },
   }] : []),
 ]);
-process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results, errors: [] }));
+// TEMP_FAIL: semgrep's error for a temporary file of its own it could not open, under TMPDIR, or
+// in a directory beside it whose name starts with TMPDIR's with ELSEWHERE; ALSO_SYNTAX adds a syntax
+// error in the same file.
+const tempDir = require("os").tmpdir();
+const errors = hop ? [] : files.flatMap((f, i) => texts[i].includes("TEMP_FAIL") ? [
+  { code: 3, level: "warn", type: "Other syntax error", path: f, message: "Other syntax error at line " + f + ":1:\\n Sys_error(\\"" + (texts[i].includes("ELSEWHERE") ? tempDir + "-other" : tempDir) + "/semgrep-core1-a.mvar-pattern: Not a directory\\")" },
+  ...(texts[i].includes("ALSO_SYNTAX") ? [{ code: 3, level: "warn", type: "Syntax error", path: f, message: "Syntax error at line " + f + ":2" }] : []),
+] : []);
+process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results, errors }));
 `;
 
 function withFakeSemgrep(env, fn) {
