@@ -1303,7 +1303,8 @@ needs. Swift only on macOS. PHP is not supported, and the run says so; the injec
 reads it.
 
 **Could not run:** CodeQL missing, a CLI without the bundle's query suites, a language CodeQL could
-not build or extract (the build's own error is quoted), or no readable SARIF. The run exits 3.
+not build or extract (the build's own error is quoted), a file that could not be copied for it or a
+directory that could not be listed (each named), or no readable SARIF. The run exits 3.
 
 What the project cannot change: the scan reads a copy of the project made by the same walk as the
 other checks, so skipped directories, declared fixtures and symbolic links are left out, and a build

@@ -2295,8 +2295,9 @@ reported the same way, and the directory removed. Semgrep writes temporary files
 for that is named in a could-not-run line with semgrep's error ("semgrep could not use a temporary
 file of its own under /tmp/x (Not a directory)"), where it was named before as a file that could
 not be fully parsed. A file with a syntax error is still named as not fully parsed. What no line
-names was scanned, and its findings are reported. The run is incomplete, exit 3, as before, in
-factory mode too.
+names was scanned, and its findings are reported. The run is incomplete, exit 3, in factory mode too.
+**That is new where only semgrep's own temporary files failed:** a project with nothing else wrong
+exited 0 outside factory mode, with the file named as one that could not be fully parsed.
 
 **After v1.25.0: a temporary directory any check cannot make is named, not a failure of the whole
 gate.** The scans of a package.json with no lockfile and of a requirements file that does not pin,
@@ -2322,7 +2323,8 @@ directory, the error and what was not checked, the other checks report, and noth
   among them, `codeql: 2 path(s) could not be copied to a temporary directory under /tmp/x
   (ENAMETOOLONG) — a.py, lib/ — so they were not analysed.`; and for a directory of the project that
   could not be listed, `codeql: 1 director(ies) could not be listed (EACCES) — private/ — so what
-  they hold was not analysed.`
+  they hold was not analysed.` Before, CodeQL left such a file or directory out with nothing said, so
+  a `--codeql` run that passed can now exit 3.
 - `factory: the base 0123456789ab could not be read (could not make a temporary directory under
   /tmp/x (ENOTDIR)), so what predates this change cannot be told apart from what it added. Not
   judged: the exemptions and snapshot entries it granted itself, code it wrote or moved where no
@@ -2349,7 +2351,8 @@ path outside `TMPDIR`, names the file as not checked with the whole error ("semg
 operating system error (No space left on device)"). A syntax error is still a file that could not
 be fully parsed, whatever its source says. A file semgrep fails for either in the helper pass is
 named for its calls to helpers ("so request data 1 file(s) pass to a project helper was not checked:
-app.js.").
+app.js."). Before, a failure in the helper pass alone was not mentioned. A file named in any of these
+ways makes the run exit 3, where a project with nothing else wrong exited 0 outside factory mode.
 
 **After v1.25.0: a machine without terraform gets a could-not-run line for each Terraform root, not
 a blocking finding.** terraform-guard answers each root with a refusal, "terraform is not installed

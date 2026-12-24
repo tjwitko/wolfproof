@@ -3413,6 +3413,39 @@ in factory mode. All three reproductions exit 1 in factory mode. GitHub's `${{ }
 file GitHub reads, as the upgrade note says, so the same forms spelled `${{ … }}` in any other file
 are caught too.
 
+### 61. A file semgrep could not check for want of a temporary file read as one with a syntax error — fixed after v1.25.0
+
+Semgrep's engine writes temporary files of its own for some rules, JavaScript's, TypeScript's and
+PHP's among them. When it cannot, it reports the file with the same kind of error as one it cannot
+parse, so the gate said the file "could not be fully parsed", an advisory. What the rules would have
+found in it was lost, and in default mode nothing else stopped the run. The pass that follows request
+data into a project's helpers did not read these errors at all, so a failure there alone was not
+mentioned. This needs the temporary directory to fail for semgrep and not for the gate, a disk that
+fills during the scan for instance.
+
+**Measured** on v1.25.0, with a stand-in that replays semgrep's own error: a JavaScript handler that
+passes `req.query.c` to `exec` exits 0 in default mode, and so does one that passes it to a helper
+that does, when only the helper pass fails. In factory mode the first blocks, as an unparsed file.
+
+**Fixed:** a file semgrep failed for with an operating system error is a could-not-run line with that
+error, in the helper pass too. Both reproductions exit 3 and name the file. A file with a syntax error
+is still one that could not be fully parsed.
+
+### 62. `--codeql` left out a file it could not copy, with nothing said — fixed after v1.25.0
+
+CodeQL analyses a copy of the project in a temporary directory. A file that could not be copied, or a
+directory that could not be listed, was taken for one deleted during the walk and left out. If nothing
+else was in a language CodeQL analyses, the run said so and the check read clean. A path that fits in
+the project can be too long under the temporary directory, so the project could cause this one.
+
+**Measured** on v1.25.0: a project whose one JavaScript file has a path of 975 characters gives
+"nothing here is in a language CodeQL analyses" and a clean CodeQL row, in default and factory mode.
+The other checks read the file, and reported its command injection: only what CodeQL alone finds was
+lost.
+
+**Fixed:** each such file and directory is named with the error in a could-not-run line, and the run
+exits 3. The other files are still analysed.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
