@@ -156,12 +156,14 @@ test("codeql that is not there makes the run incomplete", () => {
 test("a CLI without the bundle's query suites is could-not-run, not clean", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "wolfproof-codeql-"));
   try {
-    const dist = path.join(dir, "dist");
+    // A directory with spaces and parentheses in its name, as an install's can have.
+    const dist = path.join(dir, "code ql (2.27)");
     mkdirSync(dist);
     const bin = fakeCodeql(dir, `echo '{"version":"2.27.3","unpackedLocation":"${dist}"}'`);
     const r = scanSource(project(dir), { env: { PATH: process.env.PATH, WOLFPROOF_CODEQL: bin } });
     assert.equal(r.couldNotRun.length, 1);
-    assert.match(r.couldNotRun[0], /^codeql \(python\): the code-scanning suite for python is not in .*, so Python was not analysed\. Install the CodeQL bundle, not the CLI alone\.$/);
+    assert.equal(r.couldNotRun[0], `codeql (python): the code-scanning suite for python is not in ${dist}, so Python was not analysed. Install the CodeQL bundle, not the CLI alone.`);
+    assert.equal(machineClassOf(r.couldNotRun[0]), "codeql-suite-absent");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

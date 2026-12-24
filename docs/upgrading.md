@@ -2351,6 +2351,23 @@ be fully parsed, whatever its source says. A file semgrep fails for either in th
 named for its calls to helpers ("so request data 1 file(s) pass to a project helper was not checked:
 app.js.").
 
+**After v1.25.0: a machine without terraform gets a could-not-run line for each Terraform root, not
+a blocking finding.** terraform-guard answers each root with a refusal, "terraform is not installed
+or not on PATH. Install it with `brew install hashicorp/tap/terraform` and retry.", and the gate
+reported that as a blocking finding about the configuration, exit 1. Now each root gets
+`terraform_plan(infra): terraform is not installed or not on PATH, so terraform-guard neither planned
+nor scanned this configuration, and none of its rules ran.`, with how to install Terraform under it,
+and the run is incomplete: **exit 3 where it was 1**, in factory mode too. **The local pre-commit hook
+now warns and lets the commit through where it blocked**, as it does for the other tools a machine
+can lack, unless something else blocks, or the project's own configuration names terraform-guard
+(`controls.terraform-guard`). The gate reads that answer this way only when it is the whole of what
+terraform-guard said and the gate confirms it: the gate cannot start terraform either, with none on
+`PATH` or one that is not executable. terraform-guard can give the same answer with terraform
+installed, so where the gate can start terraform the answer is a finding, as before, and so is any
+other refusal from terraform-guard. The patterns that class this line and CodeQL's line for a
+missing query suite as a part of this machine now match the gate's own lines exactly. A root whose
+name holds "): " cannot be told apart from the rest of the line, and its line blocks in the hook.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

@@ -4,23 +4,25 @@
 // terraform_plan in terraform-guard's shape, so the test needs no terraform, provider or network.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync } from "fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, realpathSync, chmodSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
-import { placeholderAdvisories } from "../lib/gate-core.mjs";
+import { placeholderAdvisories, TERRAFORM_ABSENT_ANSWER, terraformAbsentLine } from "../lib/gate-core.mjs";
 import { classifyAdvisory } from "../lib/advisory-classes.mjs";
+import { machineClassOf } from "../lib/could-not-run-classes.mjs";
 
 const CLI = fileURLToPath(new URL("./validate.mjs", import.meta.url));
 
 // A minimal MCP server over stdio: the handshake, the one tool, and its canned report.
 // As terraform-guard does, it answers with isError where the report is a refusal.
-const STUB = (report, refused = report?.ok === false) => `
+const STUB = (report, refused = report?.ok === false, more = []) => `
 import { createInterface } from "readline";
 const report = ${JSON.stringify(report)};
 const refused = ${JSON.stringify(refused)};
+const more = ${JSON.stringify(more)};
 const tools = [{ name: "terraform_plan", description: "stub", inputSchema: { type: "object", properties: { working_dir: { type: "string" } } } }];
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
@@ -28,15 +30,37 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: msg.params?.protocolVersion ?? "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "stub", version: "1.2.0" } } });
   else if (msg.method === "tools/list") send({ jsonrpc: "2.0", id: msg.id, result: { tools } });
+  else if (msg.method === "tools/call" && refused === "error-report") send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: report } });
   else if (msg.method === "tools/call" && refused === "error") send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "stub\\nfailed" } });
-  else if (msg.method === "tools/call") send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: typeof report === "string" ? report : JSON.stringify(report) }], ...(refused ? { isError: true } : {}) } });
+  else if (msg.method === "tools/call") send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: typeof report === "string" ? report : JSON.stringify(report) }, ...more.map((text) => ({ type: "text", text }))], ...(refused ? { isError: true } : {}) } });
   else if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: {} });
 });
 `;
 
 const SCANNED = { ok: true, planId: null, applyable: false, planScanned: true, violations: [], violationCount: 0, message: "Scanned clean: 0 violations." };
 
-function gate(report, refused) {
+// What is called terraform on the PATH a run is given, when a test sets it: nothing, a program that
+// starts, a directory, a file that is not executable, and an executable with no interpreter line.
+const TERRAFORM_ON_PATH = {
+  none: () => {},
+  runs: (p) => { writeFileSync(p, "#!/bin/sh\nexit 0\n"); chmodSync(p, 0o755); },
+  dir: (p) => mkdirSync(p),
+  noexec: (p) => writeFileSync(p, "#!/bin/sh\nexit 0\n"),
+  noshebang: (p) => { writeFileSync(p, "exit 0\n"); chmodSync(p, 0o755); },
+};
+
+/** The PATH for a run with only node, git and the terraform asked for, or this process's when none is. */
+function pathWith(dir, terraform) {
+  if (!terraform) return process.env.PATH;
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  symlinkSync(process.execPath, path.join(bin, "node"));
+  symlinkSync(spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim(), path.join(bin, "git"));
+  TERRAFORM_ON_PATH[terraform](path.join(bin, "terraform"));
+  return `${bin}:/usr/bin:/bin`;
+}
+
+function gate(report, refused, more, terraform) {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tf-placeholders-")));
   try {
     const proj = path.join(dir, "proj");
@@ -47,8 +71,8 @@ function gate(report, refused) {
     git("add", "-A");
     git("commit", "-qm", "x");
     const stub = path.join(dir, "stub.mjs");
-    writeFileSync(stub, STUB(report, refused));
-    const r = spawnSync(process.execPath, [CLI, proj, "--json"], { encoding: "utf8", timeout: 300_000, maxBuffer: 1 << 26, env: { ...process.env, TFGUARD_SERVER: stub } });
+    writeFileSync(stub, STUB(report, refused, more));
+    const r = spawnSync(process.execPath, [CLI, proj, "--json"], { encoding: "utf8", timeout: 300_000, maxBuffer: 1 << 26, env: { ...process.env, TFGUARD_SERVER: stub, PATH: pathWith(dir, terraform) } });
     let doc = null;
     try {
       doc = JSON.parse(r.stdout);
@@ -139,6 +163,53 @@ test("what blocked, and what could not authenticate, are as they were, through t
   const auth = gate({ ok: false, planScanned: false, unscannableReason: "provider-authentication", violations: [], message: "x" }, false);
   assert.deepEqual([auth.findings, auth.couldNotRun], [[], []]);
   assert.match(auth.advisories.join("\n"), /^terraform_plan\(terraform\): the plan could not authenticate/m);
+});
+
+// terraform-guard's answer when terraform cannot be started is a part of this machine that is missing,
+// and only that answer: the refusal, with that sentence and nothing else, on a machine where the gate
+// cannot start terraform either. Each run here has no terraform on its PATH unless it says otherwise.
+test("terraform-guard's refusal for want of terraform could not run, and nothing else it says is read as that, through the CLI", () => {
+  for (const terraform of ["none", "dir", "noexec"]) {
+    const absent = gate(TERRAFORM_ABSENT_ANSWER, true, [], terraform);
+    assert.deepEqual([absent.code, absent.couldNotRun, absent.findings, absent.advisories], [3, [terraformAbsentLine("terraform")], [], []], `${terraform}: ${absent.out}`);
+    assert.equal(machineClassOf(absent.couldNotRun[0]), "terraform-absent");
+  }
+  // The same answer where the gate can start terraform is a finding, as any refusal is: terraform-guard
+  // gives it for more than a terraform that cannot be started. An executable that cannot be run for want
+  // of an interpreter line started as far as the gate can tell, and is not taken as absent.
+  for (const terraform of ["runs", "noshebang"]) {
+    const r = gate(TERRAFORM_ABSENT_ANSWER, true, [], terraform);
+    assert.match(r.findings.join("\n"), /^terraform_plan\(terraform\):\nTOOL REPORTED A PROBLEM:\nterraform is not installed or not on PATH\./, `${terraform}: ${r.out}`);
+    assert.deepEqual(r.couldNotRun, [], terraform);
+  }
+  // Refusals that are not that answer: each is a finding, as any refusal is.
+  for (const [answer, more] of [
+    [`${TERRAFORM_ABSENT_ANSWER}\n`],
+    [` ${TERRAFORM_ABSENT_ANSWER}`],
+    [TERRAFORM_ABSENT_ANSWER.replace("brew install", "brew  install")],
+    [TERRAFORM_ABSENT_ANSWER.toUpperCase()],
+    [TERRAFORM_ABSENT_ANSWER.slice(0, -1)],
+    [`Error: ${TERRAFORM_ABSENT_ANSWER}`],
+    [`${TERRAFORM_ABSENT_ANSWER} Error: Invalid block`],
+    [`Refusing to plan-approve: the plan said "${TERRAFORM_ABSENT_ANSWER}"`],
+    [JSON.stringify({ ok: false, planScanned: false, violations: [], message: TERRAFORM_ABSENT_ANSWER })],
+    [TERRAFORM_ABSENT_ANSWER, ["more"]],
+    [TERRAFORM_ABSENT_ANSWER, [""]],
+  ]) {
+    const r = gate(answer, true, more, "none");
+    const label = JSON.stringify([answer, more]);
+    assert.match(r.findings.join("\n"), /^terraform_plan\(terraform\):\nTOOL REPORTED A PROBLEM:\n/, `${label}: ${r.out}`);
+    assert.deepEqual(r.couldNotRun, [], label);
+  }
+  // The same sentence as an answer that is not a refusal, or as a failed call: not a report of a scan,
+  // and not a part of this machine that is missing.
+  for (const refused of [false, "error-report"]) {
+    const r = gate(TERRAFORM_ABSENT_ANSWER, refused, [], "none");
+    assert.equal(r.code, 3, r.out);
+    assert.equal(r.couldNotRun.length, 1, r.out);
+    assert.match(r.couldNotRun[0], /^terraform_plan\(terraform\): terraform-guard's answer is not the report of a scan\b/);
+    assert.equal(machineClassOf(r.couldNotRun[0]), null, r.couldNotRun[0]);
+  }
 });
 
 test("what a report names is on one line", () => {
