@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.25.0
+wolfproof 1.25.1
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.25.0
-- uses: tjwitko/wolfproof@v1.25.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.25.1
+- uses: tjwitko/wolfproof@v1.25.1
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.25.0
+npm install --save-dev github:tjwitko/wolfproof#v1.25.1
 ```
 
 ## 3. Refresh what setup wrote
@@ -2280,9 +2280,9 @@ directory at any depth); elsewhere it is a value like any other, in a workflow-s
 read, and is skipped. Where a key could start it prints no colon, and the file is read as written,
 as before.
 
-### After v1.25.0
+### In v1.25.1
 
-**After v1.25.0: a temporary directory the injection check cannot make is named, not a crash.**
+**In v1.25.1: a temporary directory the injection check cannot make is named, not a crash.**
 The injection check writes the helper pass's rules, and copies of code files over 1 MB without
 their base64 and hex literals, to temporary directories under `TMPDIR`. A directory it could not
 make (`TMPDIR` a file, or not writable) used to throw out of the check: `sast` was reported as
@@ -2299,7 +2299,7 @@ names was scanned, and its findings are reported. The run is incomplete, exit 3,
 **That is new where only semgrep's own temporary files failed:** a project with nothing else wrong
 exited 0 outside factory mode, with the file named as one that could not be fully parsed.
 
-**After v1.25.0: a temporary directory any check cannot make is named, not a failure of the whole
+**In v1.25.1: a temporary directory any check cannot make is named, not a failure of the whole
 gate.** The scans of a package.json with no lockfile and of a requirements file that does not pin,
 the NuGet scan, `--trivy-image`, `--codeql`, and in factory mode the base, the base's ignore files
 and the scan of each commit work in a temporary directory under `TMPDIR`. One they could not make
@@ -2354,7 +2354,7 @@ named for its calls to helpers ("so request data 1 file(s) pass to a project hel
 app.js."). Before, a failure in the helper pass alone was not mentioned. A file named in any of these
 ways makes the run exit 3, where a project with nothing else wrong exited 0 outside factory mode.
 
-**After v1.25.0: a machine without terraform gets a could-not-run line for each Terraform root, not
+**In v1.25.1: a machine without terraform gets a could-not-run line for each Terraform root, not
 a blocking finding.** terraform-guard answers each root with a refusal, "terraform is not installed
 or not on PATH. Install it with `brew install hashicorp/tap/terraform` and retry.", and the gate
 reported that as a blocking finding about the configuration, exit 1. Now each root gets

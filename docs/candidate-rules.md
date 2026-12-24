@@ -3413,7 +3413,7 @@ in factory mode. All three reproductions exit 1 in factory mode. GitHub's `${{ }
 file GitHub reads, as the upgrade note says, so the same forms spelled `${{ … }}` in any other file
 are caught too.
 
-### 61. A file semgrep could not check for want of a temporary file read as one with a syntax error — fixed after v1.25.0
+### 61. A file semgrep could not check for want of a temporary file read as one with a syntax error — fixed in v1.25.1
 
 Semgrep's engine writes temporary files of its own for some rules, JavaScript's, TypeScript's and
 PHP's among them. When it cannot, it reports the file with the same kind of error as one it cannot
@@ -3431,7 +3431,7 @@ that does, when only the helper pass fails. In factory mode the first blocks, as
 error, in the helper pass too. Both reproductions exit 3 and name the file. A file with a syntax error
 is still one that could not be fully parsed.
 
-### 62. `--codeql` left out a file it could not copy, with nothing said — fixed after v1.25.0
+### 62. `--codeql` left out a file it could not copy, with nothing said — fixed in v1.25.1
 
 CodeQL analyses a copy of the project in a temporary directory. A file that could not be copied, or a
 directory that could not be listed, was taken for one deleted during the walk and left out. If nothing
