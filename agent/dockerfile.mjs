@@ -23,6 +23,7 @@ import { spawnSync } from "child_process";
 import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
+import { checkovConfigReason, checkovConfigRefusal } from "./checkov-config.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { EOL, PRODUCTS, EOL_FETCHED } from "./eol-data.mjs";
 import { setting } from "../lib/settings.mjs";
@@ -169,6 +170,11 @@ function supported(repo, now) {
 const CHECKOV_TIMEOUT_MS = 120_000;
 
 function checkovDockerfiles(projectDir, files) {
+  // checkov is given files, so it reads its configuration from the directory it is started in.
+  const refused = checkovConfigRefusal([process.cwd()], projectDir);
+  if (refused) {
+    return `dockerfile: checkov did NOT run to completion over the Dockerfiles (${checkovConfigReason(refused)}). Its rules are unknown here, not clean.`;
+  }
   const run = spawnSync(
     "checkov",
     ["--framework", "dockerfile", "--compact", "-o", "json", ...files.flatMap((f) => ["-f", path.join(projectDir, f)])],

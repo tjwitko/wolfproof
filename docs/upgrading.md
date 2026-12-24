@@ -2371,6 +2371,28 @@ other refusal from terraform-guard. The patterns that class this line and CodeQL
 missing query suite as a part of this machine now match the gate's own lines exactly. A root whose
 name holds "): " cannot be told apart from the rest of the line, and its line blocks in the hook.
 
+### After v1.25.1
+
+**After v1.25.1: the gate runs its tool probes, its Python syntax check and git from outside the
+project's control, and passes checkov only the settings that choose what it reports.**
+
+- The tool versions in `--json` and `--version`, and the Python syntax check, come from tools
+  started at the root of the file system, given absolute paths, and not in the directory the gate was
+  started in. The versions are the tools', wherever the gate runs.
+- The gate's git commands take every setting that names a command for git to run from your own
+  configuration, global and system, and not from the repository's. A repository whose own
+  configuration sets a filter driver (other than Git LFS's) can now show files as changed that did
+  not show before, in the uncommitted-work check and in factory mode's comparison with the base.
+- checkov reads `.checkov.yaml` or `.checkov.yml` from the directory it scans and the one it is
+  started in. The gate reads those files first, and starts checkov only when every setting in them is
+  one that chooses what checkov reports (listed in
+  [What it checks](checks.md#infrastructure)). A file that sets anything else, or that is not one
+  YAML mapping of settings, means checkov is not started for that scan, and its line says why:
+  `checkov (infra): did NOT run to completion (not started: .checkov.yaml is a checkov configuration
+  file, and it sets "…"; …)`, and the same for CloudFormation, ARM and Bicep templates and for
+  Dockerfiles. Like a checkov that fails, that is an advisory in the could-not-run class, which
+  blocks only where a factory policy makes it block. A `skip-check` in the file is honoured as before.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

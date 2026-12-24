@@ -18,6 +18,7 @@ import path from "path";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { presentNotStarted } from "../lib/tool-on-path.mjs";
+import { checkovConfigReason, checkovConfigRefusal } from "./checkov-config.mjs";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const TIMEOUT_MS = 180_000;
@@ -69,6 +70,14 @@ export function iacTemplateAdvisories(projectDir) {
   const files = frameworks.flatMap((k) => found[k]);
   const what = frameworks.map((k) => `${found[k].length} ${LABEL[k]}`).join(", ");
 
+  // checkov is given files, so it reads its configuration from the directory it is started in.
+  const refused = checkovConfigRefusal([process.cwd()], projectDir);
+  if (refused) {
+    return {
+      failures: [],
+      advisories: [`iac templates: checkov did NOT run to completion over ${what} template(s) (${checkovConfigReason(refused)}). Unknown, not clean.`],
+    };
+  }
   const run = spawnSync(
     "checkov",
     ["--framework", ...frameworks, "--compact", "-o", "json", ...files.flatMap((f) => ["-f", f])],
