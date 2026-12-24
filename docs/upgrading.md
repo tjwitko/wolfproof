@@ -2360,11 +2360,13 @@ nor scanned this configuration, and none of its rules ran.`, with how to install
 and the run is incomplete: **exit 3 where it was 1**, in factory mode too. **The local pre-commit hook
 now warns and lets the commit through where it blocked**, as it does for the other tools a machine
 can lack, unless something else blocks, or the project's own configuration names terraform-guard
-(`controls.terraform-guard`). Only that answer, word for word, is read this way: any other refusal
-from terraform-guard is a finding, as before. The patterns that class this line and CodeQL's line
-for a missing query suite as a part of this machine now match the gate's own lines exactly. A root
-whose name holds "): " cannot be told apart from the rest of the line, and its line blocks in the
-hook.
+(`controls.terraform-guard`). The gate reads that answer this way only when it is the whole of what
+terraform-guard said and the gate confirms it: the gate cannot start terraform either, with none on
+`PATH` or one that is not executable. terraform-guard can give the same answer with terraform
+installed, so where the gate can start terraform the answer is a finding, as before, and so is any
+other refusal from terraform-guard. The patterns that class this line and CodeQL's line for a
+missing query suite as a part of this machine now match the gate's own lines exactly. A root whose
+name holds "): " cannot be told apart from the rest of the line, and its line blocks in the hook.
 
 ## Keeping current
 
