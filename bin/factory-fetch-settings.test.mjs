@@ -14,7 +14,7 @@ import { fileURLToPath } from "url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FETCH = path.join(HERE, "factory-fetch.mjs");
 
-function fixture() {
+function fixture({ submodule = false } = {}) {
   const d = realpathSync(mkdtempSync(path.join(tmpdir(), "factory-fetch-settings-")));
   const marks = path.join(d, "marks");
   const bin = path.join(d, "bin");
@@ -28,12 +28,20 @@ function fixture() {
   const upstream = path.join(d, "upstream");
   mkdirSync(upstream);
   git(upstream, "init", "-q", "-b", "main");
+  if (submodule) {
+    const lib = path.join(d, "lib");
+    mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "commit", "-q", "--allow-empty", "-m", "lib");
+    git(upstream, "-c", "protocol.file.allow=always", "submodule", "add", "-q", `file://${lib}`, "lib");
+  }
   git(upstream, "commit", "-q", "--allow-empty", "-m", "base");
   const base = git(upstream, "rev-parse", "HEAD");
   git(upstream, "commit", "-q", "--allow-empty", "-m", "change");
   const clone = path.join(d, "clone");
   git(d, "clone", "-q", "--depth=1", `file://${upstream}`, clone);
   assert.notEqual(spawnSync("git", ["-C", clone, "cat-file", "-e", `${base}^{commit}`]).status, 0, "the base is only upstream");
+  if (submodule) git(clone, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
 
   /** A command that leaves a mark named `name`, then does `then`. */
   const cmd = (name, then = "exit 1") => {
@@ -64,6 +72,7 @@ function fixture() {
   return {
     d, clone, base, home, cmd, ran, clear,
     config: (...a) => git(clone, "config", ...a),
+    subConfig: (...a) => git(path.join(clone, "lib"), "config", ...a),
     // The ordinary way, from the clone: what the repository's settings do.
     plainFetch: () => run("git", ["-C", clone, "fetch", "--no-tags", "--quiet", "--depth=1", "origin", base]),
     factoryFetch: () => run(process.execPath, [FETCH, clone, base]),
@@ -73,8 +82,8 @@ function fixture() {
 }
 
 /** Runs `set` on a fresh clone, then a plain fetch, then factory-fetch; returns what each ran. */
-async function both(set) {
-  const f = fixture();
+async function both(set, options) {
+  const f = fixture(options);
   try {
     await set(f);
     await f.plainFetch();
@@ -149,5 +158,52 @@ test("credential helpers and core.askPass: the user's helpers are asked, the rep
     assert.deepEqual(r.factory, ["users-helper"]);
   } finally {
     server.close();
+  }
+});
+
+test("a checked-out submodule's own settings: the fetch does not go into submodules", async () => {
+  const settings = {
+    "sub-uploadpack": (f) => f.subConfig("remote.origin.uploadpack", f.cmd("sub-uploadpack", 'exec git-upload-pack "$@"')),
+    "sub-sshcommand": (f) => {
+      f.subConfig("remote.origin.url", "ssh://wolfproof.invalid/lib.git");
+      f.subConfig("core.sshCommand", f.cmd("sub-sshcommand"));
+    },
+  };
+  for (const recurse of ["fetch.recurseSubmodules", "submodule.recurse"]) {
+    for (const [mark, set] of Object.entries(settings)) {
+      const r = await both(
+        (f) => {
+          f.config(recurse, "true");
+          set(f);
+        },
+        { submodule: true }
+      );
+      assert.deepEqual(r.plain, [mark], recurse);
+      assert.deepEqual(r.factory, [], `${recurse}: ${mark}`);
+      assert.ok(r.hasBase, r.out);
+    }
+  }
+});
+
+test("a fetch that does not finish is stopped, and the line says so", () => {
+  const f = fixture();
+  try {
+    writeFileSync(path.join(f.home, ".gitconfig"), `[core]\n\tsshCommand = ${f.cmd("slow-ssh", "sleep 60")}\n`);
+    f.config("remote.origin.url", "ssh://wolfproof.invalid/repo.git");
+    const started = Date.now();
+    const code = `import(${JSON.stringify(FETCH)}).then((m) => console.log(JSON.stringify(m.fetchForFactory(process.argv[1], process.argv[2], { timeout: 2000 }))))`;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", code, f.clone, f.base], {
+      encoding: "utf8",
+      timeout: 40_000,
+      env: { PATH: process.env.PATH, HOME: f.home, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(Date.now() - started < 30_000, "stopped well before the command would have finished");
+    const doc = JSON.parse(r.stdout);
+    assert.equal(doc.complete, false);
+    assert.match(doc.why, /^the base [0-9a-f]{40} is not in the checkout \(git fetch --depth=1 origin <sha> was stopped after 2 s\)$/);
+    assert.deepEqual(f.ran(), ["slow-ssh"]);
+  } finally {
+    f.done();
   }
 });
