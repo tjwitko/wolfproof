@@ -27,11 +27,11 @@
 // languages are not analysed at all.
 
 import { spawnSync } from "child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "fs";
-import os from "os";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "fs";
 import path from "path";
 
 import { setting } from "../lib/settings.mjs";
+import { makeTempDir, tempWriteError, TempDirError } from "../lib/temp-dir.mjs";
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
@@ -92,14 +92,26 @@ export function copyProject(projectDir, dest) {
   const languages = new Set();
   const unsupported = new Set();
   let kotlin = false;
+  // What was not copied, and so is not analysed: [{ path, why }], a directory's path ending in "/".
+  // Only a file or directory gone from the project since it was listed is left out without a word.
+  const uncopied = [];
+  const unlisted = [];
+  const gone = (full) => !existsSync(full);
   const walk = (rel) => {
+    const shown = rel ? `${rel}/` : "./";
     let entries;
     try {
       entries = readdirSync(path.join(projectDir, rel), { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (!(err?.code === "ENOENT" && gone(path.join(projectDir, rel)))) unlisted.push({ path: shown, why: err?.code || err?.message });
       return;
     }
-    mkdirSync(path.join(dest, rel), { recursive: true });
+    try {
+      mkdirSync(path.join(dest, rel), { recursive: true });
+    } catch (err) {
+      uncopied.push({ path: shown, why: err?.code || err?.message });
+      return;
+    }
     for (const e of entries) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       const full = path.join(projectDir, r);
@@ -111,8 +123,11 @@ export function copyProject(projectDir, dest) {
       if (!e.isFile()) continue;
       try {
         copyFileSync(full, path.join(dest, r));
-      } catch {
-        continue; // vanished mid-walk
+      } catch (err) {
+        // Gone since the walk listed it, or not copied: a full disk, a path too long for the
+        // temporary directory, a file that cannot be read, the temporary directory itself gone.
+        if (!(err?.code === "ENOENT" && gone(full))) uncopied.push({ path: r, why: err?.code || err?.message });
+        continue;
       }
       const ext = path.extname(e.name).toLowerCase();
       if (EXT_LANGUAGE[ext]) languages.add(EXT_LANGUAGE[ext]);
@@ -126,7 +141,7 @@ export function copyProject(projectDir, dest) {
   for (const l of ORDER.filter((x) => languages.has(x))) {
     modes[l] = l === "go" || l === "swift" || (l === "java" && kotlin) ? "autobuild" : "none";
   }
-  return { languages: modes, unsupported: [...unsupported].sort() };
+  return { languages: modes, unsupported: [...unsupported].sort(), uncopied, unlisted };
 }
 
 function rulesOf(run) {
@@ -346,19 +361,53 @@ export function scanSource(projectDir, { env = process.env, reviews = [], platfo
   }
   const dist = info.unpackedLocation;
 
-  const work = mkdtempSync(path.join(os.tmpdir(), "wolfproof-codeql-"));
+  // The source is copied into a temporary directory and analysed there. Without one, or with a
+  // copy that could not be written, what was not analysed is named, and the run is could-not-run.
+  let work;
+  try {
+    work = makeTempDir("wolfproof-codeql-");
+  } catch (e) {
+    if (!(e instanceof TempDirError)) throw e;
+    // could-not-run: codeql-incomplete
+    out.couldNotRun.push(`codeql: the source was not analysed — ${e.message}.`);
+    return out;
+  }
   try {
     const src = path.join(work, "src");
     const empty = path.join(work, "cwd");
-    mkdirSync(empty);
-    mkdirSync(path.join(work, "db"));
-    const { languages, unsupported } = copyProject(projectDir, src);
+    let copied;
+    try {
+      mkdirSync(empty);
+      mkdirSync(path.join(work, "db"));
+      copied = copyProject(projectDir, src);
+    } catch (e) {
+      // could-not-run: codeql-incomplete
+      out.couldNotRun.push(`codeql: the source was not analysed — ${tempWriteError(work, e).message}.`);
+      return out;
+    }
+    const { languages, unsupported, uncopied, unlisted } = copied;
+    const why = (list) => [...new Set(list.map((u) => u.why))].join(", ");
+    // The paths come before the line's fixed end.
+    const named = (list) => `${list.slice(0, 10).map((u) => u.path).join(", ")}${list.length > 10 ? `, +${list.length - 10} more` : ""}`;
+    if (uncopied.length) {
+      // could-not-run: codeql-incomplete
+      out.couldNotRun.push(
+        `codeql: ${uncopied.length} path(s) could not be copied to a temporary directory under ${path.dirname(work)} (${why(uncopied)}) — ${named(uncopied)} — so they were not analysed.`
+      );
+    }
+    if (unlisted.length) {
+      // could-not-run: codeql-incomplete
+      out.couldNotRun.push(`codeql: ${unlisted.length} director(ies) could not be listed (${why(unlisted)}) — ${named(unlisted)} — so what they hold was not analysed.`);
+    }
+    const left = uncopied.length + unlisted.length;
     if (unsupported.length) {
       out.advisories.push(`codeql: ${unsupported.join(", ")} source is not analysed — CodeQL does not support ${plural(unsupported.length, "it", "them")}. The sast check still reads it.`);
     }
     if (!Object.keys(languages).length) {
-      out.advisories.push(`codeql: not checked — nothing here is in a language CodeQL analyses.`);
-      out.ids = [];
+      if (!left) {
+        out.advisories.push(`codeql: not checked — nothing here is in a language CodeQL analyses.`);
+        out.ids = [];
+      }
       return out;
     }
 

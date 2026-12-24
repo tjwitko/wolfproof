@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync, chmodSync } from "fs";
+import fsModule, { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync, chmodSync, readdirSync } from "fs";
+import { syncBuiltinESMExports } from "module";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import path from "path";
@@ -382,5 +383,67 @@ test("an advisory with no severity score is returned at any threshold, marked un
   for (const threshold of ["high", "critical"]) {
     const r = scanLockfiles(["/a/package-lock.json"], { summarize: childSummarizer(DEP_AUDIT, { run }), threshold, run });
     assert.deepEqual(r.findings[0].map((f) => [f.id, f.unscored === true]), [["GHSA-scored", false], ["GHSA-noscore", true]], threshold);
+  }
+});
+
+// TMPDIR, for the length of fn, a regular file, so that no temporary directory can be made under it;
+// or with `full`, a directory of the test's own where fs[full.name] fails with ENOSPC for a path
+// through a directory whose name starts with full.prefix: a disk that fills once the directory is made.
+function underTmpdir({ full = null } = {}, fn) {
+  const own = mkdtempSync(path.join(tmpdir(), "tmpdir-test-"));
+  const at = full ? own : path.join(own, "tmp");
+  if (!full) writeFileSync(at, "a file, not a directory\n");
+  const saved = process.env.TMPDIR;
+  const real = full && fsModule[full.name];
+  if (full) {
+    fsModule[full.name] = (...args) => {
+      if (args.some((a) => typeof a === "string" && a.split(path.sep).some((part) => part.startsWith(full.prefix)))) {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
+      return real(...args);
+    };
+    syncBuiltinESMExports();
+  }
+  process.env.TMPDIR = at;
+  const done = () => {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+    if (full) {
+      fsModule[full.name] = real;
+      syncBuiltinESMExports();
+    }
+    rmSync(own, { recursive: true, force: true });
+  };
+  let r;
+  try {
+    r = fn(at);
+  } catch (e) {
+    done();
+    throw e;
+  }
+  if (r && typeof r.then === "function") return r.finally(done);
+  done();
+  return r;
+}
+
+// A temporary directory for the lockfiles that cannot be made, or written in, is an error naming it,
+// for the gate to report as a scan that did not happen; osv-scanner is not run, and nothing is left.
+test("with no temporary directory for the lockfiles, the scan is an error naming it, and nothing is left behind", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lockless-"));
+  try {
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ dependencies: { lodash: "^4.17.4" } }));
+    const calls = [];
+    const scan = () => scanWithoutLockfile(dir, ["package.json"], { summarize: summarizeFindings, run: fakeOsv(calls) });
+    underTmpdir({}, (file) => assert.deepEqual(scan(), { error: `could not make a temporary directory under ${file} (ENOTDIR)`, tempDir: true }));
+    for (const name of ["mkdirSync", "writeFileSync"]) {
+      underTmpdir({ full: { name, prefix: "wolfproof-lockless-" } }, (own) => {
+        assert.deepEqual(scan(), { error: `could not write a file in a temporary directory under ${own} (ENOSPC)`, tempDir: true }, name);
+        assert.deepEqual(readdirSync(own), [], name);
+      });
+    }
+    assert.equal(calls.length, 0, "osv-scanner is not run");
+    assert.equal(scan().scanned.length, 1, "with a directory, it scans");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

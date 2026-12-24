@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync, readFileSync } from "fs";
+import fsModule, { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync, readFileSync, readdirSync } from "fs";
+import { syncBuiltinESMExports } from "module";
 import { spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
@@ -647,5 +648,65 @@ test("a lockfile that is gone when it is scanned is an error, not another file's
     // B's is gone between the walk and the scan.
     const gone = scanNuget(dir, { summarize, run, files: { ...nugetFiles(dir), locks: ["A/packages.lock.json", "B/packages.lock.json", "C/packages.lock.json"] } });
     assert.match(gone.error ?? "", /B\/packages\.lock\.json/, JSON.stringify(gone.locks?.map((l) => [l.lock, l.findings])));
+  });
+});
+
+// TMPDIR, for the length of fn, a regular file, so that no temporary directory can be made under it;
+// or with `full`, a directory of the test's own where fs[full.name] fails with ENOSPC for a path
+// through a directory whose name starts with full.prefix: a disk that fills once the directory is made.
+function underTmpdir({ full = null } = {}, fn) {
+  const own = mkdtempSync(path.join(tmpdir(), "tmpdir-test-"));
+  const at = full ? own : path.join(own, "tmp");
+  if (!full) writeFileSync(at, "a file, not a directory\n");
+  const saved = process.env.TMPDIR;
+  const real = full && fsModule[full.name];
+  if (full) {
+    fsModule[full.name] = (...args) => {
+      if (args.some((a) => typeof a === "string" && a.split(path.sep).some((part) => part.startsWith(full.prefix)))) {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
+      return real(...args);
+    };
+    syncBuiltinESMExports();
+  }
+  process.env.TMPDIR = at;
+  const done = () => {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+    if (full) {
+      fsModule[full.name] = real;
+      syncBuiltinESMExports();
+    }
+    rmSync(own, { recursive: true, force: true });
+  };
+  let r;
+  try {
+    r = fn(at);
+  } catch (e) {
+    done();
+    throw e;
+  }
+  if (r && typeof r.then === "function") return r.finally(done);
+  done();
+  return r;
+}
+
+// A temporary directory for the references that cannot be made, or written in, is an error naming it,
+// which the gate reports as could-not-run; nothing is left behind.
+test("with no temporary directory for the references, the scan is an error naming it, and nothing is left behind", () => {
+  inDir({ "App/App.csproj": proj(`    <PackageReference Include="Newtonsoft.Json" Version="12.0.1" />`) }, (dir) => {
+    let ran = 0;
+    const run = () => (ran++, { status: 0, stdout: JSON.stringify({ results: [{ packages: [] }] }) });
+    const summarize = () => ({ high: [] });
+    underTmpdir({}, (file) => assert.equal(scanNuget(dir, { summarize, run }).error, `could not make a temporary directory under ${file} (ENOTDIR)`));
+    for (const name of ["mkdirSync", "writeFileSync"]) {
+      underTmpdir({ full: { name, prefix: "wolfproof-nuget-" } }, (own) => {
+        assert.equal(scanNuget(dir, { summarize, run }).error, `could not write a file in a temporary directory under ${own} (ENOSPC)`, name);
+        assert.deepEqual(readdirSync(own), [], name);
+      });
+    }
+    assert.equal(ran, 0, "osv-scanner is not run");
+    assert.equal(scanNuget(dir, { summarize, run }).error, undefined, "with a directory, it scans");
+    assert.equal(ran, 1);
   });
 });

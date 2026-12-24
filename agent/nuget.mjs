@@ -29,15 +29,15 @@
 // The references are written to a packages.config per file, in a directory of its own, and osv-scanner
 // scans those and the lockfiles in one run, with dep-audit's severity bands, so each finding is known to
 // the file it came from. Nothing from the project is run.
-import { readdirSync, readFileSync, statSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "fs";
+import { readdirSync, readFileSync, statSync, realpathSync, mkdirSync, writeFileSync, rmSync, existsSync } from "fs";
 import { spawnSync } from "child_process";
-import { tmpdir } from "os";
 import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
 import { ignoredByGit } from "./coverage.mjs";
 import { scanLockfiles } from "./lockless-npm.mjs";
+import { makeTempDir, tempWriteError, TempDirError } from "../lib/temp-dir.mjs";
 import { parseXml, digest, configPackages } from "./nuget-xml.mjs";
 
 export { parseXml };
@@ -1354,7 +1354,8 @@ const xmlEscape = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;"
 
 /**
  * Scan every .NET manifest: each file's references not covered by a lockfile, at the versions NuGet
- * restores, and each lockfile as it is. Returns { error } when osv-scanner could not run, or { files,
+ * restores, and each lockfile as it is. Returns { error } when osv-scanner could not run, or the
+ * temporary directory the references are written to could not be made or written (lib/temp-dir.mjs), or { files,
  * scanned: nugetReferences' entries with `findings`, locks: [{ lock, findings }], judged: the packages
  * that were scanned, by packageKey }, findings at or above `threshold`.
  */
@@ -1368,7 +1369,13 @@ export function scanNuget(projectDir, { summarize, threshold = "high", run = spa
   const judged = new Set(direct.flatMap((s) => s.refs.filter((x) => !x.covered).map((x) => packageKey(x.name, x.version))));
   for (const { lock } of locks) for (const p of parseLock(read(projectDir, lock, MAX_LOCK_BYTES) ?? "")?.packages ?? []) judged.add(p);
   if (!direct.length && !locks.length) return { files, scanned, locks, judged };
-  const work = mkdtempSync(path.join(tmpdir(), "wolfproof-nuget-"));
+  let work;
+  try {
+    work = makeTempDir("wolfproof-nuget-");
+  } catch (e) {
+    if (!(e instanceof TempDirError)) throw e;
+    return { error: e.message, files, scanned, locks };
+  }
   try {
     let n = 0;
     const put = (name, text) => {
@@ -1377,9 +1384,14 @@ export function scanNuget(projectDir, { summarize, threshold = "high", run = spa
       writeFileSync(path.join(dir, name), text);
       return path.join(dir, name);
     };
-    const paths = direct.map((s) => put("packages.config", `<?xml version="1.0" encoding="utf-8"?>\n<packages>\n${s.refs.filter((x) => !x.covered).map((r) => `  <package id="${xmlEscape(r.name)}" version="${xmlEscape(r.version)}" />`).join("\n")}\n</packages>\n`));
-    // osv-scanner knows a lockfile by its name.
-    const lockPaths = locks.map((l) => (standard(l.lock) ? path.join(projectDir, l.lock) : put("packages.lock.json", read(projectDir, l.lock, MAX_LOCK_BYTES) ?? "")));
+    let paths, lockPaths;
+    try {
+      paths = direct.map((s) => put("packages.config", `<?xml version="1.0" encoding="utf-8"?>\n<packages>\n${s.refs.filter((x) => !x.covered).map((r) => `  <package id="${xmlEscape(r.name)}" version="${xmlEscape(r.version)}" />`).join("\n")}\n</packages>\n`));
+      // osv-scanner knows a lockfile by its name.
+      lockPaths = locks.map((l) => (standard(l.lock) ? path.join(projectDir, l.lock) : put("packages.lock.json", read(projectDir, l.lock, MAX_LOCK_BYTES) ?? "")));
+    } catch (e) {
+      return { error: tempWriteError(work, e).message, files, scanned, locks };
+    }
     // Each finding goes back to its file by where it is in this list, so none is left out of it.
     const gone = locks.filter((l, i) => !existsSync(lockPaths[i])).map((l) => l.lock);
     if (gone.length) return { error: `${gone.length === 1 ? "a lockfile" : "lockfiles"} found in the project ${gone.length === 1 ? "was" : "were"} gone when it was to be scanned: ${gone.slice(0, 5).join(", ")}`, files, scanned, locks };

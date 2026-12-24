@@ -13,12 +13,12 @@
 //     installs; raising the range's lower bound is the fix either way.
 // Nothing from the project is run: the versions are read from the manifest's text.
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, statSync } from "fs";
+import { mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, statSync } from "fs";
 import { spawnSync } from "child_process";
-import { tmpdir } from "os";
 import path from "path";
 import { pathToFileURL } from "url";
 import { parse as parseYaml } from "yaml";
+import { makeTempDir, tempWriteError, TempDirError } from "../lib/temp-dir.mjs";
 
 // The sections an install reads. peerDependencies are the host's to install, not this package's.
 const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"];
@@ -279,7 +279,8 @@ export function lockfileFor(deps) {
 /**
  * Scan each package.json in `manifests` (paths relative to the project) as described above.
  * `summarize` is dep-audit's summarizeFindings, so severities are banded exactly as the control
- * bands them. Returns { error } when osv-scanner could not run, or
+ * bands them. Returns { error } when osv-scanner could not run, { error, tempDir: true } when the
+ * temporary directory the lockfiles are written to could not be made or written (lib/temp-dir.mjs), or
  * { scanned: [{ manifest, checked, unresolved, declared, findings, unread? }] }, findings at or above
  * `threshold`, `declared` the names the manifest declares (declaredNames, peers included).
  *
@@ -288,9 +289,16 @@ export function lockfileFor(deps) {
  * judged over it and `wolfproof known` removed the entries its earlier scan had produced.
  */
 export function scanWithoutLockfile(projectDir, manifests, { summarize, threshold = "high", run = spawnSync } = {}) {
-  const work = mkdtempSync(path.join(tmpdir(), "wolfproof-lockless-"));
+  let work;
+  try {
+    work = makeTempDir("wolfproof-lockless-");
+  } catch (e) {
+    if (!(e instanceof TempDirError)) throw e;
+    return { error: e.message, tempDir: true };
+  }
   try {
     const scanned = [];
+    let unwritten = null;
     manifests.forEach((manifest, i) => {
       let text = null;
       let unread = null;
@@ -314,12 +322,18 @@ export function scanWithoutLockfile(projectDir, manifests, { summarize, threshol
         findings: [],
       };
       scanned.push(entry);
-      if (!resolved.length) return;
+      if (!resolved.length || unwritten) return;
       const dir = path.join(work, String(i));
-      mkdirSync(dir);
-      writeFileSync(path.join(dir, "package-lock.json"), JSON.stringify(lockfileFor(resolved)));
+      try {
+        mkdirSync(dir);
+        writeFileSync(path.join(dir, "package-lock.json"), JSON.stringify(lockfileFor(resolved)));
+      } catch (e) {
+        unwritten = tempWriteError(work, e);
+        return;
+      }
       entry.lock = path.join(dir, "package-lock.json");
     });
+    if (unwritten) return { error: unwritten.message, tempDir: true };
     if (!scanned.some((s) => s.lock)) return { scanned };
     const r = scanLockfiles(scanned.filter((s) => s.lock).map((s) => s.lock), { summarize, threshold, run });
     if (r.error) return { error: r.error };

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import fsModule, { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from "fs";
+import { syncBuiltinESMExports } from "module";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -147,4 +148,60 @@ test("WOLFPROOF_TRIVY names the binary, and a missing one is not replaced by the
   assert.deepEqual(r.couldNotRun, ["trivy (i): /nonexistent/trivy does not exist, so the image was not scanned."]);
   const named = scanImage("i", { env: { PATH: "/usr/bin:/bin", WOLFPROOF_TRIVY: path.join(onPath, "trivy") } });
   assert.equal(named.ran, true);
+});
+
+// TMPDIR, for the length of fn, a regular file, so that no temporary directory can be made under it;
+// or with `full`, a directory of the test's own where fs[full.name] fails with ENOSPC for a path
+// through a directory whose name starts with full.prefix: a disk that fills once the directory is made.
+function underTmpdir({ full = null } = {}, fn) {
+  const own = mkdtempSync(path.join(tmpdir(), "tmpdir-test-"));
+  const at = full ? own : path.join(own, "tmp");
+  if (!full) writeFileSync(at, "a file, not a directory\n");
+  const saved = process.env.TMPDIR;
+  const real = full && fsModule[full.name];
+  if (full) {
+    fsModule[full.name] = (...args) => {
+      if (args.some((a) => typeof a === "string" && a.split(path.sep).some((part) => part.startsWith(full.prefix)))) {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
+      return real(...args);
+    };
+    syncBuiltinESMExports();
+  }
+  process.env.TMPDIR = at;
+  const done = () => {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+    if (full) {
+      fsModule[full.name] = real;
+      syncBuiltinESMExports();
+    }
+    rmSync(own, { recursive: true, force: true });
+  };
+  let r;
+  try {
+    r = fn(at);
+  } catch (e) {
+    done();
+    throw e;
+  }
+  if (r && typeof r.then === "function") return r.finally(done);
+  done();
+  return r;
+}
+
+// The empty directory Trivy runs in, and the empty ignore file in it: without either, the image is
+// named as not scanned, with the directory and the reason, and nothing is left behind.
+test("with no temporary directory to run in, the image is not scanned, and that is said", (t) => {
+  const bin = fakeTrivy(t, `while [ "$1" != "--output" ]; do shift; done; cp "${fixture("node-18.0.0-alpine.json")}" "$2"`);
+  const env = { PATH: `${bin}:/usr/bin:/bin`, TRIVY_SEVERITY: "CRITICAL" };
+  const notes = ["trivy (i): TRIVY_SEVERITY is set and not passed to Trivy, because it can change what the scan reports."];
+  underTmpdir({}, (file) => {
+    assert.deepEqual(scanImage("i", { env }), { ran: false, failures: [], advisories: notes, couldNotRun: [`trivy (i): the image was not scanned — could not make a temporary directory under ${file} (ENOTDIR).`] });
+  });
+  underTmpdir({ full: { name: "writeFileSync", prefix: "wolfproof-trivy-" } }, (own) => {
+    assert.deepEqual(scanImage("i", { env }), { ran: false, failures: [], advisories: notes, couldNotRun: [`trivy (i): the image was not scanned — could not write a file in a temporary directory under ${own} (ENOSPC).`] });
+    assert.deepEqual(readdirSync(own), []);
+  });
+  assert.equal(scanImage("i", { env }).ran, true, "with a directory, it scans");
 });

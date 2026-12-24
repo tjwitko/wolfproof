@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { sastFailures, sastTargets } from "./sast.mjs";
+import { sastFailures, sastTargets, semgrepOwnFailure, ocamlUnquote } from "./sast.mjs";
 import { setting } from "../lib/settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -354,26 +354,154 @@ scanner("with TMPDIR a file, the JavaScript and TypeScript files semgrep could n
   });
 });
 
-// Which errors are semgrep's own temporary files: one under TMPDIR, whatever else semgrep said of the
-// file; one elsewhere is a parse error like any other. A file not checked is not given to the helper
-// pass either.
-test("only an error naming a temporary file under TMPDIR is semgrep's own, and its file is left out of the helper pass", () => {
+// An operating system error is never a syntax error, whatever path it names: a temporary file of
+// semgrep's own under TMPDIR is named as that, one elsewhere by its whole error, and either way the
+// file was not checked, whatever else semgrep said of it, and is not given to the helper pass. A
+// syntax error, even one whose quoted source reads as an operating system error, is still a file that
+// could not be fully parsed.
+test("every operating system error semgrep gives for a file is named as not checked, and its file is left out of the helper pass", () => {
   const files = {
     "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
     "t.py": "TEMP_FAIL ALSO_SYNTAX\nfrom lib import helper\nhelper(x)\n",
     "e.py": "TEMP_FAIL ELSEWHERE\n",
+    "q.py": "QUOTED_SYNTAX\n",
     "g.py": "INJECTED\n",
   };
   ownTmp((own) =>
     within(files, (d) =>
       withFakeSemgrep({}, (calls) => {
         const r = withTmpdir(own, () => sastFailures(d));
-        assert.deepEqual(calls(), [4, "hop 1"], "the helper pass is given lib.py, not t.py");
+        assert.deepEqual(calls(), [5, "hop 1"], "the helper pass is given lib.py, not t.py");
         assert.match(r.failures.join("\n"), /command injection — .*\bg\.py:1\b/);
         assert.deepEqual(r.couldNotRun, [
           `semgrep could not use a temporary file of its own under ${own} (Not a directory), so injection in 1 file(s) was not checked, nor injection through the helpers they define: t.py.`,
+          `semgrep failed with an operating system error (${own}-other/semgrep-core1-a.mvar-pattern: Not a directory), so injection in 1 file(s) was not checked, nor injection through the helpers they define: e.py.`,
         ]);
-        assert.ok(r.advisories.includes("sast: 1 file(s) could not be fully parsed, so parts of them were not checked — e.py."), r.advisories.join("\n"));
+        assert.deepEqual(r.advisories.filter((a) => /could not be fully parsed/.test(a)), ["sast: 1 file(s) could not be fully parsed, so parts of them were not checked — q.py."]);
+      })
+    )
+  );
+});
+
+// Semgrep quotes the path as OCaml quotes a string: a byte outside ASCII in decimal, a quote and a
+// backslash escaped. Read back, a TMPDIR with any of them is still TMPDIR.
+test("semgrep's quoted path is read back before it is compared with TMPDIR", () => {
+  assert.equal(ocamlUnquote(String.raw`t\195\169\"b\\q`), 't\u00e9"b\\q');
+  assert.equal(ocamlUnquote(String.raw`a\nb\tc\x41\o101\'`), "a\nb\tcAA'");
+  assert.equal(ocamlUnquote("plain"), "plain");
+  const sys = (text) => ({ type: "Other syntax error", message: `Other syntax error at line app.js:1:\n Sys_error("${text}")` });
+  const odd = path.join(tmpdir(), 't\u00e9"b\\q');
+  const quoted = odd.split("\\").join("\\\\").split('"').join('\\"').split("\u00e9").join("\\195\\169");
+  withTmpdir(odd, () => {
+    assert.deepEqual(semgrepOwnFailure(sys(`${quoted}/semgrep-core1-a.mvar-pattern: Not a directory`)), { why: "Not a directory", temp: true });
+    assert.deepEqual(semgrepOwnFailure(sys(`${quoted}-other/semgrep-core1-a.mvar-pattern: Not a directory`)), { why: `${odd}-other/semgrep-core1-a.mvar-pattern: Not a directory`, temp: false }, "beside TMPDIR is not under it");
+    assert.equal(semgrepOwnFailure(sys(`${odd}/semgrep-core1-a.mvar-pattern: Not a directory`)), null, "unquoted, the quote ends the string early");
+  });
+  assert.deepEqual(semgrepOwnFailure(sys("No space left on device")), { why: "No space left on device", temp: false });
+  assert.deepEqual(semgrepOwnFailure(sys("")), { why: "an error", temp: false });
+  // Only the whole text of an error of this type: a syntax error quotes the source, which may read the same.
+  assert.equal(semgrepOwnFailure({ ...sys("No space left on device"), type: ["PartialParsing", []] }), null);
+  assert.equal(semgrepOwnFailure({ type: "Other syntax error", message: 'Other syntax error at line app.js:1:\n `x(Sys_error("No space left on device"))` was unexpected' }), null);
+  assert.equal(semgrepOwnFailure({ type: "Other syntax error", message: 'Other syntax error at line app.js:1:\n Sys_error("No space left on device") and more' }), null);
+  assert.equal(semgrepOwnFailure({ type: "Other syntax error", message: 'Other syntax error at line app.js:1:\n Failure("bad")' }), null);
+  assert.equal(semgrepOwnFailure({ type: "Other syntax error", message: 'Other syntax error at line app.js:1:\n x Sys_error("No space left on device")' }), null);
+  assert.equal(semgrepOwnFailure({ type: "Other syntax error", message: 'Sys_error("No space left on device")' }), null);
+});
+
+scanner("with TMPDIR a file whose name has a byte outside ASCII, a quote and a backslash, the files semgrep could not check are named", () => {
+  ownTmp((own) => {
+    const file = path.join(own, 't\u00e9"b\\q');
+    writeFileSync(file, "a file, not a directory\n");
+    within({ "app.js": EXPRESS, "small.py": FLASK }, (d) => {
+      const r = withTmpdir(file, () => sastFailures(d));
+      assert.match(r.failures.join("\n"), /command injection — .*\bsmall\.py:6\b/);
+      assert.deepEqual(r.couldNotRun, [
+        `semgrep could not use a temporary file of its own under ${file} (Not a directory), so injection in 1 file(s) was not checked, ` +
+          "nor injection through the helpers they define: app.js.",
+        `${noDir(file)}; injection through project helpers was not checked.`,
+      ]);
+      assert.equal(r.advisories.filter((a) => /could not be fully parsed/.test(a)).length, 0, r.advisories.join("\n"));
+    });
+  });
+});
+
+// A syntax error quotes the source, and semgrep gives it another type: one whose line reads as an
+// operating system error is still a file that could not be fully parsed.
+scanner("a syntax error whose source reads as an operating system error is a file that could not be fully parsed", () => {
+  within({ "a.js": 'function ( { Sys_error("No space left on device")\n', "small.py": FLASK }, (d) => {
+    const r = sastFailures(d);
+    assert.equal(r.couldNotRun, undefined);
+    assert.ok(r.advisories.includes("sast: 1 file(s) could not be fully parsed, so parts of them were not checked — a.js."), r.advisories.join("\n"));
+  });
+});
+
+// A write that fails after the open (a full disk) gives an error that names no file:
+// `Sys_error("No space left on device")`, as semgrep reports it with TMPDIR on a full volume. That file
+// is not checked either, and is named so rather than as unparsed.
+test("an error of semgrep's own that names no file is named as not checked, not as unparsed", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "n.py": "FULL_FIRST\nfrom lib import helper\nhelper(x)\n",
+    "g.py": "INJECTED\n",
+  };
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(d);
+      assert.deepEqual(calls(), [3, "hop 1"], "the helper pass is given lib.py, not n.py");
+      assert.match(r.failures.join("\n"), /command injection — .*\bg\.py:1\b/);
+      assert.deepEqual(r.couldNotRun, [
+        "semgrep failed with an operating system error (No space left on device), so injection in 1 file(s) was not checked, nor injection through the helpers they define: n.py.",
+      ]);
+      assert.equal(r.advisories.filter((a) => /could not be fully parsed/.test(a)).length, 0, r.advisories.join("\n"));
+    })
+  );
+});
+
+// A file semgrep fails in one helper pass is not given to the next: a helper found in the first helper
+// pass is looked for in a second, and the file that failed is named once, for the first.
+test("a file semgrep fails in a helper pass is not given to a later one, and is named once", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "mid.py": "from lib import helper\ndef wrap(c):\n    helper(c)\n# HOP_SUMMARY\n",
+    "x.py": "from lib import helper\nfrom mid import wrap\nhelper(a)\nwrap(b)\n# FULL_HOP\n",
+    "y.py": "from mid import wrap\nwrap(d)\n",
+  };
+  ownTmp((own) =>
+    within(files, (d) =>
+      withFakeSemgrep({}, (calls) => {
+        const r = withTmpdir(own, () => sastFailures(d));
+        assert.deepEqual(calls(), [4, "hop 3", "hop 2"], "the second helper pass is given mid.py and y.py, not x.py");
+        assert.deepEqual(r.couldNotRun, [
+          "semgrep failed with an operating system error (No space left on device), so request data 1 file(s) pass to a project helper was not checked: x.py.",
+        ]);
+      })
+    )
+  );
+});
+
+// The same errors in a helper pass: the file's calls to a helper were not checked, and are named.
+test("a file semgrep fails with an operating system error in a helper pass only is named for its helper calls", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "calls.py": "from lib import helper\nhelper(x)\n# FAIL_HOP\n",
+    "full.py": "from lib import helper\nhelper(y)\n# FULL_HOP\n",
+    "syntax.py": "from lib import helper\nhelper(w)\n# SYNTAX_HOP\n",
+    "both.py": "FULL_FIRST\nfrom lib import helper\nhelper(v)\n# FULL_HOP\n",
+    "other.py": "from lib import helper\nhelper(z)\n",
+  };
+  ownTmp((own) =>
+    within(files, (d) =>
+      withFakeSemgrep({}, (calls) => {
+        const r = withTmpdir(own, () => sastFailures(d));
+        // both.py, failed in the first pass, is not given to the helper pass, and is named once.
+        assert.deepEqual(calls(), [6, "hop 5"]);
+        assert.deepEqual(r.couldNotRun, [
+          "semgrep failed with an operating system error (No space left on device), so injection in 1 file(s) was not checked, nor injection through the helpers they define: both.py.",
+          `semgrep could not use a temporary file of its own under ${own} (Not a directory), so request data 1 file(s) pass to a project helper was not checked: calls.py.`,
+          "semgrep failed with an operating system error (No space left on device), so request data 1 file(s) pass to a project helper was not checked: full.py.",
+        ]);
+        // A syntax error in the helper pass was the first pass's to report, and is not reported twice.
+        assert.equal(r.advisories.filter((a) => /could not be fully parsed/.test(a)).length, 0, r.advisories.join("\n"));
       })
     )
   );
@@ -671,7 +799,8 @@ for (let i = 0; i < args.length; i++) {
   else if (["--timeout", "--max-target-bytes"].includes(args[i])) i++;
   else if (!args[i].startsWith("-") && args[i] !== "scan") files.push(args[i]);
 }
-const hop = configs.some((c) => { try { return fs.readFileSync(c, "utf8").includes("hop1-"); } catch { return false; } });
+const configText = configs.map((c) => { try { return fs.readFileSync(c, "utf8"); } catch { return ""; } }).join("\\n");
+const hop = /\\bhop\\d+-/.test(configText);
 fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.length + "\\n");
 const texts = files.map((f) => fs.readFileSync(f, "utf8"));
 // As semgrep does with a target it will not scan: the whole call fails, naming the first such file.
@@ -689,7 +818,15 @@ if (hop && texts.some((t) => t.includes("BREAK_HOP"))) {
   process.exit(2);
 }
 wait(files.length * Number(process.env.FAKE_SEMGREP_SLOW_MS || 0));
-const results = hop ? [] : files.flatMap((f, i) => [
+// HOP_SUMMARY: in a helper pass, a helper \`wrap(c)\` that passes its parameter to \`helper\`, as the pass's
+// summary rule reports one, so that a second pass looks for calls to it.
+const summaryRule = /\\bid: (\\S*hop\\d+-\\d+--summary)\\b/.exec(configText)?.[1];
+const results = hop ? files.flatMap((f, i) => (texts[i].includes("HOP_SUMMARY") && summaryRule ? [{
+    check_id: summaryRule, path: f,
+    start: { line: texts[i].slice(0, texts[i].indexOf("helper(c)")).split("\\n").length, col: 5, offset: texts[i].indexOf("helper(c)") },
+    end: { line: 3, col: 6, offset: texts[i].indexOf("helper(c)") + 1 },
+    extra: { severity: "INFO", message: "summary~~wrap~~c", metadata: { category: "command injection" } },
+  }] : [])) : files.flatMap((f, i) => [
   ...(texts[i].includes("INJECTED") ? [{
     check_id: "agent.sast-rules.python-command-injection", path: f,
     start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 },
@@ -702,13 +839,25 @@ const results = hop ? [] : files.flatMap((f, i) => [
   }] : []),
 ]);
 // TEMP_FAIL: semgrep's error for a temporary file of its own it could not open, under TMPDIR, or
-// in a directory beside it whose name starts with TMPDIR's with ELSEWHERE; ALSO_SYNTAX adds a syntax
-// error in the same file.
+// in a directory beside it whose name starts with TMPDIR's with ELSEWHERE; ALSO_SYNTAX: a syntax
+// error, in the shape semgrep gives one; QUOTED_SYNTAX: a syntax error whose quoted source reads as
+// an operating system error. FULL_FIRST: semgrep's error for a temporary file it opened and could not
+// write, which names no file, captured from a real run with TMPDIR on a full disk. FAIL_HOP, FULL_HOP
+// and SYNTAX_HOP: the same in a helper pass only.
 const tempDir = require("os").tmpdir();
-const errors = hop ? [] : files.flatMap((f, i) => texts[i].includes("TEMP_FAIL") ? [
-  { code: 3, level: "warn", type: "Other syntax error", path: f, message: "Other syntax error at line " + f + ":1:\\n Sys_error(\\"" + (texts[i].includes("ELSEWHERE") ? tempDir + "-other" : tempDir) + "/semgrep-core1-a.mvar-pattern: Not a directory\\")" },
-  ...(texts[i].includes("ALSO_SYNTAX") ? [{ code: 3, level: "warn", type: "Syntax error", path: f, message: "Syntax error at line " + f + ":2" }] : []),
-] : []);
+const sysError = (f, text) => ({ code: 3, level: "warn", type: "Other syntax error", path: f, message: "Other syntax error at line " + f + ":1:\\n Sys_error(\\"" + text + "\\")" });
+const openFailed = (dir) => dir + "/semgrep-core1-a.mvar-pattern: Not a directory";
+const syntaxError = (f, text) => ({ code: 3, level: "warn", type: ["PartialParsing", [{ path: f, start: { line: 2, col: 1, offset: 0 }, end: { line: 2, col: 2, offset: 1 } }]], path: f, message: "Syntax error at line " + f + ":2:\\n \\u0060" + text + "\\u0060 was unexpected" });
+const errors = files.flatMap((f, i) => hop ? [
+  ...(texts[i].includes("FAIL_HOP") ? [sysError(f, openFailed(tempDir))] : []),
+  ...(texts[i].includes("FULL_HOP") ? [sysError(f, "No space left on device")] : []),
+  ...(texts[i].includes("SYNTAX_HOP") ? [syntaxError(f, "function ( {")] : []),
+] : [
+  ...(texts[i].includes("TEMP_FAIL") ? [sysError(f, openFailed(texts[i].includes("ELSEWHERE") ? tempDir + "-other" : tempDir))] : []),
+  ...(texts[i].includes("FULL_FIRST") ? [sysError(f, "No space left on device")] : []),
+  ...(texts[i].includes("ALSO_SYNTAX") ? [syntaxError(f, "function ( {")] : []),
+  ...(texts[i].includes("QUOTED_SYNTAX") ? [syntaxError(f, 'function ( { Sys_error(\\"No space left on device\\")')] : []),
+]);
 process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results, errors }));
 `;
 

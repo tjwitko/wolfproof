@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync } from "fs";
+import fsModule, { symlinkSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readdirSync } from "fs";
+import { syncBuiltinESMExports } from "module";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -478,4 +479,73 @@ test("prose is not judged by its one-word lines, and one bad line does not make 
       assert.deepEqual(p.blocks, want, `${at}: ${text}`);
     }
   }
+});
+
+// TMPDIR, for the length of fn, a regular file, so that no temporary directory can be made under it;
+// or with `full`, a directory of the test's own where fs[full.name] fails with ENOSPC for a path
+// through a directory whose name starts with full.prefix: a disk that fills once the directory is made.
+function underTmpdir({ full = null } = {}, fn) {
+  const own = mkdtempSync(path.join(tmpdir(), "tmpdir-test-"));
+  const at = full ? own : path.join(own, "tmp");
+  if (!full) writeFileSync(at, "a file, not a directory\n");
+  const saved = process.env.TMPDIR;
+  const real = full && fsModule[full.name];
+  if (full) {
+    fsModule[full.name] = (...args) => {
+      if (args.some((a) => typeof a === "string" && a.split(path.sep).some((part) => part.startsWith(full.prefix)))) {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
+      return real(...args);
+    };
+    syncBuiltinESMExports();
+  }
+  process.env.TMPDIR = at;
+  const done = () => {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+    if (full) {
+      fsModule[full.name] = real;
+      syncBuiltinESMExports();
+    }
+    rmSync(own, { recursive: true, force: true });
+  };
+  let r;
+  try {
+    r = fn(at);
+  } catch (e) {
+    done();
+    throw e;
+  }
+  if (r && typeof r.then === "function") return r.finally(done);
+  done();
+  return r;
+}
+
+// A temporary directory for the requirements that cannot be made, or written in, is an error naming
+// it. What the files declare is returned with it, as with any error: it is read without the scan.
+test("with no temporary directory for the requirements, the scan is an error naming it, with what the files declare", () => {
+  inDir({ "requirements.txt": "flask>=2.0\njinja2\n" }, (dir) => {
+    let ran = 0;
+    const run = () => (ran++, { status: 0, stdout: JSON.stringify({ results: [] }) });
+    const summarize = () => ({ high: [] });
+    const declared = (r) => r.scanned.map((s) => [s.manifest, s.checked.map((c) => `${c.name}@${c.version}`), s.unresolved]);
+    const want = [["requirements.txt", ["flask@2.0"], ["jinja2"]]];
+    underTmpdir({}, (file) => {
+      const r = scanUnpinnedRequirements(dir, { summarize, run });
+      assert.equal(r.error, `could not make a temporary directory under ${file} (ENOTDIR)`);
+      assert.deepEqual(declared(r), want);
+    });
+    for (const name of ["mkdirSync", "writeFileSync"]) {
+      underTmpdir({ full: { name, prefix: "wolfproof-lockless-pip-" } }, (own) => {
+        const r = scanUnpinnedRequirements(dir, { summarize, run });
+        assert.equal(r.error, `could not write a file in a temporary directory under ${own} (ENOSPC)`, name);
+        assert.deepEqual(declared(r), want, name);
+        assert.deepEqual(readdirSync(own), [], name);
+      });
+    }
+    assert.equal(ran, 0, "osv-scanner is not run");
+    const r = scanUnpinnedRequirements(dir, { summarize, run });
+    assert.equal(r.error, undefined, "with a directory, it scans");
+    assert.equal(ran, 1);
+  });
 });

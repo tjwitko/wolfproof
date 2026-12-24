@@ -123,3 +123,20 @@ test("a Python suite run by the test check leaves no __pycache__ in the project"
     }
   });
 });
+
+// Without a temporary directory the step still runs, with no prefix: Python writes its bytecode beside
+// the source, as it did before the prefix existed. Nothing is skipped and nothing throws.
+test("with no temporary directory the step runs without the prefix", () => {
+  const own = mkdtempSync(path.join(tmpdir(), "pyc-tmpfile-"));
+  const file = path.join(own, "tmp");
+  writeFileSync(file, "a file, not a directory\n");
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = file;
+  try {
+    assert.deepEqual(bytecodeOutsideProject((extra) => ({ ran: true, extra }), {}), { ran: true, extra: {} });
+  } finally {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+    rmSync(own, { recursive: true, force: true });
+  }
+});
