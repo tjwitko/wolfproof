@@ -86,9 +86,9 @@ a file it could not check for that is named in a line of its own, with semgrep's
 directory`, `Permission denied`); a file semgrep failed with any other operating system error, a
 write that failed after the file was opened among them, is named with the whole error ("semgrep
 failed with an operating system error (No space left on device)"). Each line says what was left out:
-injection through project helpers, the files it names, the image, the source, or for the base what
-factory mode could not judge without it. What no line names was checked, and its findings are
-reported; the run is exit 3, and the local hook blocks on it as CI does. Point `TMPDIR` at a
+injection through project helpers, the files it names, the image, the source, or for the base each
+thing factory mode judges against it, the scan of each commit for credentials included. What no
+line names was checked, and its findings are reported; the run is exit 3, and the local hook blocks on it as CI does. Point `TMPDIR` at a
 directory the gate can write to, with room in it, or unset it, and run again. `--codeql` also names
 a path whose copy is too long for the temporary directory (`ENAMETOOLONG`): point `TMPDIR` at a
 shorter path. A directory of the project it could not list (`EACCES`) is named the same way.

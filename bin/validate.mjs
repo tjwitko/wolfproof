@@ -279,20 +279,22 @@ async function gate(projectDirArg, taskFile, { env = process.env, preCommit = fa
   const factoryFailures = [];
   const factoryCouldNotRun = [];
   const factoryAdvisories = [];
+  // With no base, each step below that needs one is skipped: the requirements as they were at the
+  // base, judgeChange, the commit scan, the unread files the change wrote and the directories its
+  // ignore rules set aside. One text, for a base that could not be resolved and one that could not be
+  // read, so that the two say the same.
+  const noBase = (cause) =>
+    `factory: ${cause}, so what predates this change cannot be told apart from what it added. Not judged: the exemptions and snapshot entries it granted itself, ` +
+    `code it wrote or moved where no check looks, its edits to the workflows and to the agents' instruction files, the dependencies it added, routes exempt by name ` +
+    `that it added, files it wrote that the secret scan could not read, and directories it set aside with an ignore rule. The commits between the base and the head ` +
+    `were not scanned for credentials, and the requirements were read as they are now, so an edit to them was not caught.`;
   let base = null;
   if (factory) {
     const b = resolveBase(projectDir, factory.base);
-    if (b.error) {
-      factoryCouldNotRun.push(
-        `factory: ${b.error}, so what predates this change cannot be told apart from what it added. No self-granted exemption was judged, and the requirements were read as they are now.`
-      );
-    } else {
+    if (b.error) factoryCouldNotRun.push(noBase(b.error));
+    else {
       const m = materializeBase(projectDir, b.sha);
-      if (m.error) {
-        factoryCouldNotRun.push(
-          `factory: the base ${b.sha.slice(0, 12)} could not be read (${m.error}), so what predates this change cannot be told apart from what it added. No self-granted exemption was judged, and the requirements were read as they are now.`
-        );
-      }
+      if (m.error) factoryCouldNotRun.push(noBase(`the base ${b.sha.slice(0, 12)} could not be read (${m.error})`));
       else base = { ref: factory.base, sha: b.sha, dir: m.dir, empty: m.empty, cleanup: m.cleanup };
     }
   }

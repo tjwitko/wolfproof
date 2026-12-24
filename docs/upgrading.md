@@ -2324,10 +2324,15 @@ directory, the error and what was not checked, the other checks report, and noth
   could not be listed, `codeql: 1 director(ies) could not be listed (EACCES) — private/ — so what
   they hold was not analysed.`
 - `factory: the base 0123456789ab could not be read (could not make a temporary directory under
-  /tmp/x (ENOTDIR)), so what predates this change cannot be told apart from what it added. No
-  self-granted exemption was judged, and the requirements were read as they are now.` A base that
-  could not be extracted for another reason says what that means the same way now. The checks that
-  do not need the base still run.
+  /tmp/x (ENOTDIR)), so what predates this change cannot be told apart from what it added. Not
+  judged: the exemptions and snapshot entries it granted itself, code it wrote or moved where no
+  check looks, its edits to the workflows and to the agents' instruction files, the dependencies it
+  added, routes exempt by name that it added, files it wrote that the secret scan could not read,
+  and directories it set aside with an ignore rule. The commits between the base and the head were
+  not scanned for credentials, and the requirements were read as they are now, so an edit to them
+  was not caught.` A base that could not be extracted for another reason says the same now, and so
+  does a base ref that could not be resolved, whose line named only the exemptions and the
+  requirements before. The checks that do not need the base still run.
 - The base's ignore files and the scan of each commit give the lines they gave for any other error,
   "the base's ignore files could not be read, …" and "the commits between the base (…) and the head
   were not all scanned for credentials — …", with the directory and the error.

@@ -74,6 +74,9 @@ test("with TMPDIR a file, each check that needs a temporary directory names it, 
   }
 });
 
+// What a factory run with no base did not do, said whole: the commits were not scanned for credentials.
+const NOT_JUDGED = " Not judged: the exemptions and snapshot entries it granted itself, code it wrote or moved where no check looks, its edits to the workflows and to the agents' instruction files, the dependencies it added, routes exempt by name that it added, files it wrote that the secret scan could not read, and directories it set aside with an ignore rule. The commits between the base and the head were not scanned for credentials, and the requirements were read as they are now, so an edit to them was not caught.";
+
 test("in factory mode with TMPDIR a file, the base is named as not read and what that means, the rest report, and the run is exit 3", () => {
   const r = repo();
   try {
@@ -83,7 +86,7 @@ test("in factory mode with TMPDIR a file, the base is named as not read and what
     assert.ok(
       run.doc.couldNotRun.includes(
         `factory: the base ${r.base.slice(0, 12)} could not be read (could not make a temporary directory under ${r.file} (ENOTDIR)), so what predates this change cannot be told apart ` +
-          "from what it added. No self-granted exemption was judged, and the requirements were read as they are now."
+          "from what it added." + NOT_JUDGED
       ),
       run.doc.couldNotRun.join("\n")
     );

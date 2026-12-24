@@ -166,7 +166,8 @@ test("factory mode blocks a directory it cannot list when the change's own ignor
     assert.deepEqual(none.doc.factory.grants, []);
     assert.deepEqual(ignoredFailures(none.doc), []);
     assert.equal(none.doc.couldNotRun.length, 1, JSON.stringify(none.doc.couldNotRun));
-    assert.match(none.doc.couldNotRun[0], /^factory: the base ref no-such-ref is not in this checkout, so what predates this change cannot be told apart from what it added\. No self-granted exemption was judged/);
+    assert.match(none.doc.couldNotRun[0], /^factory: the base ref no-such-ref is not in this checkout, so what predates this change cannot be told apart from what it added\. Not judged: the exemptions and snapshot entries it granted itself, /);
+    assert.match(none.doc.couldNotRun[0], / directories it set aside with an ignore rule\. The commits between the base and the head were not scanned for credentials, and the requirements were read as they are now, so an edit to them was not caught\.$/);
   } finally {
     r.done();
   }
