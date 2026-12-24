@@ -411,6 +411,12 @@ each period in the host written `_` and each hyphen `__` (`artifactory.example.c
 configuration; for a `git::` source, give git a credential for the host. In CI, set the token as a
 secret in the job's environment. Behind a proxy, `HTTPS_PROXY` and `NO_PROXY` reach `terraform`.
 
+**`exit 3` and "terraform_plan(<root>): terraform is not installed or not on PATH"** — terraform-guard
+runs `terraform`, and could not start it on this machine, so for each Terraform root, one line each,
+it neither planned nor ran its source scan. Install Terraform (`brew install hashicorp/tap/terraform`),
+or put it on the `PATH` the gate runs with. The configuration is not at fault, so do not edit it.
+The local pre-commit hook warns and lets the commit through when nothing else blocks; CI exits 3.
+
 **A check reports "not checked" and you expected it to run** — the task file did not state that
 requirement in a form the check reads. See [The task file](task-file.md).
 
