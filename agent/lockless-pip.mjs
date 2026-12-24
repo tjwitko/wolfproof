@@ -24,14 +24,14 @@
 // not read is named by its number, with nothing of it, and the rest are judged. Direct requirements
 // only, as for npm: what a package requires in turn is not named anywhere a requirements file can be read,
 // and the versions osv-scanner resolves for it are not ones an install takes.
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readdirSync, readFileSync, statSync } from "fs";
+import { mkdirSync, writeFileSync, rmSync, realpathSync, readdirSync, readFileSync, statSync } from "fs";
 import { spawnSync } from "child_process";
-import { tmpdir } from "os";
 import path from "path";
 
 import { parseRequirements, normalName, withoutCredentials } from "../lib/factory-deps.mjs";
 import { pythonFiles, readProjectFile } from "./python-requirements.mjs";
 import { scanLockfiles } from "./lockless-npm.mjs";
+import { makeTempDir, tempWriteError, TempDirError } from "../lib/temp-dir.mjs";
 
 // A PEP 440 release, with what may follow it: 1.4, 2.0.0rc1, 1.0.post2, 3.dev0.
 const RELEASE = /^v?(\d+(?:\.\d+)*)((?:a|b|rc|c)\d*)?(\.post\d+)?(\.dev\d*)?$/i;
@@ -356,7 +356,8 @@ export function exactlyPinned(entries, f) {
 /**
  * Check each requirements file's ranged requirements at their lowest versions, and the pins osv-scanner
  * does not read, with osv-scanner and dep-audit's severity bands (`summarize`, as lockless-npm's scan
- * takes it). Returns { error } when osv-scanner could not run, or { scanned: requirementsToCheck's entries,
+ * takes it). Returns { error, scanned } when osv-scanner could not run, or the temporary directory the
+ * requirements are written to could not be made or written (lib/temp-dir.mjs), `scanned` without findings; or { scanned: requirementsToCheck's entries,
  * each with `findings` at or above `threshold` in what it lists as `checked`, and `pinFindings` in `pins` }.
  * osv-scanner resolves what those require as well, at versions no install takes: none of that is one.
  */
@@ -364,17 +365,28 @@ export function scanUnpinnedRequirements(projectDir, { summarize, threshold = "h
   const scanned = requirementsToCheck(projectDir).map((e) => ({ ...e, findings: [], pinFindings: [] }));
   const toScan = scanned.filter((s) => s.checked.length || s.pins.length);
   if (!toScan.length) return { scanned };
-  const work = mkdtempSync(path.join(tmpdir(), "wolfproof-lockless-pip-"));
+  // What the files declare is known without the scan, so it is returned with each error.
+  let work;
   try {
-    const locks = toScan.map((s, i) => {
-      const dir = path.join(work, String(i));
-      mkdirSync(dir);
-      const file = path.join(dir, "requirements.txt");
-      writeFileSync(file, [...s.checked, ...s.pins].map((c) => `${c.name}==${c.version}\n`).join(""));
-      return file;
-    });
+    work = makeTempDir("wolfproof-lockless-pip-");
+  } catch (e) {
+    if (!(e instanceof TempDirError)) throw e;
+    return { error: e.message, scanned };
+  }
+  try {
+    let locks;
+    try {
+      locks = toScan.map((s, i) => {
+        const dir = path.join(work, String(i));
+        mkdirSync(dir);
+        const file = path.join(dir, "requirements.txt");
+        writeFileSync(file, [...s.checked, ...s.pins].map((c) => `${c.name}==${c.version}\n`).join(""));
+        return file;
+      });
+    } catch (e) {
+      return { error: tempWriteError(work, e).message, scanned };
+    }
     const r = scanLockfiles(locks, { summarize, threshold, run });
-    // What the files declare is known without the scan, so it is returned with the error.
     if (r.error) return { error: r.error, scanned };
     const among = (list, f) => list.some((c) => normalName("PyPI", c.name) === normalName("PyPI", String(f.package)) && sameVersion(c.version, f.version));
     toScan.forEach((s, i) => {

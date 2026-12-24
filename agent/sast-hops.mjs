@@ -29,11 +29,11 @@
 //     condition on that file's definitions.
 // A call through any other receiver (`$obj.query(x)`) could be anyone's `query`, and is an advisory.
 
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { readFileSync, writeFileSync, rmSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import YAML from "yaml";
+import { makeTempDir, tempWriteError } from "../lib/temp-dir.mjs";
 
 const RULES_DIR = fileURLToPath(new URL("./sast-rules/", import.meta.url));
 
@@ -108,19 +108,8 @@ export function summaryRules(taintRules) {
   return taintRules.filter((r) => r.languages.some((l) => DEFINITIONS[l])).map((r) => summaryRule(`${r.id}--summary`, r, r["pattern-sinks"]));
 }
 
-// A temporary directory that cannot be made (TMPDIR a file, or not writable) is a TempDirError
-// naming the directory and the error, for the caller to report what it could not check; it is
-// never a crash of the whole check.
-export class TempDirError extends Error {}
-export function makeTempDir(prefix) {
-  const under = tmpdir();
-  try {
-    return mkdtempSync(path.join(under, prefix));
-  } catch (e) {
-    throw new TempDirError(`could not make a temporary directory under ${under} (${e?.code || e?.message})`);
-  }
-}
-
+// A directory for the rules that cannot be made or written is a TempDirError (lib/temp-dir.mjs),
+// for the caller to report what it could not check; it is never a crash of the whole check.
 export function writeRules(rules) {
   const text = YAML.stringify({ rules }, { lineWidth: 0 });
   const dir = makeTempDir("sast-hops-");
@@ -130,7 +119,7 @@ export function writeRules(rules) {
     writeFileSync(file, text);
   } catch (e) {
     done();
-    throw new TempDirError(`could not write a file in a temporary directory under ${path.dirname(dir)} (${e?.code || e?.message})`);
+    throw tempWriteError(dir, e);
   }
   return { file, done };
 }

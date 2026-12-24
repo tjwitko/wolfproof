@@ -17,11 +17,11 @@
 // no fix yet, or below the severity, is counted in an advisory.
 
 import { spawnSync } from "child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
-import os from "os";
+import { readFileSync, rmSync, writeFileSync } from "fs";
 import path from "path";
 
 import { setting } from "../lib/settings.mjs";
+import { makeTempDir, tempWriteError, TempDirError } from "../lib/temp-dir.mjs";
 
 export const SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 export const DEFAULT_SEVERITY = "HIGH";
@@ -194,11 +194,26 @@ export function scanImage(image, { severity = DEFAULT_SEVERITY, env = process.en
   const command = setting(env, "TRIVY") || "trivy";
   // An empty directory to run in: Trivy reads .trivyignore and trivy.yaml from where it runs, and
   // the project's would let the project decide what its own scan reports.
-  const dir = mkdtempSync(path.join(os.tmpdir(), "wolfproof-trivy-"));
+  // Without one, or without the empty ignore file in it, the image is not scanned, and that is said.
+  const { env: runEnv, dropped } = trivyEnv(env);
+  const notes = dropped.length ? [`${label}: ${dropped.join(", ")} ${plural(dropped.length, "is", "are")} set and not passed to Trivy, because ${plural(dropped.length, "it", "they")} can change what the scan reports.`] : [];
+  let dir;
+  try {
+    dir = makeTempDir("wolfproof-trivy-");
+  } catch (e) {
+    if (!(e instanceof TempDirError)) throw e;
+    // could-not-run: trivy-incomplete
+    return { ran: false, failures: [], advisories: notes, couldNotRun: [`${label}: the image was not scanned — ${e.message}.`] };
+  }
   const output = path.join(dir, "report.json");
   const ignore = path.join(dir, "empty.trivyignore");
-  writeFileSync(ignore, "");
-  const { env: runEnv, dropped } = trivyEnv(env);
+  try {
+    writeFileSync(ignore, "");
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    // could-not-run: trivy-incomplete
+    return { ran: false, failures: [], advisories: notes, couldNotRun: [`${label}: the image was not scanned — ${tempWriteError(dir, e).message}.`] };
+  }
   try {
     const r = spawnSync(
       command,
@@ -209,7 +224,6 @@ export function scanImage(image, { severity = DEFAULT_SEVERITY, env = process.en
       ],
       { cwd: dir, encoding: "utf8", env: runEnv, timeout: TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }
     );
-    const notes = dropped.length ? [`${label}: ${dropped.join(", ")} ${plural(dropped.length, "is", "are")} set and not passed to Trivy, because ${plural(dropped.length, "it", "they")} can change what the scan reports.`] : [];
     if (r.error?.code === "ENOENT") {
       // could-not-run: trivy-absent
       return { ran: false, failures: [], advisories: notes, couldNotRun: [`${label}: ${command === "trivy" ? "trivy is not installed" : `${command} does not exist`}, so the image was not scanned.`] };

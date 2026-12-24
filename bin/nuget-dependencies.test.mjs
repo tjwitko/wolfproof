@@ -223,8 +223,8 @@ test("a NuGet scan that fails is a check that could not run, and the other check
     const full = '() => { throw new Error("ENOSPC: no space left\\non device"); }';
     for (const [name, args, said] of [
       // A full disk, where the scan makes its scratch directory, and where it writes there.
-      ["mkdtemp", ["mkdtempSync", "/wolfproof-nuget-/", full], /^check_dependencies: the NuGet references could not be checked — the scan failed: ENOSPC: no space left on device\.$/m],
-      ["write", ["writeFileSync", "/packages\\.config$/", full], /^check_dependencies: the NuGet references could not be checked — the scan failed: ENOSPC: no space left on device\.$/m],
+      ["mkdtemp", ["mkdtempSync", "/wolfproof-nuget-/", full], /^check_dependencies: the NuGet references could not be checked — could not make a temporary directory under \S+ \(ENOSPC: no space left on device\)\.$/m],
+      ["write", ["writeFileSync", "/packages\\.config$/", full], /^check_dependencies: the NuGet references could not be checked — could not write a file in a temporary directory under \S+ \(ENOSPC: no space left on device\)\.$/m],
       // The walk that looks for manifests, given what it cannot use.
       ["walk", ["readdirSync", "/nuget-cli-[^/]*$/", "() => null"], /^check_dependencies: the \.NET manifests could not be looked for, so none was checked — .*\.$/m],
     ]) {

@@ -288,7 +288,11 @@ async function gate(projectDirArg, taskFile, { env = process.env, preCommit = fa
       );
     } else {
       const m = materializeBase(projectDir, b.sha);
-      if (m.error) factoryCouldNotRun.push(`factory: the base ${b.sha.slice(0, 12)} could not be read — ${m.error}`);
+      if (m.error) {
+        factoryCouldNotRun.push(
+          `factory: the base ${b.sha.slice(0, 12)} could not be read (${m.error}), so what predates this change cannot be told apart from what it added. No self-granted exemption was judged, and the requirements were read as they are now.`
+        );
+      }
       else base = { ref: factory.base, sha: b.sha, dir: m.dir, empty: m.empty, cleanup: m.cleanup };
     }
   }

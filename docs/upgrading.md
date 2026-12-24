@@ -2298,6 +2298,54 @@ not be fully parsed. A file with a syntax error is still named as not fully pars
 names was scanned, and its findings are reported. The run is incomplete, exit 3, as before, in
 factory mode too.
 
+**After v1.25.0: a temporary directory any check cannot make is named, not a failure of the whole
+gate.** The scans of a package.json with no lockfile and of a requirements file that does not pin,
+the NuGet scan, `--trivy-image`, `--codeql`, and in factory mode the base, the base's ignore files
+and the scan of each commit work in a temporary directory under `TMPDIR`. One they could not make
+(`TMPDIR` a file, or not writable), or not write in once made (a full disk), stopped the gate with
+"the gate itself failed", and no check reported. Now each is a could-not-run line that names the
+directory, the error and what was not checked, the other checks report, and nothing is left in
+`TMPDIR`. The lines:
+
+- `check_dependencies: 1 package.json file(s) with no lockfile were not scanned at the lowest version
+  each range allows — could not make a temporary directory under /tmp/x (ENOTDIR): package.json.`
+  The manifests are still named, as before, as ones no scanner read.
+- `check_dependencies: the requirements a requirements file does not pin could not be checked at
+  their lowest versions — could not make a temporary directory under /tmp/x (ENOTDIR).` Whether a
+  file pins every requirement is still judged, from the file.
+- `check_dependencies: the NuGet references could not be checked — could not make a temporary
+  directory under /tmp/x (ENOTDIR).`, which named the `mkdtemp` call before.
+- `trivy (IMAGE): the image was not scanned — could not make a temporary directory under /tmp/x
+  (ENOTDIR).`
+- `codeql: the source was not analysed — could not make a temporary directory under /tmp/x
+  (ENOTDIR).`; for files or directories that could not be copied into it, a path too long there
+  among them, `codeql: 2 path(s) could not be copied to a temporary directory under /tmp/x
+  (ENAMETOOLONG) — a.py, lib/ — so they were not analysed.`; and for a directory of the project that
+  could not be listed, `codeql: 1 director(ies) could not be listed (EACCES) — private/ — so what
+  they hold was not analysed.`
+- `factory: the base 0123456789ab could not be read (could not make a temporary directory under
+  /tmp/x (ENOTDIR)), so what predates this change cannot be told apart from what it added. No
+  self-granted exemption was judged, and the requirements were read as they are now.` A base that
+  could not be extracted for another reason says what that means the same way now. The checks that
+  do not need the base still run.
+- The base's ignore files and the scan of each commit give the lines they gave for any other error,
+  "the base's ignore files could not be read, …" and "the commits between the base (…) and the head
+  were not all scanned for credentials — …", with the directory and the error.
+
+Each is in the class its check's other could-not-run lines are in, none of them one the local hook
+warns on: the hook blocks on them as CI does. `wolfproof known` judges no entry a scan that did not
+happen could have produced, so none is removed: an entry for a PyPI advisory needs the requirements
+scan as well as the lockfile scan to have run.
+
+The injection check also reads the path in semgrep's error for a temporary file of its own as semgrep
+quotes it, so a `TMPDIR` with a letter outside ASCII, a quote or a backslash in its name is
+recognised. Any other operating system error semgrep gives for a file, one that names no file or a
+path outside `TMPDIR`, names the file as not checked with the whole error ("semgrep failed with an
+operating system error (No space left on device)"). A syntax error is still a file that could not
+be fully parsed, whatever its source says. A file semgrep fails for either in the helper pass is
+named for its calls to helpers ("so request data 1 file(s) pass to a project helper was not checked:
+app.js.").
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

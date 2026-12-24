@@ -71,17 +71,27 @@ A line that says "semgrep was stopped by SIGKILL" (or another signal) "and not b
 means something else ended Semgrep, usually the system's out-of-memory killer: the batch was split and
 retried like a slow one, and these files were still stopped alone. Give the run more memory.
 
-**`exit 3` and "could not make a temporary directory under DIR", or "semgrep could not use a
-temporary file of its own under DIR"** — the injection check writes the rules of its helper pass,
-and copies of code files over 1 MB without their base64 and hex literals, to temporary directories
-under `TMPDIR` (`/tmp` when it is not set), and could not make one there: the error in brackets
-says why, `ENOTDIR` when `TMPDIR` names a file, `EACCES` when it is not writable, `ENOSPC` when
-the disk is full. Semgrep writes temporary files of its own there for some rules, JavaScript's,
-TypeScript's and PHP's among them, and a file it could not check for that is named in a line of its
-own, with semgrep's error (`Not a directory`, `Permission denied`). Each line says what was left
-out: injection through project helpers, or the files it names. What no line names was scanned, and
-its findings are reported. Point `TMPDIR` at a directory the gate can write to, or unset it, and
-run again.
+**`exit 3` and "could not make a temporary directory under DIR", "could not write a file in a
+temporary directory under DIR", or "semgrep could not use a temporary file of its own under DIR"** —
+a check that works in a temporary directory under `TMPDIR` (`/tmp` when it is not set) could not
+make one there, or could not write in the one it made: the error in brackets says why, `ENOTDIR`
+when `TMPDIR` names a file, `EACCES` when it is not writable, `ENOSPC` when the disk is full. The
+checks that do are the injection check (the rules of its helper pass, and copies of code files over
+1 MB without their base64 and hex literals), the scans of a package.json with no lockfile and of a
+requirements file that does not pin (`check_dependencies`), the NuGet scan, `--trivy-image` (the
+empty directory Trivy runs in), `--codeql` (the copy of the source it analyses), and in factory mode
+the base, the base's ignore files and the scan of each commit for credentials. Semgrep writes
+temporary files of its own there for some rules, JavaScript's, TypeScript's and PHP's among them, and
+a file it could not check for that is named in a line of its own, with semgrep's error (`Not a
+directory`, `Permission denied`); a file semgrep failed with any other operating system error, a
+write that failed after the file was opened among them, is named with the whole error ("semgrep
+failed with an operating system error (No space left on device)"). Each line says what was left out:
+injection through project helpers, the files it names, the image, the source, or for the base what
+factory mode could not judge without it. What no line names was checked, and its findings are
+reported; the run is exit 3, and the local hook blocks on it as CI does. Point `TMPDIR` at a
+directory the gate can write to, with room in it, or unset it, and run again. `--codeql` also names
+a path whose copy is too long for the temporary directory (`ENAMETOOLONG`): point `TMPDIR` at a
+shorter path. A directory of the project it could not list (`EACCES`) is named the same way.
 
 **`exit 3` and "the project could not be copied into the Go container, so the Go build did not run"**
 — the Go build copies the project inside its container and builds the copy, and the copy failed, so

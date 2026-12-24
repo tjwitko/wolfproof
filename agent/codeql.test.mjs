@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import fsModule, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, readdirSync } from "fs";
+import { syncBuiltinESMExports } from "module";
 import { tmpdir } from "os";
 import path from "path";
 
 import { codeqlEnv, copyProject, createFailure, judgeCodeqlRuns, scanSource } from "./codeql.mjs";
 import { classifyAdvisory, COULD_NOT_RUN, FINDING, INFO, NOT_CHECKED } from "../lib/advisory-classes.mjs";
+import { machineClassOf } from "../lib/could-not-run-classes.mjs";
 
 // Real SARIF from CodeQL 2.27.3's code-scanning suites, trimmed to the fields the check reads
 // (agent/fixtures/codeql/). The project: an Express app running request data through exec and into
@@ -276,4 +278,219 @@ test("every advisory the check writes has a class", () => {
     assert.equal(classifyAdvisory(a, {}).class, cls, a);
   }
   for (const a of all) assert.ok(!classifyAdvisory(a, {}).unclassified, a);
+});
+
+// TMPDIR, for the length of fn, a regular file, so that no temporary directory can be made under it;
+// or with `full`, a directory of the test's own where fs[full.name] fails with ENOSPC for a path
+// through a directory whose name starts with full.prefix: a disk that fills once the directory is made.
+function underTmpdir({ full = null } = {}, fn) {
+  const own = mkdtempSync(path.join(tmpdir(), "tmpdir-test-"));
+  const at = full ? own : path.join(own, "tmp");
+  if (!full) writeFileSync(at, "a file, not a directory\n");
+  const saved = process.env.TMPDIR;
+  const real = full && fsModule[full.name];
+  if (full) {
+    fsModule[full.name] = (...args) => {
+      if (args.some((a) => typeof a === "string" && a.split(path.sep).some((part) => part.startsWith(full.prefix)))) {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
+      return real(...args);
+    };
+    syncBuiltinESMExports();
+  }
+  process.env.TMPDIR = at;
+  const done = () => {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+    if (full) {
+      fsModule[full.name] = real;
+      syncBuiltinESMExports();
+    }
+    rmSync(own, { recursive: true, force: true });
+  };
+  let r;
+  try {
+    r = fn(at);
+  } catch (e) {
+    done();
+    throw e;
+  }
+  if (r && typeof r.then === "function") return r.finally(done);
+  done();
+  return r;
+}
+
+// The source is copied into a temporary directory to be analysed. Without one the source is named as
+// not analysed; with a copy that could not be written, the files not copied are. Either way the run is
+// could-not-run, and no ID list is returned, so no review or snapshot entry is judged stale.
+test("with no temporary directory, or a copy that could not be written, what was not analysed is named", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "wolfproof-codeql-"));
+  try {
+    const bin = fakeCodeql(dir, `echo '{"version":"2.27.3","unpackedLocation":"${path.join(dir, "dist")}"}'`);
+    const p = project(dir);
+    const scan = () => scanSource(p, { env: { PATH: process.env.PATH, WOLFPROOF_CODEQL: bin } });
+    underTmpdir({}, (file) => {
+      const r = scan();
+      assert.deepEqual(r.couldNotRun, [`codeql: the source was not analysed — could not make a temporary directory under ${file} (ENOTDIR).`]);
+      assert.equal(r.ids, null);
+    });
+    underTmpdir({ full: { name: "mkdirSync", prefix: "wolfproof-codeql-" } }, (own) => {
+      const r = scan();
+      assert.deepEqual(r.couldNotRun, [`codeql: the source was not analysed — could not write a file in a temporary directory under ${own} (ENOSPC).`]);
+      assert.equal(r.ids, null);
+      assert.deepEqual(readdirSync(own), []);
+    });
+    underTmpdir({ full: { name: "copyFileSync", prefix: "wolfproof-codeql-" } }, (own) => {
+      const r = scan();
+      assert.deepEqual(r.couldNotRun, [`codeql: 1 path(s) could not be copied to a temporary directory under ${own} (ENOSPC) — a.py — so they were not analysed.`]);
+      assert.deepEqual(r.advisories, [], "not \"nothing here is in a language CodeQL analyses\"");
+      assert.equal(r.ids, null);
+      assert.deepEqual(readdirSync(own), []);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A copy can fail with no mock at all: the temporary directory's path is longer than the project's, so
+// a path that is fine in the project is too long in the copy (ENAMETOOLONG). A file, and a directory
+// with what it holds, are each named as not analysed, and the rest is copied.
+test("a path too long for the temporary directory is named as not analysed, and the rest is copied", () => {
+  const limit = process.platform === "darwin" ? 1024 : 4096;
+  const own = mkdtempSync(path.join(tmpdir(), "codeql-long-"));
+  try {
+    const dest = path.join(own, "t".repeat(220), "wolfproof-codeql-abcdef", "src");
+    const p = path.join(own, "p");
+    mkdirSync(p);
+    writeFileSync(path.join(p, "a.py"), "print(1)\n");
+    const seg = "d".repeat(50);
+    // A directory whose copy is within 60 to 110 characters of the limit, holding a file whose name
+    // takes the copy past it.
+    const near = [];
+    while (dest.length + 1 + [...near, seg].join("/").length < limit - 60) near.push(seg);
+    const file = `${near.join("/")}/${"f".repeat(146)}.py`;
+    // A directory whose copy is past the limit, by the first level that is.
+    const far = ["e"];
+    while (dest.length + 1 + far.join("/").length < limit) far.push(seg);
+    for (const rel of [file, `${far.join("/")}/x.py`]) {
+      assert.ok(path.join(p, rel).length < limit - 100, "the project's own path is well within the limit");
+      mkdirSync(path.dirname(path.join(p, rel)), { recursive: true });
+      writeFileSync(path.join(p, rel), "print(2)\n");
+    }
+    assert.ok(dest.length + 1 + file.length >= limit && dest.length + 1 + path.dirname(file).length < limit);
+    const r = copyProject(p, dest);
+    assert.deepEqual(
+      r.uncopied.sort((a, b) => a.path.localeCompare(b.path)),
+      [{ path: `${far.join("/")}/`, why: "ENAMETOOLONG" }, { path: file, why: "ENAMETOOLONG" }].sort((a, b) => a.path.localeCompare(b.path))
+    );
+    assert.deepEqual(r.unlisted, []);
+    assert.deepEqual(r.languages, { python: "none" });
+    assert.ok(existsSync(path.join(dest, "a.py")), "the rest is copied");
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+});
+
+// A directory that cannot be listed is named, and so is a copy the temporary directory's side refused
+// with ENOENT while the file is still there. Only a file gone from the project is left out unnamed.
+test("a directory that cannot be listed, and a file whose copy failed while it is still there, are named", { skip: process.getuid?.() === 0 && "root lists every directory" }, () => {
+  const own = mkdtempSync(path.join(tmpdir(), "codeql-unlisted-"));
+  try {
+    const p = path.join(own, "p");
+    mkdirSync(path.join(p, "locked"), { recursive: true });
+    writeFileSync(path.join(p, "locked", "b.py"), "print(1)\n");
+    writeFileSync(path.join(p, "a.py"), "print(1)\n");
+    writeFileSync(path.join(p, "kept.py"), "print(1)\n");
+    writeFileSync(path.join(p, "gone.py"), "print(1)\n");
+    chmodSync(path.join(p, "locked"), 0o000);
+    const real = fsModule.copyFileSync;
+    fsModule.copyFileSync = (from, to, ...rest) => {
+      const name = path.basename(String(from));
+      if (name === "gone.py") rmSync(from);
+      if (name === "gone.py" || name === "kept.py") throw Object.assign(new Error(`ENOENT: no such file or directory, copyfile '${from}' -> '${to}'`), { code: "ENOENT" });
+      return real(from, to, ...rest);
+    };
+    syncBuiltinESMExports();
+    let r;
+    try {
+      r = copyProject(p, path.join(own, "out"));
+    } finally {
+      fsModule.copyFileSync = real;
+      syncBuiltinESMExports();
+      chmodSync(path.join(p, "locked"), 0o755);
+    }
+    assert.deepEqual(r.unlisted, [{ path: "locked/", why: "EACCES" }]);
+    assert.deepEqual(r.uncopied, [{ path: "kept.py", why: "ENOENT" }]);
+    assert.deepEqual(r.languages, { python: "none" });
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+});
+
+// Through the scan: each is a line of its own, and no ID list is returned.
+test("what could not be listed or copied is named through the scan, and the run is could-not-run", { skip: process.getuid?.() === 0 && "root lists every directory" }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "wolfproof-codeql-"));
+  try {
+    const bin = fakeCodeql(dir, `echo '{"version":"2.27.3","unpackedLocation":"${path.join(dir, "dist")}"}'`);
+    const p = project(dir);
+    mkdirSync(path.join(p, "locked"));
+    chmodSync(path.join(p, "locked"), 0o000);
+    let r;
+    try {
+      r = underTmpdir({ full: { name: "copyFileSync", prefix: "wolfproof-codeql-" } }, (own) => ({ r: scanSource(p, { env: { PATH: process.env.PATH, WOLFPROOF_CODEQL: bin } }), own }));
+    } finally {
+      chmodSync(path.join(p, "locked"), 0o755);
+    }
+    assert.deepEqual(r.r.couldNotRun, [
+      `codeql: 1 path(s) could not be copied to a temporary directory under ${r.own} (ENOSPC) — a.py — so they were not analysed.`,
+      "codeql: 1 director(ies) could not be listed (EACCES) — locked/ — so what they hold was not analysed.",
+    ]);
+    assert.equal(r.r.ids, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A path is named whole, and the line is in its check's class.
+test("a line naming what was not copied names the path whole and is in its check's class", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "wolfproof-codeql-"));
+  try {
+    const bin = fakeCodeql(dir, `echo '{"version":"2.27.3","unpackedLocation":"${path.join(dir, "dist")}"}'`);
+    const p = project(dir);
+    const name = "x does not exist, so the source was not analysed";
+    writeFileSync(path.join(p, name), "\n");
+    const r = underTmpdir({ full: { name: "copyFileSync", prefix: "wolfproof-codeql-" } }, () =>
+      scanSource(p, { env: { PATH: process.env.PATH, WOLFPROOF_CODEQL: bin } })
+    );
+    assert.equal(r.couldNotRun.length, 1);
+    assert.ok(r.couldNotRun[0].includes(name), r.couldNotRun[0]);
+    assert.equal(machineClassOf(r.couldNotRun[0]), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A directory that could not be listed may hold code CodeQL analyses, so with nothing else to analyse
+// the source is not called empty of it.
+test("with only a directory that could not be listed, the source is not called empty of code CodeQL analyses", { skip: process.getuid?.() === 0 && "root lists every directory" }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "wolfproof-codeql-"));
+  try {
+    const bin = fakeCodeql(dir, `echo '{"version":"2.27.3","unpackedLocation":"${path.join(dir, "dist")}"}'`);
+    const p = path.join(dir, "p");
+    mkdirSync(path.join(p, "locked"), { recursive: true });
+    writeFileSync(path.join(p, "locked", "a.py"), "print(1)\n");
+    writeFileSync(path.join(p, "README.md"), "# p\n");
+    chmodSync(path.join(p, "locked"), 0o000);
+    let r;
+    try {
+      r = scanSource(p, { env: { PATH: process.env.PATH, WOLFPROOF_CODEQL: bin } });
+    } finally {
+      chmodSync(path.join(p, "locked"), 0o755);
+    }
+    assert.deepEqual(r.couldNotRun, ["codeql: 1 director(ies) could not be listed (EACCES) — locked/ — so what they hold was not analysed."]);
+    assert.deepEqual(r.advisories, []);
+    assert.equal(r.ids, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

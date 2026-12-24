@@ -38,7 +38,8 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, loadTaintRules, summaryRules, hopRules, toSummary, definitionsIn, qualifierOf, writeRules, makeTempDir, TempDirError } from "./sast-hops.mjs";
+import { MAX_HOPS, LANG_OF_EXT, loadTaintRules, summaryRules, hopRules, toSummary, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
 export const SAST_EXT = new Set([".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".java", ".rb", ".cs", ".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".php", ".kt"]);
@@ -389,17 +390,62 @@ function writeCopies(projectDir, literals, copies) {
 }
 
 // Semgrep writes temporary files of its own for some rules, under the same TMPDIR. One it cannot
-// open there fails the file with an error semgrep calls a syntax error, naming the temporary file:
-// `Sys_error("<TMPDIR>/semgrep-core….mvar-pattern: Not a directory")`. The reason (`Not a
-// directory`) when an error is that, else null: a syntax error in the file names no such path.
-const SYS_ERROR = /Sys_error\("([^"]*)"\)/;
-function semgrepTempFailure(e) {
+// open there fails the file with an error of type "Other syntax error" whose whole text after the
+// file and line is an operating system error naming the temporary file:
+// `Sys_error("<TMPDIR>/semgrep-core….mvar-pattern: Not a directory")`. One it opened and could not
+// write (a full disk) names no file at all: `Sys_error("No space left on device")`. Either way the
+// file was not checked, whatever path the error names. A real syntax error is of another type
+// ("PartialParsing") and quotes the source, which may hold the same words, so the type and the whole
+// text are matched. The path is quoted as OCaml quotes a string, a byte outside ASCII as `\195\169`
+// and a quote as `\"`, so it is read back before it is compared with TMPDIR or shown.
+const SYS_ERROR = /^Other syntax error at line [\s\S]*:\d+:\n Sys_error\("((?:[^"\\]|\\[\s\S])*)"\)$/;
+const OCAML_ESCAPE = /\\(?:(\d{3})|x([0-9a-fA-F]{2})|o([0-3][0-7]{2})|([\s\S]))/g;
+const OCAML_CHAR = { n: 10, t: 9, r: 13, b: 8 };
+export function ocamlUnquote(s) {
+  const parts = [];
+  let last = 0;
+  for (const m of s.matchAll(OCAML_ESCAPE)) {
+    parts.push(Buffer.from(s.slice(last, m.index), "utf8"));
+    if (m[1]) parts.push(Buffer.from([Number(m[1]) & 0xff]));
+    else if (m[2]) parts.push(Buffer.from([parseInt(m[2], 16)]));
+    else if (m[3]) parts.push(Buffer.from([parseInt(m[3], 8)]));
+    else parts.push(m[4] in OCAML_CHAR ? Buffer.from([OCAML_CHAR[m[4]]]) : Buffer.from(m[4], "utf8"));
+    last = m.index + m[0].length;
+  }
+  parts.push(Buffer.from(s.slice(last), "utf8"));
+  return Buffer.concat(parts).toString("utf8");
+}
+/**
+ * A file semgrep could not check for an operating system error rather than for anything in the file:
+ * { why, temp }, `temp` for a temporary file of its own under TMPDIR with `why` the error (`Not a
+ * directory`), else `why` the whole error, a path and all. Null for anything else, a syntax error
+ * among them.
+ */
+export function semgrepOwnFailure(e) {
+  if (e?.type !== "Other syntax error") return null;
   const m = SYS_ERROR.exec(String(e?.message ?? ""));
   if (!m) return null;
+  const text = ocamlUnquote(m[1]);
   const under = tmpdir();
-  if (!m[1].startsWith(under.endsWith(path.sep) ? under : under + path.sep)) return null;
-  const at = m[1].lastIndexOf(": ");
-  return at === -1 ? "an error" : m[1].slice(at + 2);
+  if (path.isAbsolute(text) && text.startsWith(under.endsWith(path.sep) ? under : under + path.sep)) {
+    const at = text.lastIndexOf(": ");
+    return { why: at === -1 ? "an error" : text.slice(at + 2), temp: true };
+  }
+  return { why: text || "an error", temp: false };
+}
+// The lines for files semgrep could not check for a failure of its own, `failed` a Map of file to
+// semgrepOwnFailure's answer, and `what(n)` what was not checked in them.
+function ownFailureLines(projectDir, failed, what) {
+  const lines = [];
+  for (const temp of [true, false]) {
+    const these = [...failed].filter(([, f]) => f.temp === temp);
+    if (!these.length) continue;
+    const named = these.map(([file]) => path.relative(projectDir, file)).sort();
+    const why = [...new Set(these.map(([, f]) => f.why))].join(", ");
+    const cause = temp ? `semgrep could not use a temporary file of its own under ${tmpdir()} (${why})` : `semgrep failed with an operating system error (${why})`;
+    lines.push(`${cause}, so ${what(named.length)}: ${named.slice(0, 10).join(", ")}${named.length > 10 ? `, +${named.length - 10} more` : ""}.`);
+  }
+  return lines;
 }
 
 function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
@@ -460,27 +506,20 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
     for (const x of doc.results || []) (String(x.check_id).endsWith("--summary") ? summaryResults : results).push(x);
     for (const e of doc.errors || []) {
       if (!e.path) continue;
-      const why = semgrepTempFailure(e);
-      if (why) tempFailed.set(e.path, why);
+      const own = semgrepOwnFailure(e);
+      if (own) tempFailed.set(e.path, own);
       else unparsed.add(path.relative(projectDir, e.path));
     }
   }
-  // A file semgrep could not check because a temporary file of its own failed is not checked, not
-  // unparsed, whatever else it said of the file.
+  // A file semgrep could not check because a file of its own failed is not checked, not unparsed,
+  // whatever else it said of the file.
   for (const file of tempFailed.keys()) unparsed.delete(path.relative(projectDir, file));
   // A file the first pass did not scan defined no helper anyone knows of, so calls to its helpers go
   // unchecked as well; it is not scanned again for calls of its own, which would only time out again.
   // could-not-run: sast-incomplete
   const couldNotRun = [...linkLines, ...leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define")];
-  if (tempFailed.size) {
-    const named = [...tempFailed.keys()].map((file) => path.relative(projectDir, file)).sort();
-    const why = [...new Set(tempFailed.values())].join(", ");
-    // could-not-run: sast-incomplete
-    couldNotRun.push(
-      `semgrep could not use a temporary file of its own under ${tmpdir()} (${why}), so injection in ${named.length} file(s) was not checked, ` +
-        `nor injection through the helpers they define: ${named.slice(0, 10).join(", ")}${named.length > 10 ? `, +${named.length - 10} more` : ""}.`
-    );
-  }
+  // could-not-run: sast-incomplete
+  couldNotRun.push(...ownFailureLines(projectDir, tempFailed, (n) => `injection in ${n} file(s) was not checked, nor injection through the helpers they define`));
   const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached, ...first.refused, ...tempFailed.keys()]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
   // first pass's findings and what it left out are reported as they are.
@@ -496,8 +535,12 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   }
   // could-not-run: sast-incomplete
   if (hops.error) couldNotRun.push(`${hops.error}; injection through project helpers was not checked.`);
-  // could-not-run: sast-incomplete
-  else couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
+  else {
+    // could-not-run: sast-incomplete
+    couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
+    // could-not-run: sast-incomplete
+    couldNotRun.push(...ownFailureLines(projectDir, hops.failed, (n) => `request data ${n} file(s) pass to a project helper was not checked`));
+  }
   const helperFindings = hops.error ? [] : hops.findings;
 
   const at = (x) => `${path.relative(projectDir, x.path)}:${x.start.line}`;
@@ -650,6 +693,9 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const killed = new Map();
   const notReached = new Set();
   const refused = new Set();
+  // Files semgrep could not check in a helper pass for a failure of its own (semgrepOwnFailure): their
+  // calls to a helper were not checked, and they are not given to a later pass.
+  const failed = new Map();
   for (let hop = 1; hop <= MAX_HOPS && fresh.length; hop++) {
     const current = fresh;
     fresh = [];
@@ -658,7 +704,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const names = [...new Set(current.map((s) => s.name))];
     const mention = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*\\(`);
     const targets = files.filter((f) => {
-      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
+      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || failed.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
       const text = readText(f);
       return text != null && mention.test(text);
     });
@@ -696,6 +742,10 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     for (const f of pass.refused) refused.add(f);
     for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
     for (const doc of pass.docs) {
+      for (const e of doc.errors || []) {
+        const own = e.path ? semgrepOwnFailure(e) : null;
+        if (own && !failed.has(e.path)) failed.set(e.path, own);
+      }
       for (const x of doc.results || []) {
         const id = String(x.check_id).split(".").pop();
         const m = meta.get(id);
@@ -721,7 +771,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       }
     }
   }
-  return { findings, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
+  return { findings, failed, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
 }
 
 export function sastFailures(projectDir, { taskText = "", reviews = [], limits } = {}) {
