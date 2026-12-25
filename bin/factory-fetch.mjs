@@ -22,7 +22,7 @@
 // (commitRange) and reports the scan as could not run when they are not, so a fetch that fails, or
 // a change longer than 1550 commits, is exit 3 and never a pass. Always exits 0.
 import { spawnSync } from "child_process";
-import { gitEnv } from "../lib/git-guard.mjs";
+import { gitEnv, rereadGitSettings } from "../lib/git-guard.mjs";
 import { fileURLToPath } from "url";
 import { realpathSync } from "fs";
 
@@ -35,6 +35,7 @@ export const FETCH_TIMEOUT_MS = 10 * 60_000;
 
 /** @returns {{ base: string | null, fetched: string[], commits: number | null, complete: boolean, why?: string }} */
 export function fetchForFactory(projectDir, base, { deepen = DEEPEN, timeout = FETCH_TIMEOUT_MS } = {}) {
+  rereadGitSettings();
   const env = { ...gitEnv(projectDir), GIT_TERMINAL_PROMPT: "0" };
   const git = (args, ms = 60_000) => spawnSync("git", ["-C", projectDir, ...args], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: ms });
   const resolve = (ref) => {
