@@ -2416,7 +2416,8 @@ project's control, and passes checkov only the settings that choose what it repo
 
 **After v1.25.1: the agent loop's file tools stay out of git's own directory, and a commit runs
 under the hook the run began with.** `write_file` and `delete_file` refuse a path inside a `.git`
-directory, at any depth and in any case, and one inside the repository's git directory wherever a
+directory, at any depth and in any case, by the name given or where a symbolic link leads (a link to a
+nested repository's `.git` included), and one inside the repository's git directory wherever a
 `.git` file points. `write_file`, `delete_file` and `read_file` refuse a path that a symbolic link
 leads out of the project. The refusals of a suppression file (`.gitleaksignore` and the others), of
 `node_modules` and of a control the configuration names now read where a path really leads, and in any
@@ -2427,7 +2428,9 @@ in it; when it is the project's top directory, the hook names there; when it is 
 `.husky/_`, also the hooks its stubs run, such as `.husky/pre-commit`. `write_file` now writes a new
 file and renames it over the old one, keeping its mode, so a hard link in the project is replaced
 rather than written through. If the
-setting changed during the run, it is set back, and the commit's output says so. A repository made
+setting changed during the run, it is set back, and the commit's output says so; when it cannot be
+(git's configuration is locked, or a file it includes sets the value again), the output says that
+instead, and the commit still runs under the hook. A repository made
 during the run commits under the loop's hook. Nothing changes for the gate run on its own, or for
 `wolfproof init`.
 
