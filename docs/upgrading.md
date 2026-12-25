@@ -2421,7 +2421,8 @@ directory, at any depth and in any case, and one inside the repository's git dir
 leads out of the project. `git_commit` commits with the `core.hooksPath` in effect when the tools
 were set up, the one the loop set or the repository's own, passed on git's command line. When that
 directory is inside the project (husky, lefthook), `write_file` and `delete_file` refuse the files
-in it; when it is the project's top directory, the hook names there. `write_file` now writes a new
+in it; when it is the project's top directory, the hook names there; when it is husky's
+`.husky/_`, also the hooks its stubs run, such as `.husky/pre-commit`. `write_file` now writes a new
 file and renames it over the old one, keeping its mode, so a hard link in the project is replaced
 rather than written through. If the
 setting changed during the run, it is set back, and the commit's output says so. A repository made
