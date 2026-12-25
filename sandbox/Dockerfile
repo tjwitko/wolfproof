@@ -119,6 +119,10 @@ ENV PATH=/opt/venvs/pytest/bin:/opt/venvs/checkov/bin:/opt/venvs/semgrep/bin:/op
     SEMGREP_ENABLE_VERSION_CHECK=0 \
     SEMGREP_SEND_METRICS=off \
     CHECKPOINT_DISABLE=1
+# The container runs as whoever runs wolfproof sandbox, an ID with no account here, and what looks its
+# own user up (os.userInfo(), getpass, whoami) fails without one. The root file system is read-only, so
+# the account files are links to where the entrypoint writes them: the image's own, and that user.
+RUN set -eu; for f in passwd group; do mv "/etc/$f" "/etc/$f.image"; ln -s "/run/wolfproof/$f" "/etc/$f"; done
 USER 10001:10001
 WORKDIR /tmp
 ENTRYPOINT ["/opt/wolfproof/sandbox/entrypoint.sh"]

@@ -109,7 +109,7 @@ test("the container: no network, read-only, no capabilities, not root, capped, t
     assert.equal(after(argv, "--cpus"), "2");
     const at = inside(argv);
     assert.match(at.project, /^\/wolfproof-project-[0-9a-f]{12}$/);
-    assert.deepEqual(argv.filter((a, i) => argv[i - 1] === "--tmpfs"), ["/tmp:rw,exec,size=2g,mode=1777", `${at.work}:rw,exec,size=4g,uid=${ME.replace(":", ",gid=")},mode=0700`], "the copy is the same user's");
+    assert.deepEqual(argv.filter((a, i) => argv[i - 1] === "--tmpfs"), ["/tmp:rw,exec,size=2g,mode=1777", `${at.work}:rw,exec,size=4g,uid=${ME.replace(":", ",gid=")},mode=0700`, `/run/wolfproof:rw,size=1m,uid=${ME.replace(":", ",gid=")},mode=0755`], "the copy is the same user's");
     assert.equal(after(argv, "--mount"), `type=bind,src=${f.project},dst=${at.project},readonly`);
     // What runs is what was inspected, by its ID, then the gate's arguments.
     assert.deepEqual(argv.slice(argv.indexOf(ID)), [ID, at.project]);

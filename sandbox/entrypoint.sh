@@ -13,10 +13,13 @@
 # with a signal, and it passes on the signals it is sent. When it ends, everything in the container does.
 #
 # A copy that fails exits 96, which is none of the gate's codes, so wolfproof sandbox reports a run
-# that did not happen and never a verdict. GATE is for the tests of this script.
+# that did not happen and never a verdict. GATE, SANDBOX_ETC and SANDBOX_ACCOUNTS are for the tests of
+# this script.
 set -eu
 work="${SANDBOX_WORK:-/work}"
 limit="${SANDBOX_LIMIT_S:-3660}"
+etc="${SANDBOX_ETC:-/etc}"
+accounts="${SANDBOX_ACCOUNTS:-/run/wolfproof}"
 gate="${GATE:-/opt/wolfproof/bin/validate.mjs}"
 if [ "$#" -lt 1 ]; then
   echo "sandbox: the entrypoint was given no project" >&2
@@ -27,8 +30,18 @@ shift
 mkdir -p "${HOME:?}"
 # The gate builds Go with the image's go here, since there is no Docker (lib/gate-core.mjs).
 export WOLFPROOF_SANDBOX=1
+# An account for the user this runs as, whatever its ID (sandbox/Dockerfile links /etc/passwd and
+# /etc/group here). First in each file, so it is the one found where the image has that ID too.
+if ! err="$({
+  { echo "sandbox:x:$(id -u):$(id -g):sandbox:$HOME:/bin/sh"; cat "$etc/passwd.image"; } > "$accounts/passwd" &&
+  { echo "sandbox:x:$(id -g):"; cat "$etc/group.image"; } > "$accounts/group"
+} 2>&1)"; then
+  printf 'sandbox: the container has no account for its user: %s\n' "$(printf '%s\n' "$err" | head -n 1)" >&2
+  exit 96
+fi
+export USER=sandbox LOGNAME=sandbox
 # This script's own, and not the project's code's to read.
-unset SANDBOX_WORK SANDBOX_LIMIT_S GATE
+unset SANDBOX_WORK SANDBOX_LIMIT_S SANDBOX_ETC SANDBOX_ACCOUNTS GATE
 # Each entry of the project, dotfiles included, and not "$src/." onto "$work": that also sets the
 # times of $work itself, the tmpfs's root, which belongs to root where the mount names no owner, and the
 # copy then failed. What is said is the first of what could not be copied, one line, with how many more.

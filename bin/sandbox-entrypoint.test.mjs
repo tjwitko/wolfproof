@@ -28,7 +28,7 @@ function setup() {
     gate,
     `import { writeFileSync, readdirSync } from "fs";\n` +
       `const [dir, ...rest] = process.argv.slice(2);\n` +
-      `writeFileSync(${JSON.stringify(path.join(d, "seen.json"))}, JSON.stringify({ dir, rest, files: readdirSync(dir).sort(), sandbox: process.env.WOLFPROOF_SANDBOX ?? null, own: Object.keys(process.env).filter((k) => /^(SANDBOX_|GATE$)/.test(k)) }));\n` +
+      `writeFileSync(${JSON.stringify(path.join(d, "seen.json"))}, JSON.stringify({ dir, rest, files: readdirSync(dir).sort(), sandbox: process.env.WOLFPROOF_SANDBOX ?? null, own: Object.keys(process.env).filter((k) => /^(SANDBOX_|GATE$)/.test(k)), user: [process.env.USER, process.env.LOGNAME] }));\n` +
       `writeFileSync(dir + "/written-by-a-check", "x");\n` +
       `if (process.env.GATE_HANGS) { process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); }\n` +
       `else process.exit(Number(process.env.GATE_EXIT || 0));\n`
@@ -38,10 +38,16 @@ function setup() {
   // Says what it was asked, then hands over to the real one where there is one.
   writeFileSync(path.join(bin, "timeout"), `#!/bin/sh\nprintf '%s\\n' "$*" > '${path.join(d, "timeout-args")}'\n${HAS_TIMEOUT ? 'PATH="$REAL_PATH" exec timeout "$@"' : 'shift 3; exec "$@"'}\n`);
   chmodSync(path.join(bin, "timeout"), 0o755);
+  // The image's own account files, and where the entrypoint writes.
+  const etc = path.join(d, "etc");
+  const accounts = path.join(d, "accounts");
+  for (const x of [etc, accounts]) mkdirSync(x);
+  writeFileSync(path.join(etc, "passwd.image"), "root:x:0:0:root:/root:/bin/bash\n");
+  writeFileSync(path.join(etc, "group.image"), "root:x:0:\ndialout:x:20:\n");
   const PATH = `${bin}:${process.env.PATH}`;
   const run = (args, env = {}) =>
-    spawnSync("sh", [ENTRY, ...args], { encoding: "utf8", env: { PATH, REAL_PATH: process.env.PATH, HOME: path.join(d, "home"), SANDBOX_WORK: work, GATE: gate, ...env }, timeout: 60_000 });
-  return { d, project, work, bin, run, timeoutArgs: () => readFileSync(path.join(d, "timeout-args"), "utf8").trim(), gate, seen: () => JSON.parse(readFileSync(path.join(d, "seen.json"), "utf8")), done: () => rmSync(d, { recursive: true, force: true }) };
+    spawnSync("sh", [ENTRY, ...args], { encoding: "utf8", env: { PATH, REAL_PATH: process.env.PATH, HOME: path.join(d, "home"), SANDBOX_WORK: work, SANDBOX_ETC: etc, SANDBOX_ACCOUNTS: accounts, GATE: gate, ...env }, timeout: 60_000 });
+  return { d, project, work, bin, etc, accounts, run, timeoutArgs: () => readFileSync(path.join(d, "timeout-args"), "utf8").trim(), gate, seen: () => JSON.parse(readFileSync(path.join(d, "seen.json"), "utf8")), done: () => rmSync(d, { recursive: true, force: true }) };
 }
 
 test("the project, .git and dotfiles included, is copied, and the gate runs on the copy with the arguments given", () => {
@@ -49,7 +55,7 @@ test("the project, .git and dotfiles included, is copied, and the gate runs on t
   try {
     const r = s.run([s.project, "/task/task.txt", "--json"]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(s.seen(), { dir: s.work, rest: ["/task/task.txt", "--json"], files: [".env.example", ".git", "app.py"], sandbox: "1", own: [] }, "and not the entrypoint's own settings");
+    assert.deepEqual(s.seen(), { dir: s.work, rest: ["/task/task.txt", "--json"], files: [".env.example", ".git", "app.py"], sandbox: "1", own: [], user: ["sandbox", "sandbox"] }, "and not the entrypoint's own settings");
     assert.equal(readFileSync(path.join(s.work, ".git", "HEAD"), "utf8"), "ref: refs/heads/main\n");
     assert.ok(!existsSync(path.join(s.project, "written-by-a-check")), "what a check writes goes to the copy");
     assert.ok(existsSync(path.join(s.d, "home")), "HOME is made");
@@ -64,6 +70,33 @@ test("the gate's exit is the entrypoint's", () => {
     for (const code of [0, 1, 2, 3]) assert.equal(s.run([s.project], { GATE_EXIT: String(code) }).status, code);
   } finally {
     s.done();
+  }
+});
+
+test("the user it runs as has an account, first, under a name that is not theirs, beside the image's own", () => {
+  const s = setup();
+  try {
+    assert.equal(s.run([s.project]).status, 0);
+    const [uid, gid] = [process.getuid(), process.getgid()];
+    assert.equal(readFileSync(path.join(s.accounts, "passwd"), "utf8"), `sandbox:x:${uid}:${gid}:sandbox:${path.join(s.d, "home")}:/bin/sh\nroot:x:0:0:root:/root:/bin/bash\n`);
+    assert.equal(readFileSync(path.join(s.accounts, "group"), "utf8"), `sandbox:x:${gid}:\nroot:x:0:\ndialout:x:20:\n`);
+  } finally {
+    s.done();
+  }
+});
+
+test("no account could be written: exit 96 saying so, and the gate does not run", () => {
+  for (const [what, gone] of [["the image's file", "passwd.image"], ["the image's group file", "group.image"], ["the mount", null]]) {
+    const s = setup();
+    try {
+      rmSync(gone ? path.join(s.etc, gone) : s.accounts, { recursive: true });
+      const r = s.run([s.project]);
+      assert.equal(r.status, 96, what);
+      assert.match(r.stderr, /^sandbox: the container has no account for its user: .*(No such file|cannot create|nonexistent)/m, what);
+      assert.ok(!existsSync(path.join(s.d, "seen.json")), what);
+    } finally {
+      s.done();
+    }
   }
 });
 

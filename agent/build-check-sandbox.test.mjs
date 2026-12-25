@@ -17,6 +17,9 @@ const DIAL = "dial tcp: lookup proxy.golang.org on 192.168.65.7:53: dial udp 192
 const FETCH = `main.go:3:8: github.com/google/uuid@v1.6.0: Get "https://proxy.golang.org/github.com/google/uuid/@v/v1.6.0.zip": ${DIAL}`;
 const LIST = `main.go:4:2: module github.com/google/uuid: Get "https://proxy.golang.org/github.com/google/uuid/@v/list": ${DIAL}`;
 const QUOTED = '# example.com/x\n./main.go:4:14: cannot use "m@v1.0.0: Get \\"https://proxy.golang.org/x\\": dial tcp: no such host" (untyped string constant) as int value in variable declaration';
+// Raw strings, which go prints as they are written: one with a place in it, and one over several lines.
+const RAW = '# example.com/x\n./main.go:4:14: cannot use `a.go:1:2: example.com/m@v1.0.0: Get "https://proxy.golang.org/x": dial tcp: no such host` (untyped string constant "a.go:1:2: example.com/m@v1.0.0: Get \\"https://proxy.golang.org/x\\": ...) as int value in variable declaration';
+const RAW_LINES = '# example.com/x\n./main.go:4:14: cannot use `one\ngo: example.com/m@v1.0.0: Get "https://proxy.golang.org/x": dial tcp: no such host\nlast` (untyped string constant "one\\ngo: example.com/m@v1.0.0: Get \\"https://proxy.golang.org/x\\": d...) as int value in variable declaration';
 const NOT_STD = "main.go:5:2: package nosuch/std is not in std (/opt/go/src/nosuch/std)";
 const NO_HOST = 'main.go:3:8: cannot find module providing package nohost.invalid/pkg: unrecognized import path "nohost.invalid/pkg": https fetch: Get "https://nohost.invalid/pkg?go-get=1": dial tcp: lookup nohost.invalid on 192.168.65.7:53: no such host';
 
@@ -131,7 +134,9 @@ test("modules that could not be downloaded are a build that did not run, not bui
 });
 
 test("a compile error that quotes a download error's words blocks, and so does a module's own host that is not there", () => {
-  for (const said of [QUOTED, NO_HOST, NOT_STD, "go: errors parsing go.mod:\ngo.mod:5: unknown directive: bogus"]) {
+  // By the place alone, too: go may one day compile with no "# <package>" line.
+  assert.deepEqual(readGoErrors(RAW.split("\n")[1], []).fetch, []);
+  for (const said of [QUOTED, RAW, RAW_LINES, NO_HOST, NOT_STD, "go: errors parsing go.mod:\ngo.mod:5: unknown directive: bogus"]) {
     assert.deepEqual(readGoErrors(said, []), { errors: said, fetch: [] });
     project(GO_PROJECT, (dir) =>
       withSandbox({ says: { work: said } }, () => {

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { randomBytes } from "crypto";
-import { tmpdir } from "os";
+import { tmpdir, userInfo } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -27,8 +27,8 @@ function project(files, fn) {
     git("init", "-q");
     git("add", "-A");
     git("commit", "-q", "-m", "x");
-    const run = () => {
-      const r = spawnSync(process.execPath, [VALIDATE, "sandbox", d, `--image=${IMAGE}`, "--json"], { encoding: "utf8", timeout: 300_000 });
+    const run = (...task) => {
+      const r = spawnSync(process.execPath, [VALIDATE, "sandbox", d, ...task, `--image=${IMAGE}`, "--json"], { encoding: "utf8", timeout: 300_000 });
       return { status: r.status, doc: JSON.parse(r.stdout) };
     };
     return fn(d, run);
@@ -49,6 +49,65 @@ test("files only their owner can read, in a directory only its owner can enter, 
     assert.deepEqual(doc.couldNotRun, []);
     assert.ok(doc.findings.some((f) => /conf\/\.env/.test(f.message)), "the secret in the owner's own file is found");
   });
+});
+
+// Each way a project's own code asks who it is, as it would outside, where there is always an answer.
+const WHO_NODE = {
+  "who.js": `const os = require("os"), cp = require("child_process");
+const say = (...argv) => cp.execFileSync(argv[0], argv.slice(1), { encoding: "utf8" }).trim();
+exports.who = () => ({ ...os.userInfo(), whoami: say("whoami"), group: say("id", "-gn"), home: os.homedir() });
+`,
+  "who.test.js": `const test = require("node:test"), assert = require("node:assert"), { who } = require("./who.js");
+test("who", () => {
+  const u = who();
+  assert.equal(u.uid, process.getuid());
+  assert.equal(u.gid, process.getgid());
+  assert.ok(u.username && u.group);
+  assert.equal(u.whoami, u.username);
+  assert.equal(u.homedir, u.home);
+});
+`,
+};
+const WHO_PYTHON = {
+  "who.py": `import getpass
+import grp
+import os
+import pwd
+
+
+def who():
+    me = pwd.getpwuid(os.getuid())
+    return me, getpass.getuser(), grp.getgrgid(os.getgid()).gr_name, os.path.expanduser("~")
+`,
+  "test_who.py": `import os
+import pwd
+
+from who import who
+
+
+def test_who():
+    me, user, group, home = who()
+    assert me.pw_name == user
+    assert pwd.getpwnam(user).pw_uid == os.getuid()
+    assert group
+    assert os.path.isdir(home)
+    assert pwd.getpwnam("root").pw_uid == 0
+`,
+};
+
+test("a project whose tests ask who they run as passes, in Node and in Python", { skip }, () => {
+  for (const files of [
+    { "package.json": '{ "name": "who", "version": "1.0.0", "private": true, "scripts": { "test": "node --test" } }\n', ...WHO_NODE },
+    WHO_PYTHON,
+  ]) {
+    project({ ...files, "TASK.txt": "Write the tests for this and run them.\n" }, (d, run) => {
+      const { status, doc } = run(path.join(d, "TASK.txt"));
+      const said = JSON.stringify([doc.findings, doc.couldNotRun, doc.advisories.filter((a) => /^tests/.test(a.message ?? a))]);
+      assert.equal(status, 0, said);
+      assert.match(said, /1 of 1 passed|1 passed/, "the tests ran");
+      assert.ok(!said.includes(userInfo().username), "the login of whoever runs this is not in the report");
+    });
+  }
 });
 
 test("a file nobody can read is exit 3 naming it, on Linux", { skip: skipAsRoot || (process.platform !== "linux" && "the mount keeps no modes here") }, () => {

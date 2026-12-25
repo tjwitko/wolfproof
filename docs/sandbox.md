@@ -35,6 +35,7 @@ It prints the `docker run` line first, on stderr, and that line is everything it
 docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
   --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 \
   --tmpfs /wolfproof-work-<random>:rw,exec,size=4g,uid=<your uid>,gid=<your gid>,mode=0700 \
+  --tmpfs /run/wolfproof:rw,size=1m,uid=<your uid>,gid=<your gid>,mode=0755 \
   --mount type=bind,src=<project>,dst=/wolfproof-project-<random>,readonly \
   [--mount type=bind,src=<task-file>,dst=/wolfproof-task-<random>/task.txt,readonly] \
   --user <your uid>:<your gid> --cap-drop ALL --security-opt no-new-privileges \
@@ -49,6 +50,7 @@ docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
 - **The user.** The container runs as your own user and group ID, with no capabilities, so it can read your
   files. On Linux the project's files keep their owner and mode inside the container, and a `.env` is often
   its owner's alone. Run as root, it uses 10001 instead, never root.
+  Inside, that ID's account is called `sandbox`, whatever your login is.
 - **The image.** It runs by the ID it was inspected by, so what runs is what was looked at.
 - **Settings.** Only `WOLFPROOF_TEST_TIMEOUT`, `WOLFPROOF_TODAY`, `WOLFPROOF_REQUIRE_SCANNERS` and
   `WOLFPROOF_DOCKER_TIMEOUT_MS` are passed in. Any other `WOLFPROOF_*` setting names a path or a program on

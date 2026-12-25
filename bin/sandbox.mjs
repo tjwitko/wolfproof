@@ -155,6 +155,8 @@ export function dockerRunArgs({ project, task, network, imageId, name, at, user,
     // The sandbox user's own: git refuses a work tree whose top belongs to another user (root, for a
     // tmpfs by default), and the entrypoint's copy could not set its times.
     "--tmpfs", `${at.work}:rw,exec,size=${LIMITS.work},uid=${user.uid},gid=${user.gid},mode=0700`,
+    // Where the entrypoint writes that user's account (sandbox/entrypoint.sh).
+    "--tmpfs", `/run/wolfproof:rw,size=1m,uid=${user.uid},gid=${user.gid},mode=0755`,
     "--mount", `type=bind,${mountField(`src=${project}`)},dst=${at.project},readonly`,
   ];
   if (task) argv.push("--mount", `type=bind,${mountField(`src=${task}`)},dst=${at.task},readonly`);
