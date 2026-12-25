@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
+import { randomBytes } from "crypto";
 import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -37,7 +38,8 @@ function project(files, fn) {
 }
 
 test("files only their owner can read, in a directory only its owner can enter, are read and judged", { skip: skipAsRoot }, () => {
-  const token = ["ghp", "R4nd0mL00k1ngV4lu3F0rTh3T3st1234567Q"].join("_");
+  // The shape of a GitHub token, made up for each run.
+  const token = `ghp_${randomBytes(18).toString("hex")}`;
   project({ "app.py": "x = 1\n", "conf/.env": `GITHUB_TOKEN=${token}\n` }, (d, run) => {
     chmodSync(path.join(d, "conf", ".env"), 0o600);
     chmodSync(path.join(d, "conf"), 0o700);
