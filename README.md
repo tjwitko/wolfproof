@@ -332,9 +332,10 @@ common thing still blocking the rest (22).
 Some checks run the project's code, or code it chooses: its tests (when the task file asks for
 tests), CodeQL's autobuild (when you turn CodeQL on), and Terraform's providers and `data "external"`
 programs (terraform-guard plans each root). Treat a run as running the project's code. Run wolfproof on a project you did not write in CI,
-on a runner with no secrets you care about, not on your own machine.
+on a runner with no secrets you care about, not on your own machine. On your machine, `wolfproof sandbox` runs the
+same gate in a container with no network, no home directory and no Docker socket.
 
-→ [What runs the project's code](docs/checks.md#what-runs-the-projects-code)
+→ [What runs the project's code](docs/checks.md#what-runs-the-projects-code) · [Running it in a container](docs/sandbox.md)
 
 ---
 

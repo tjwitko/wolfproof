@@ -1371,6 +1371,10 @@ within its reach. On GitHub, a workflow triggered by `pull_request` gives a pull
 fork no secrets and a read-only token; `pull_request_target` runs with the base repository's
 secrets, and is not the place to run it.
 
+On your own machine, [`wolfproof sandbox`](sandbox.md) runs the same gate in a container: the project
+read-only, no network unless you ask for it, no home directory, no Docker socket. It limits what the
+project's code can reach. It does not make the verdict on a hostile project trustworthy.
+
 ## What it does not check
 
 Listed so that a clean verdict is read for what it is.
