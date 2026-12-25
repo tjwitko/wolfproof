@@ -251,6 +251,10 @@ machine the agent never touched.
 name: gate
 on: [pull_request]
 
+# Read-only, so code the job runs, the project's tests among them, can write nothing with its token.
+permissions:
+  contents: read
+
 jobs:
   wolfproof:
     runs-on: ubuntu-latest

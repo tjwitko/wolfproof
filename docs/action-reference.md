@@ -39,6 +39,20 @@ page as a Markdown table, so the run page shows each check's result without open
 `outcome` if you want to treat them differently — for example, retrying an `incomplete` run on a
 runner that has the missing scanner, which is never the right response to `blocked`.
 
+## Permissions
+
+The Action needs only `contents: read`. It calls no GitHub API, downloads Trivy and the CodeQL bundle
+from public release URLs, and in factory mode fetches the base with the credentials
+`actions/checkout` left. Give the job no more than that:
+
+```yaml
+permissions:
+  contents: read
+```
+
+The job may run the project's tests, its build and Terraform's providers, and whatever the token
+may do, that code may do.
+
 ## Scanning the built image
 
 Build or pull the image in an earlier step and name it. Its vulnerabilities join the one verdict:
