@@ -2422,12 +2422,13 @@ nested repository's `.git` included), and one inside the repository's git direct
 leads out of the project. The refusals of a suppression file (`.gitleaksignore` and the others), of
 `node_modules` and of a control the configuration names now read where a path really leads, and in any
 case, as well as the name given, so a link in the project to one of them is refused. `git_commit` commits with the `core.hooksPath` in effect when the tools
-were set up, the one the loop set or the repository's own, passed on git's command line. When that
-directory is inside the project (husky, lefthook), `write_file` and `delete_file` refuse the files
+were set up, the one the loop set or the repository's own, passed on git's command line; with neither,
+the repository's own hooks directory (`.git/hooks`). When that
+directory is inside the project (husky, or the user's own), `write_file` and `delete_file` refuse the files
 in it; when it is the project's top directory, the hook names there; when it is husky's
 `.husky/_`, also the hooks its stubs run, such as `.husky/pre-commit`. `write_file` now writes a new
 file and renames it over the old one, keeping its mode, so a hard link in the project is replaced
-rather than written through. If the
+rather than written through; a file it may not write (read-only) is refused, as before. If the
 setting changed during the run, it is set back, and the commit's output says so; when it cannot be
 (git's configuration is locked, or a file it includes sets the value again), the output says that
 instead, and the commit still runs under the hook. A repository made
