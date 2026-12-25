@@ -10,6 +10,8 @@ import { tmpdir, userInfo } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
+import { SANDBOX_MARKER } from "../lib/gate-core.mjs";
+
 const VALIDATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "validate.mjs");
 const IMAGE = process.env.WOLFPROOF_TEST_SANDBOX_IMAGE;
 const skip = IMAGE ? false : "WOLFPROOF_TEST_SANDBOX_IMAGE names no image";
@@ -117,5 +119,21 @@ test("a file nobody can read is exit 3 naming it, on Linux", { skip: skipAsRoot 
     assert.equal(status, 3);
     assert.ok(doc.couldNotRun[0].includes(`uid ${process.getuid()}, cannot read all of it`), doc.couldNotRun[0]);
     assert.ok(doc.couldNotRun[0].includes(path.join(d, "locked.txt")), doc.couldNotRun[0]);
+  });
+});
+
+test("the image's own go builds a project, known by a file that only root can write", { skip }, () => {
+  const marker = JSON.stringify(SANDBOX_MARKER);
+  project({
+    "go.mod": "module example.com/x\n\ngo 1.22\n",
+    "main.go": "package main\n\nfunc main() {}\n",
+    "package.json": '{ "name": "x", "private": true, "type": "module", "scripts": { "test": "node --test" } }\n',
+    "marker.js": `import { statSync } from "node:fs";\nexport const marker = () => statSync(${marker});\nexport const dir = () => statSync("/etc");\n`,
+    "marker.test.js": 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { marker, dir } from "./marker.js";\ntest("root\'s", () => { assert.notEqual(process.getuid(), 0); for (const s of [marker(), dir()]) { assert.equal(s.uid, 0); assert.equal(s.mode & 0o022, 0); } });\n',
+  }, (d, run) => {
+    const { status, doc } = run();
+    assert.deepEqual(doc.couldNotRun.filter((l) => /\bGo\b/.test(l)), []);
+    assert.ok(!doc.findings.some((f) => /BUILD ERRORS|marker\.test|test suite/i.test(f.message)), JSON.stringify(doc.findings));
+    assert.notEqual(status, 1, JSON.stringify(doc.findings));
   });
 });

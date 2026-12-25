@@ -28,7 +28,8 @@ fi
 src="$1"
 shift
 mkdir -p "${HOME:?}"
-# The gate builds Go with the image's go here, since there is no Docker (lib/gate-core.mjs).
+# The gate builds Go with the image's go here, since there is no Docker. It asks for the file the
+# Dockerfile puts in the image as well (lib/gate-core.mjs, SANDBOX_MARKER).
 export WOLFPROOF_SANDBOX=1
 # An account for the user this runs as, whatever its ID (sandbox/Dockerfile links /etc/passwd and
 # /etc/group here). First in each file, so it is the one found where the image has that ID too.

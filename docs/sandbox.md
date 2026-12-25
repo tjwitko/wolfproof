@@ -102,6 +102,8 @@ sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
 ## Go
 
 The image has no Docker, so the Go build uses the image's one Go, with `GOTOOLCHAIN=local`, on a copy.
+The gate knows the image by a file in it that only root can write. `WOLFPROOF_SANDBOX=1` set anywhere
+else changes nothing: the Go build still runs in its own container, never with that machine's Go.
 In two cases the build doesn't run, which is exit 3 and not build errors:
 
 - A `go.mod` asks for a newer Go than the image's. The line names both versions.

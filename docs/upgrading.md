@@ -2451,8 +2451,9 @@ capped. It never builds or pulls the image: a missing one is exit 3 with the com
 is the gate's; a container that did not start, was killed, or ran out of time is exit 3 with a line
 starting `sandbox:`. Ctrl-C and SIGTERM stop the container with the command. With no network the
 dependency scan, `terraform init` for a root with providers, and the Go build for modules not in the
-project are could-not-run. Inside the image the Go build uses the image's Go (`WOLFPROOF_SANDBOX=1`); a `go.mod` asking for a newer one is could-not-run, naming
-both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
+project are could-not-run. Inside the image, and nowhere else, the Go build uses the image's Go
+(`WOLFPROOF_SANDBOX=1` and a file only the image has); a `go.mod` asking for a newer one is
+could-not-run, naming both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
 
 ## Keeping current
 

@@ -119,6 +119,9 @@ ENV PATH=/opt/venvs/pytest/bin:/opt/venvs/checkov/bin:/opt/venvs/semgrep/bin:/op
     SEMGREP_ENABLE_VERSION_CHECK=0 \
     SEMGREP_SEND_METRICS=off \
     CHECKPOINT_DISABLE=1
+# What tells the gate that this is the image, and that its Go may build the project (lib/gate-core.mjs,
+# SANDBOX_MARKER). A file, since a variable can be set anywhere.
+RUN : > /etc/wolfproof-sandbox-image
 # The container runs as whoever runs wolfproof sandbox, an ID with no account here, and what looks its
 # own user up (os.userInfo(), getpass, whoami) fails without one. The root file system is read-only, so
 # the account files are links to where the entrypoint writes them: the image's own, and that user.

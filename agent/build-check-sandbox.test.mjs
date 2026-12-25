@@ -1,4 +1,4 @@
-// The Go build inside the sandbox image (WOLFPROOF_SANDBOX=1), which has no Docker and one Go.
+// The Go build inside the sandbox image (WOLFPROOF_SANDBOX=1 and the image's marker file), which has no Docker and one Go.
 // These run the real check against a fake `go` on PATH, and a `docker` that records any call: in the
 // sandbox the build must never reach for Docker.
 import test from "node:test";
@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
+import { fileURLToPath } from "url";
 
 import { localTools, unavailableCheckers, UNAVAILABLE } from "./agent-loop.mjs";
-import { readGoErrors } from "../lib/gate-core.mjs";
+import { readGoErrors, SANDBOX_MARKER } from "../lib/gate-core.mjs";
 
 const GO_PROJECT = { "go.mod": "module example.com/x\n\ngo 1.22\n", "main.go": "package main\n\nfunc main() {}\n" };
 
@@ -34,6 +35,8 @@ function withSandbox({ version = "1.27.2", mode = "ok", sandbox = "1", says = {}
       `echo "go $* | GOTOOLCHAIN=$GOTOOLCHAIN | $(pwd)" >> '${log}'\n` +
       'case "$1" in\n' +
       `  env) [ -n '${version}' ] || { echo 'go: broken' >&2; exit 2; }; echo 'go${version}'; exit 0 ;;\n` +
+      // What stands beside the copy as go lists the modules: the list is being written there.
+      `  list) ls .. | sed 's/^/beside the copy: /' >> '${log}'; echo "$(pwd)/a/..."; exit 0 ;;\n` +
       // tidy writes go.sum where it runs, as the real one does.
       "  mod) : > go.sum; exit 0 ;;\n" +
       "  build)\n" +
@@ -46,7 +49,8 @@ function withSandbox({ version = "1.27.2", mode = "ok", sandbox = "1", says = {}
       "esac\nexit 0\n"
   );
   writeFileSync(path.join(bin, "docker"), `#!/bin/sh\necho "docker $*" >> '${log}'\nexit 1\n`);
-  chmodSync(path.join(bin, "go"), 0o755);
+  writeFileSync(path.join(bin, "cat"), `#!/bin/sh\necho "cat $*" >> '${log}'\nexec /bin/cat "$@"\n`);
+  for (const f of ["go", "cat"]) chmodSync(path.join(bin, f), 0o755);
   chmodSync(path.join(bin, "docker"), 0o755);
   const saved = { PATH: process.env.PATH, S: process.env.WOLFPROOF_SANDBOX };
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
@@ -75,7 +79,9 @@ function project(files, fn) {
   }
 }
 
-const buildCheck = (dir) => String(localTools(dir, null).build_check.run({}));
+// A file there is, in place of the one the image has: this one.
+const MARKER = fileURLToPath(import.meta.url);
+const buildCheck = (dir, sandboxMarker = MARKER) => String(localTools(dir, null, { sandboxMarker }).build_check.run({}));
 
 test("in the sandbox the Go build runs the image's go on a copy, with GOTOOLCHAIN=local, and never docker", () => {
   project(GO_PROJECT, (dir) =>
@@ -108,6 +114,65 @@ test("WOLFPROOF_SANDBOX set to anything but 1 is not the sandbox", () => {
     withSandbox({ sandbox: "true" }, (calls) => {
       buildCheck(dir);
       assert.match(calls(), /^docker /m);
+    })
+  );
+});
+
+test("WOLFPROOF_SANDBOX=1 where the image's file is not: the build goes to docker, and this machine's go is never run", () => {
+  for (const files of [GO_PROJECT, { "a/go.mod": GO_PROJECT["go.mod"], "a/main.go": GO_PROJECT["main.go"] }]) {
+    project(files, (dir) =>
+      withSandbox({}, (calls) => {
+        const out = buildCheck(dir, path.join(dir, "no such file"));
+        assert.match(calls(), /^docker image inspect /m);
+        assert.doesNotMatch(calls(), /^go /m);
+        assert.doesNotMatch(out, /go build: OK/);
+        assert.equal(unavailableCheckers(out).length, 1, "the docker here fails, so the build did not run");
+      })
+    );
+  }
+});
+
+test("the file asked for is the one the Dockerfile puts in the image, in a place of root's, and nothing in the environment names another", () => {
+  const dockerfile = readFileSync(new URL("../sandbox/Dockerfile", import.meta.url), "utf8");
+  const image = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
+  assert.ok(image.includes(`\nRUN : > ${SANDBOX_MARKER}\n`), "written in the last stage");
+  assert.ok(image.indexOf(SANDBOX_MARKER) < image.indexOf("\nUSER "), "by root");
+  assert.match(SANDBOX_MARKER, /^\/etc\/[a-z-]+$/);
+  // With nothing passed, it is that file which decides: absent here, unless this runs in the image.
+  project(GO_PROJECT, (dir) =>
+    withSandbox({}, (calls) => {
+      const saved = process.env.WOLFPROOF_SANDBOX_MARKER;
+      process.env.WOLFPROOF_SANDBOX_MARKER = MARKER;
+      try {
+        localTools(dir, null).build_check.run({});
+      } finally {
+        if (saved === undefined) delete process.env.WOLFPROOF_SANDBOX_MARKER;
+        else process.env.WOLFPROOF_SANDBOX_MARKER = saved;
+      }
+      assert.match(calls(), existsSync(SANDBOX_MARKER) ? /^go build /m : /^docker image inspect /m);
+    })
+  );
+});
+
+test("what the build writes beside the copy is in a directory of the run's own, and gone after it", () => {
+  const places = new Set();
+  for (let i = 0; i < 2; i++) {
+    const mod = GO_PROJECT["go.mod"];
+    project({ "a/go.mod": mod, "a/a.go": "package a\n", "b/go.mod": mod, "b/b.go": "package b\n" }, (dir) =>
+      withSandbox({ says: { a: "./a.go:1:1: made up" } }, (calls) => {
+        assert.match(buildCheck(dir), /^go BUILD ERRORS:\nin a:\n\.\/a\.go:1:1: made up$/m);
+        const errors = calls().match(/^cat (\/.*\/errors)$/m)[1];
+        places.add(errors);
+        assert.notEqual(path.dirname(errors), "/tmp");
+        assert.ok(!existsSync(path.dirname(errors)));
+      })
+    );
+  }
+  assert.equal(places.size, 2, "one for each run");
+  project({ "go.work": "go 1.22\n\nuse ./a\n", "a/go.mod": GO_PROJECT["go.mod"], "a/a.go": "package a\n" }, (dir) =>
+    withSandbox({}, (calls) => {
+      assert.match(buildCheck(dir), /^go build: OK$/m);
+      assert.match(calls(), /^beside the copy: modules$/m);
     })
   );
 });
