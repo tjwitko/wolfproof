@@ -3446,7 +3446,7 @@ lost.
 **Fixed:** each such file and directory is named with the error in a could-not-run line, and the run
 exits 3. The other files are still analysed.
 
-### 63. The gate started its tools where the project could change what they ran — fixed after v1.25.1
+### 63. The gate started its tools where the project could change what they ran — fixed in v1.25.2
 
 The gate asks each tool for its version, and checks Python syntax, by starting `python3 -m …`. It
 started them in the directory the gate was run from, which for the hook and in CI is the project.
@@ -3470,7 +3470,7 @@ checked-out submodule. checkov is started only when every setting in the project
 reports. Where one of those cannot hold, the run says so. The checks that run the project's code on
 purpose are unchanged, and are listed in [What runs the project's code](checks.md#what-runs-the-projects-code).
 
-### 64. The agent loop's file tools could change which hook its commits ran — fixed after v1.25.1
+### 64. The agent loop's file tools could change which hook its commits ran — fixed in v1.25.2
 
 `write_file` refused a path outside the project, and `.git/config` is inside it. A model could set
 `core.hooksPath` there to a directory of its own, or rewrite the hook where the hooks directory is part
@@ -3486,7 +3486,7 @@ leads, and the files of a hooks directory inside the project. `git_commit` runs 
 with, whatever the setting says by then, sets the setting back, and says in its output that it had been
 changed. It also runs git without the commands the repository's configuration names.
 
-### 65. The agent loop's refusals read the name of a file and not where it led — fixed after v1.25.1
+### 65. The agent loop's refusals read the name of a file and not where it led — fixed in v1.25.2
 
 `write_file` refuses the files that silence a check (`.gitleaksignore`, `.wolfproof-reviewed.json` and
 the others), a control the configuration names, and `node_modules`. It compared the path it was given. A
