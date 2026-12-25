@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { buildCommand, containerPaths, containerProblem, containerUser, docker, escapeControls, hostPaths, sandboxTimeout } from "./sandbox.mjs";
+import { buildCommand, containerPaths, containerProblem, containerUser, docker, stopContainer, escapeControls, hostPaths, sandboxTimeout } from "./sandbox.mjs";
 
 const VALIDATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "validate.mjs");
 const ID = `sha256:${"ab".repeat(32)}`;
@@ -18,7 +18,10 @@ const ID = `sha256:${"ab".repeat(32)}`;
 // them. hang ignores every signal it can and runs until it is removed, printing a line a turn once there
 // is a file `say`. script starts the client and waits for it, as a `docker` that is a script does, and
 // apart starts one in a process group of its own; either client writes its pid to `client` and runs on,
-// whatever is removed (script's also prints on `say`). `rm` is what docker rm says, one line per call, the last again after that; "" is success.
+// whatever is removed (script's also prints on `say`). slow is a docker that takes two seconds to create
+// the container, and goes on with it whatever becomes of `docker run`: until then `rm -f` says nothing and
+// exits 0, as Docker 29 does. `rm` is what docker rm says, one line per call, the last again after that:
+// "" is success, which names the container, and "silent" is Docker 29's answer when there is none.
 function fake({ mode = "ok", stdout = "", stderr = "", exit = 0, rm = [""], name = "the project" } = {}) {
   const d = realpathSync(mkdtempSync(path.join(tmpdir(), "fake-sandbox-")));
   const bin = path.join(d, "bin");
@@ -43,11 +46,13 @@ function fake({ mode = "ok", stdout = "", stderr = "", exit = 0, rm = [""], name
       `    [ '${mode}' = hang ] && { trap '' INT TERM HUP; echo up >&2; while [ -e "$D/rm" ] && [ ! -e "$D/gone" ]; do sleep 0.2; [ ! -e "$D/say" ] || echo said >&2; done; exit 137; }\n` +
       `    [ '${mode}' = script ] && { (while [ -e "$D/rm" ]; do sleep 0.2; [ ! -e "$D/say" ] || echo said >&2; done) & echo $! > "$D/client"; echo up >&2; wait; exit 0; }\n` +
       `    [ '${mode}' = apart ] && { '${process.execPath}' -e 'const c = require("child_process").spawn("sleep", ["120"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync(process.argv[1], String(c.pid)); c.unref()' "$D/client"; echo up >&2; sleep 120; exit 0; }\n` +
+      `    [ '${mode}' = slow ] && { echo asked >&2; '${process.execPath}' -e 'require("child_process").spawn("sh", ["-c", "sleep 2; [ ! -d \\"$0\\" ] || : > \\"$0/created\\"", process.argv[1]], { detached: true, stdio: "ignore" }).unref()' "$D"; while [ -e "$D/rm" ] && [ ! -e "$D/created" ] && [ ! -e "$D/gone" ]; do sleep 0.1; done; while [ -e "$D/created" ]; do sleep 0.1; done; exit 125; }\n` +
       '    T=$(tr "\\0" "\\n" < "$D/run" | sed -n "s/^SANDBOX_WORK=.wolfproof-work-//p")\n' +
       '    P="s|@WORK@|/wolfproof-work-$T|g; s|@PROJECT@|/wolfproof-project-$T|g; s|@TASK@|/wolfproof-task-$T/task.txt|g"\n' +
       `    sed "$P" "$D/stdout"; sed "$P" "$D/stderr" >&2; exit ${exit} ;;\n` +
-      '  rm) echo "$*" >> "$D/removed"; n=$(wc -l < "$D/removed"); all=$(wc -l < "$D/rm"); [ "$n" -gt "$all" ] && n=$all\n' +
-      '    said=$(sed -n "$((n))p" "$D/rm"); [ -z "$said" ] || { echo "$said" >&2; exit 1; }; : > "$D/gone"; exit 0 ;;\n' +
+      `  rm) [ '${mode}' != slow ] || { [ -e "$D/created" ] && { rm "$D/created"; : > "$D/gone"; echo "$3"; } || :; exit 0; }\n` +
+      '    echo "$*" >> "$D/removed"; n=$(wc -l < "$D/removed"); all=$(wc -l < "$D/rm"); [ "$n" -gt "$all" ] && n=$all\n' +
+      '    said=$(sed -n "$((n))p" "$D/rm"); [ "$said" != silent ] || exit 0; [ -z "$said" ] || { echo "$said" >&2; exit 1; }; : > "$D/gone"; echo "$3"; exit 0 ;;\n' +
       "esac\nexit 0\n"
   );
   chmodSync(path.join(bin, "docker"), 0o755);
@@ -67,11 +72,11 @@ function fake({ mode = "ok", stdout = "", stderr = "", exit = 0, rm = [""], name
     },
     // The command started and left running, in a process group of its own as a terminal starts one:
     // `up` once the container is, `ended` with its exit.
-    start: (args) => {
-      const c = spawn(process.execPath, [VALIDATE, "sandbox", ...args], { detached: true, env: environment({}), stdio: ["ignore", "pipe", "pipe"] });
+    start: (args, env = {}) => {
+      const c = spawn(process.execPath, [VALIDATE, "sandbox", ...args], { detached: true, env: environment(env), stdio: ["ignore", "pipe", "pipe"] });
       let [stdout, stderr] = ["", ""];
       c.stdout.on("data", (x) => (stdout += x));
-      const up = new Promise((resolve) => c.stderr.on("data", (x) => (stderr += x, /^up$/m.test(stderr) && resolve())));
+      const up = new Promise((resolve) => c.stderr.on("data", (x) => (stderr += x, /^(up|asked)$/m.test(stderr) && resolve())));
       // A command that does not end fails its test, and is not waited for.
       const late = setTimeout(() => process.kill(-c.pid, "SIGKILL"), 30_000);
       const ended = new Promise((resolve) => c.on("close", (code, signal) => (clearTimeout(late), resolve({ code, signal, stdout, stderr }))));
@@ -351,7 +356,7 @@ test("a docker command that does not answer is given up at its limit, with what 
   try {
     writeFileSync(path.join(f.bin, "docker"), `#!/bin/sh\nsleep 120 & echo $! > '${f.d}/client'\nwait\n`);
     const asked = Date.now();
-    assert.deepEqual(await docker(["rm", "-f", "x"], { PATH: `${f.bin}:/usr/bin:/bin` }, 1000), { status: null, why: "docker did not answer within 1s" });
+    assert.deepEqual(await docker(["rm", "-f", "x"], { PATH: `${f.bin}:/usr/bin:/bin` }, 1000), { status: null, out: "", why: "docker did not answer within 1s" });
     assert.ok(Date.now() - asked < 20_000);
     for (let i = 0; i < 50 && alive(f.client()); i++) await new Promise((resolve) => setTimeout(resolve, 100));
     assert.ok(!alive(f.client()));
@@ -360,26 +365,96 @@ test("a docker command that does not answer is given up at its limit, with what 
   }
 });
 
-test("a container not there yet is asked for again; one that will not go is named, with the command that removes it", async () => {
-  const absent = "Error response from daemon: No such container: x";
-  for (const [rm, calls, said] of [
-    [[absent, ""], 2, /fully checked\.$/],
-    [[absent], 3, /fully checked\.$/],
-    [["Error response from daemon: removal of container x is already in progress"], 1, /fully checked\.$/],
-    [["permission denied"], 1, /The container could not be stopped \(permission denied\) and may still be running: docker rm -f wolfproof-sandbox-[0-9a-f]{12}$/],
-  ]) {
-    const f = fake({ mode: "hang", rm });
+// Loaded before the command, to send it a signal at a moment that is otherwise a matter of load: as it
+// prints the docker line, or as docker is started and before that call returns.
+const signalAt = (d, when) => {
+  const file = path.join(d, "signal-at.mjs");
+  writeFileSync(
+    file,
+    `import cp from "child_process";
+import { syncBuiltinESMExports } from "module";
+const now = () => { process.kill(process.pid, "SIGTERM"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); };
+` +
+      (when === "line"
+        ? `const write = process.stderr.write;
+process.stderr.write = function (s, done) { if (!/^docker run /.test(s)) return write.call(this, s, done); return write.call(this, s, () => { now(); setTimeout(done, 300); }); };\n`
+        : `const spawn = cp.spawn;
+cp.spawn = (...a) => { const c = spawn(...a); if (a[1][0] === "run") now(); return c; };
+syncBuiltinESMExports();\n`)
+  );
+  return { NODE_OPTIONS: `--import=${file}` };
+};
+
+test("a signal as the docker line is printed: nothing is started; one while docker is being started: the container is removed", async () => {
+  for (const [when, ran] of [["line", false], ["spawn", true]]) {
+    const f = fake({ mode: "hang" });
     try {
-      const c = f.start([f.project, "--json"]);
-      await c.up;
-      process.kill(c.pid, "SIGTERM");
-      const r = await c.ended;
-      assert.equal(r.code, 3);
-      assert.match(JSON.parse(r.stdout).couldNotRun[0], said);
-      assert.equal(f.removed().length, calls, rm.join());
+      const r = await f.start([f.project, "--json"], signalAt(f.d, when)).ended;
+      assert.equal(r.code, 3, `${when}: ${r.signal} ${r.stderr}`);
+      assert.deepEqual(JSON.parse(r.stdout).couldNotRun, ["sandbox: SIGTERM stopped the run before the gate finished, so the project was not fully checked."]);
+      assert.equal(f.removed().length > 0, ran, when);
+      if (!ran) assert.equal(f.argv(), null, "docker run was never asked for");
     } finally {
       f.done();
     }
+  }
+});
+
+test("a container docker is still creating when the run is stopped is waited for and removed", async () => {
+  const f = fake({ mode: "slow" });
+  try {
+    const c = f.start([f.project, "--json"]);
+    await c.up;
+    process.kill(c.pid, "SIGTERM");
+    const r = await c.ended;
+    assert.equal(r.code, 3);
+    assert.deepEqual(JSON.parse(r.stdout).couldNotRun, ["sandbox: SIGTERM stopped the run before the gate finished, so the project was not fully checked."]);
+    assert.ok(existsSync(path.join(f.d, "gone")), "it was created, and removed");
+    assert.ok(!existsSync(path.join(f.d, "created")));
+  } finally {
+    f.done();
+  }
+});
+
+test("stopContainer: when docker run has ended by itself, no container is none to come; while it runs, one may be, and is named", async () => {
+  const absent = "Error response from daemon: No such container: x";
+  for (const [what, rm, script, waitMs, want] of [
+    ["docker run ended by itself", [absent], "exit 125", 60_000, null],
+    ["docker run ended by itself, and Docker 29", ["silent"], "exit 125", 60_000, null],
+    ["there at the second time of asking", [absent, ""], "sleep 120", 60_000, null],
+    ["there at the third time of asking, and Docker 29", ["silent", "silent", ""], "sleep 120", 60_000, null],
+    ["on its way out by --rm", ["Error response from daemon: removal of container x is already in progress"], "sleep 120", 60_000, null],
+    ["never seen, and docker run still at it", [absent], "sleep 120", 600, { name: "x", why: "docker had not created it after 0.6s" }],
+    ["never seen, and Docker 29", ["silent"], "sleep 120", 600, { name: "x", why: "docker had not created it after 0.6s" }],
+    ["never seen, and docker run killed by another", [absent], "kill -9 $$", 600, { name: "x", why: "docker had not created it after 0.6s" }],
+    ["not to be removed", ["permission denied"], "sleep 120", 60_000, { name: "x", why: "permission denied" }],
+  ]) {
+    const f = fake({ rm });
+    const run = spawn("sh", ["-c", script], { detached: true, stdio: "ignore" });
+    try {
+      if (!script.startsWith("sleep")) await new Promise((resolve) => run.on("exit", resolve));
+      const asked = Date.now();
+      assert.deepEqual(await stopContainer(run, "x", { PATH: `${f.bin}:/usr/bin:/bin` }, waitMs), want, what);
+      assert.equal(f.removed().length >= rm.length, true, `${what}: asked again`);
+      assert.ok(Date.now() - asked < 20_000, what);
+      for (let i = 0; i < 50 && alive(run.pid); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.ok(!alive(run.pid), `${what}: docker run is ended`);
+    } finally {
+      if (alive(run.pid)) process.kill(-run.pid, "SIGKILL");
+      f.done();
+    }
+  }
+});
+
+test("a container that will not go is named in the report, with the command that removes it", async () => {
+  const f = fake({ mode: "hang", rm: ["permission denied"] });
+  try {
+    const c = f.start([f.project, "--json"]);
+    await c.up;
+    process.kill(c.pid, "SIGTERM");
+    assert.match(JSON.parse((await c.ended).stdout).couldNotRun[0], /The container could not be stopped \(permission denied\) and may still be running: docker rm -f wolfproof-sandbox-[0-9a-f]{12}$/);
+  } finally {
+    f.done();
   }
 });
 
@@ -396,6 +471,20 @@ test("the command ending because its output closed takes the container with it, 
     assert.notEqual(r.code, 0);
     assert.deepEqual(f.removed(), [`rm -f ${after(f.argv(), "--name")}`]);
     assert.ok(!alive(f.client()));
+  } finally {
+    f.done();
+  }
+});
+
+test("the command ending because its output closed, with the container still being created, waits for it too", async () => {
+  const f = fake({ mode: "slow" });
+  try {
+    // Ends the command as an error would, once docker has been asked for the container.
+    const file = path.join(f.d, "end.mjs");
+    writeFileSync(file, 'const write = process.stderr.write; process.stderr.write = function (s, done) { if (/^asked$/m.test(s)) process.exit(1); return write.call(this, s, done); };\n');
+    const r = await f.start([f.project], { NODE_OPTIONS: `--import=${file}` }).ended;
+    assert.equal(r.code, 1);
+    assert.ok(existsSync(path.join(f.d, "gone")) && !existsSync(path.join(f.d, "created")), "it was created, and removed");
   } finally {
     f.done();
   }

@@ -59,6 +59,13 @@ const MAX_TIMEOUT_S = 2147483;
 const INSIDE_GRACE_S = 60;
 /** How long `docker run`'s output is waited for once its container is stopped. */
 const CLOSE_GRACE_MS = 3000;
+/** How long a container that `docker run` was asked for, and docker does not have yet, is waited for. */
+const CREATE_WAIT_MS = 60_000;
+/**
+ * Whether `docker rm -f` found no container: it names what it removes on stdout, and for one that is not
+ * there it exits 0 saying nothing (Docker 29) or that there is no such container (before it).
+ */
+const notThere = ({ status, out, why }) => (status === 0 && !out.trim()) || /no such container/i.test(why);
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 /** How long the run may take, in seconds: WOLFPROOF_SANDBOX_TIMEOUT, or an hour. */
@@ -236,7 +243,8 @@ function letGo(child) {
  */
 export function docker(args, env, capMs = 60_000) {
   return new Promise((resolve) => {
-    const child = spawn("docker", args, { env, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn("docker", args, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
     let stderr = "";
     const timer = setTimeout(() => {
       killGroup(child);
@@ -245,8 +253,9 @@ export function docker(args, env, capMs = 60_000) {
     }, capMs);
     const end = (status, why) => {
       clearTimeout(timer);
-      resolve({ status, why });
+      resolve({ status, out, why });
     };
+    child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
     child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
     child.on("error", (e) => end(null, e.code || e.message));
     child.on("close", (status, signal) => end(status, stderr.trim().split("\n")[0].slice(0, 300) || `docker ended with ${signal || `exit ${status}`}`));
@@ -254,30 +263,56 @@ export function docker(args, env, capMs = 60_000) {
 }
 
 /**
- * Stops the container `name` and removes it; null, or why it may still be running. `docker run` is
- * killed first, so it cannot start a container it has only created. One not there yet may still be
- * being created: never started, since nothing is left to start it, and asked for again to be removed.
+ * Stops the container `name` and removes it; null, or why it may still be there. `run` is the
+ * `docker run` that was to start it, ended only once that is settled: docker may still be creating the
+ * container, and goes on with that when `docker run` is killed. While it runs, a container that is not
+ * there is one still to come. Once it has ended by itself, there is none to come.
  */
-async function stopContainer(run, name, env) {
-  killGroup(run);
-  for (let i = 0; ; i++) {
-    const { status, why } = await docker(["rm", "-f", name], env);
-    if (/no such container/i.test(why)) {
-      if (i === 2) return null;
-    } else {
-      // --rm got there first.
-      return status === 0 || /removal of container .* is already in progress/i.test(why) ? null : { name, why };
+export async function stopContainer(run, name, env, waitMs = CREATE_WAIT_MS) {
+  const by = Date.now() + waitMs;
+  try {
+    for (;;) {
+      const over = run.exitCode !== null;
+      const late = Date.now() >= by;
+      const said = await docker(["rm", "-f", name], env);
+      if (!notThere(said)) {
+        // --rm may have got there first.
+        return said.status === 0 || /removal of container .* is already in progress/i.test(said.why) ? null : { name, why: said.why };
+      }
+      if (over) return null;
+      if (late) return { name, why: `docker had not created it after ${waitMs / 1000}s` };
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+  } finally {
+    killGroup(run);
   }
 }
 
 /**
  * Runs the container and waits for it: { code, signal, error, stdout, stderr }, with timedOut or
- * stoppedBy when it was stopped, and notStopped when that may not have worked. `progress` is given
- * the gate's stderr, whole lines at a time.
+ * stoppedBy when it was stopped, and notStopped when that may not have worked. `announce` says what is
+ * about to run, and `progress` is given the gate's stderr, whole lines at a time.
  */
-function runContainer({ argv, name, env, timeoutS, progress }) {
+async function runContainer({ argv, name, env, timeoutS, announce, progress }) {
+  // From before anything says there is a run to stop. A signal that arrives while docker is being
+  // started waits for that; without a handler it would end this command and not the container.
+  let stoppedBy = null;
+  let onStop = null;
+  const onSignal = (signal) => {
+    stoppedBy ??= signal;
+    onStop?.();
+  };
+  for (const s of STOP_SIGNALS) process.on(s, onSignal);
+  try {
+    await announce();
+    if (stoppedBy) return { code: null, stoppedBy, notStopped: null, stdout: "", stderr: "" };
+    return await started({ argv, name, env, timeoutS, progress, whenStopped: (f) => (onStop = () => f({ stoppedBy })) });
+  } finally {
+    for (const s of STOP_SIGNALS) process.off(s, onSignal);
+  }
+}
+
+function started({ argv, name, env, timeoutS, progress, whenStopped }) {
   return new Promise((resolve) => {
     // A group of its own, so that what it started can be ended with it. Ctrl-C then reaches it through `stop`.
     const child = spawn("docker", argv, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -299,14 +334,16 @@ function runContainer({ argv, name, env, timeoutS, progress }) {
       }, CLOSE_GRACE_MS).unref());
     };
     const timer = setTimeout(() => stop({ timedOut: true }), timeoutS * 1000);
-    // Without these the signal ends this command and not the container: the gate's process is the
-    // container's first, which a signal it has no handler for does not end.
-    const onSignal = (signal) => stop({ stoppedBy: signal });
-    for (const s of STOP_SIGNALS) process.on(s, onSignal);
+    whenStopped(stop);
     // This command ending some other way (its output closed under it) with the container still running.
+    // As stopContainer, but for less long: nothing else can happen meanwhile.
     const onExit = () => {
+      for (let i = 0; i < 20; i++) {
+        const r = spawnSync("docker", ["rm", "-f", name], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, killSignal: "SIGKILL" });
+        if (r.error || !notThere({ status: r.status, out: r.stdout, why: r.stderr })) break;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+      }
       killGroup(child);
-      spawnSync("docker", ["rm", "-f", name], { env, stdio: "ignore", timeout: 60_000, killSignal: "SIGKILL" });
     };
     process.on("exit", onExit);
     const end = async (result) => {
@@ -314,7 +351,6 @@ function runContainer({ argv, name, env, timeoutS, progress }) {
       ended = true;
       clearTimeout(timer);
       const notStopped = stopping ? await stopping : null;
-      for (const s of STOP_SIGNALS) process.off(s, onSignal);
       process.off("exit", onExit);
       resolve({ ...result, ...why, notStopped, stdout, stderr });
     };
@@ -405,12 +441,14 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
   const unpassed = Object.keys(env)
     .filter((k) => k.startsWith("WOLFPROOF_") && env[k] !== "" && k !== "WOLFPROOF_SANDBOX_TIMEOUT" && !PASSED_SETTINGS.includes(k.slice("WOLFPROOF_".length)))
     .sort();
-  await write(err, `${shellLine(["docker", ...argv])}\n`);
-  if (unpassed.length) await write(err, `sandbox: not passed into the container, since each names something on this machine: ${unpassed.join(", ")}\n`);
-  if (o.network === "full") await write(err, `${FULL_NETWORK_WARNING}\n`);
+  const announce = async () => {
+    await write(err, `${shellLine(["docker", ...argv])}\n`);
+    if (unpassed.length) await write(err, `sandbox: not passed into the container, since each names something on this machine: ${unpassed.join(", ")}\n`);
+    if (o.network === "full") await write(err, `${FULL_NETWORK_WARNING}\n`);
+  };
 
   // The gate's progress as it comes, with the container's paths as this machine's.
-  const result = await runContainer({ argv, name, env, timeoutS, progress: (text) => err.write(escapeControls(here(text))) });
+  const result = await runContainer({ argv, name, env, timeoutS, announce, progress: (text) => err.write(escapeControls(here(text))) });
 
   const problem = containerProblem({ ...result, stderr: here(result.stderr), timeoutS, user });
   if (problem) return incomplete(problem);

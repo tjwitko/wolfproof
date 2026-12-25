@@ -60,7 +60,8 @@ docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
 - **Time.** The run is stopped after `WOLFPROOF_SANDBOX_TIMEOUT` seconds (default 3600), and the
   container is removed. A value that isn't a whole number from 1 to 2147483 is exit 3, and nothing runs.
 - **Stopping it.** Ctrl-C, SIGTERM or SIGHUP to `wolfproof sandbox` removes the container, and the run is
-  exit 3. If the command itself is killed (SIGKILL), it can't do that. The container then ends on its own
+  exit 3. A container Docker is still creating is waited for, up to a minute, and removed. If it may still be
+  there, the line says so, with the command that removes it. If the command itself is killed (SIGKILL), it can't do that. The container then ends on its own
   limit, 60 seconds after the run's.
 
 ## The report and the exit code
