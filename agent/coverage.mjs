@@ -12,6 +12,7 @@
 // written in.
 import { readdirSync, statSync, lstatSync, accessSync, constants } from "fs";
 import { spawnSync } from "child_process";
+import { gitEnv } from "../lib/git-guard.mjs";
 import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
@@ -283,7 +284,7 @@ export function unreadDirsLine(cov) {
  * slash) applies to the path only when it is a directory on disk.
  */
 export function gitIgnoresDir(gitArgs, dir) {
-  const ask = (p) => spawnSync("git", [...gitArgs, "check-ignore", "-q", "--", p], { encoding: "utf8", timeout: 30_000 }).status === 0;
+  const ask = (p) => spawnSync("git", [...gitArgs, "check-ignore", "-q", "--", p], { encoding: "utf8", env: gitEnv(gitArgs), timeout: 30_000 }).status === 0;
   return ask(dir) && ask(`${dir}/`);
 }
 
@@ -301,7 +302,7 @@ export function gitIgnoresDir(gitArgs, dir) {
  */
 export function ignoredByGit(projectDir, rel) {
   if (!rel || rel === ".") return false;
-  const git = (...args) => spawnSync("git", ["-C", projectDir, ...args], { encoding: "utf8", timeout: 30_000 });
+  const git = (...args) => spawnSync("git", ["-C", projectDir, ...args], { encoding: "utf8", env: gitEnv(projectDir), timeout: 30_000 });
   if (!gitIgnoresDir(["-C", projectDir], rel)) return false;
   const tracked = git("ls-files", "-z", "--", `${rel}/`);
   return tracked.status === 0 && tracked.stdout === "";

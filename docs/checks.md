@@ -1192,6 +1192,13 @@ report of a scan is a check that could not run (exit 3).
 Bicep. Without checkov a Terraform run says so in one line of information; a checkov that is
 installed and did not run is could-not-run.
 
+checkov takes its settings from a `.checkov.yaml` or `.checkov.yml` in the directory it scans and
+the one it is started in, as well as your home directory. The project's files are passed to it only
+when every setting in them chooses what checkov reports: `check`, `skip-check`, `skip-path`, `framework`, `skip-framework`, `soft-fail`, `soft-fail-on`, `hard-fail-on`, `compact`, `evaluate-variables`, `summary-position`, `mask`, `skip-cve-package`, `output`, `download-external-modules`, `no-fail-on-crash`, `output-bc-ids`, `skip-download`, `include-all-checkov-policies`, `block-list-secret-scan`, `secrets-scan-file-type`, `enable-secret-scan-all-files` and `output-baseline-as-skipped`, with or without the leading `--`. Not `quiet` or `skip-resources-without-violations`: they take out of checkov's output the passed checks and the files it could not parse, which the gate reads to say what was covered.
+A file with any other setting, or one that is not a single YAML mapping, means checkov is not started
+for that scan, and its line says which file and setting. That is could-not-run, as above. The same
+holds for the Dockerfile scan.
+
 **Covers:** blocking: Terraform on AWS; advisory: also CloudFormation, ARM, Bicep.
 
 ### Containers
@@ -1336,6 +1343,33 @@ Plus in-process validators: `build_check`, `tests`, `immutability`, `authenticat
 `manifest_contract`, `k8s_manifest`, `secret_rotation`, `retention`, `iam_contract`,
 `artifact_presence`, `dockerfile`, `sast`, `code_quality`, `artifact_census`, `uncommitted_work`;
 `trivy` when an image is named; and `codeql` when asked for.
+
+## What runs the project's code
+
+Most checks read the project's files. These run its code, or code it chooses, as part of what they
+check:
+
+- **The tests**, when the task file asks for tests: the project's own suite, through its runner
+  (`node --test`, pytest, `go test`, the runner in `node_modules/.bin` such as jest or mocha,
+  Maven, Gradle, `dotnet test`, cargo, PHPUnit, or `bundle exec`). The gate runs no command the
+  project defines, such as `./gradlew`, rake or an npm script, but a test suite is the project's code.
+- **CodeQL**, when you turn it on (`codeql: true`, `--codeql`): for Go, Swift, and Java with
+  Kotlin, CodeQL's autobuild runs the project's build, which means Gradle or Maven (the project's
+  wrapper included), `xcodebuild` with its build phases, or `go build`.
+- **Terraform**: terraform-guard runs `terraform init`, `validate` and `plan` in each root.
+  `init` downloads the providers and modules the configuration names, from wherever it names them.
+  `validate` and `plan` run those providers, and `plan` reads every data source, so a
+  `data "external"` block runs the program it names. The plan runs with the gate's environment, so
+  cloud credentials there, or in `~/.aws`, reach those providers.
+- **Go**: `go mod tidy` and `go build` in a `golang` container with network, the project mounted
+  read-only. This compiles the project without running it, and fetches the modules `go.mod` names.
+
+So treat a run of wolfproof on a project as running that project's code. Run it on a project you did
+not write only where that code can do no harm: in CI, on a runner that holds no secrets you care
+about, not on your own machine, where your files, your keychain, a `gh` token and SSH keys are
+within its reach. On GitHub, a workflow triggered by `pull_request` gives a pull request from a
+fork no secrets and a read-only token; `pull_request_target` runs with the base repository's
+secrets, and is not the place to run it.
 
 ## What it does not check
 
