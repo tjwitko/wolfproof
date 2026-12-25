@@ -103,6 +103,24 @@ test("no project is exit 96, none of the gate's codes, and the gate does not run
   }
 });
 
+test("many files that cannot be copied: the first is named whole, with how many more", { skip: process.getuid?.() === 0 && "root can read every file, so the copy succeeds" }, () => {
+  const s = setup();
+  const names = Array.from({ length: 30 }, (_, i) => path.join(s.project, `secret-${i}-${"x".repeat(60)}`));
+  try {
+    for (const n of names) {
+      writeFileSync(n, "x");
+      chmodSync(n, 0o000);
+    }
+    const r = s.run([s.project]);
+    assert.equal(r.status, 96);
+    assert.equal(r.stderr.trim().split("\n").length, 1);
+    assert.match(r.stderr, /^sandbox: copying the project into the container failed: \(and 29 more\) cp: .*secret-\d+-x{60}.*Permission denied$/m);
+  } finally {
+    for (const n of names) chmodSync(n, 0o600);
+    s.done();
+  }
+});
+
 test("a project that cannot be copied whole is exit 96, and the gate does not run", { skip: process.getuid?.() === 0 && "root can read every file, so the copy succeeds" }, () => {
   const s = setup();
   const unread = path.join(s.project, "secret");
@@ -111,7 +129,8 @@ test("a project that cannot be copied whole is exit 96, and the gate does not ru
     chmodSync(unread, 0o000);
     const r = s.run([s.project]);
     assert.equal(r.status, 96);
-    assert.match(r.stderr, /^sandbox: copying the project into the container failed: .*secret/m);
+    assert.match(r.stderr, /^sandbox: copying the project into the container failed: .*secret.*Permission denied$/m);
+    assert.doesNotMatch(r.stderr, /more\)/);
     assert.ok(!existsSync(path.join(s.d, "seen.json")), "the gate did not run on a partial copy");
   } finally {
     chmodSync(unread, 0o600);

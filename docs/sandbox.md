@@ -34,10 +34,10 @@ It prints the `docker run` line first, on stderr, and that line is everything it
 ```sh
 docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
   --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 \
-  --tmpfs /wolfproof-work-<random>:rw,exec,size=4g,uid=10001,gid=10001,mode=0700 \
+  --tmpfs /wolfproof-work-<random>:rw,exec,size=4g,uid=<your uid>,gid=<your gid>,mode=0700 \
   --mount type=bind,src=<project>,dst=/wolfproof-project-<random>,readonly \
   [--mount type=bind,src=<task-file>,dst=/wolfproof-task-<random>/task.txt,readonly] \
-  --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+  --user <your uid>:<your gid> --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit 512 --memory 4g --memory-swap 4g --cpus 2 \
   -e HOME=/tmp/home -e SANDBOX_WORK=/wolfproof-work-<random> -e SANDBOX_LIMIT_S=3660 [-e WOLFPROOF_...] \
   sha256:<the image's ID> /wolfproof-project-<random> [/wolfproof-task-<random>/task.txt] [gate options]
@@ -46,6 +46,9 @@ docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
 - **The project.** The project is mounted read-only. The image's entrypoint copies it into
   `/wolfproof-work-<random>`, `.git` included, and the gate judges the copy. What the checks write
   (`terraform init`, `go build`, the project's tests) goes to the copy and is gone with the container.
+- **The user.** The container runs as your own user and group ID, with no capabilities, so it can read your
+  files. On Linux the project's files keep their owner and mode inside the container, and a `.env` is often
+  its owner's alone. Run as root, it uses 10001 instead, never root.
 - **The image.** It runs by the ID it was inspected by, so what runs is what was looked at.
 - **Settings.** Only `WOLFPROOF_TEST_TIMEOUT`, `WOLFPROOF_TODAY`, `WOLFPROOF_REQUIRE_SCANNERS` and
   `WOLFPROOF_DOCKER_TIMEOUT_MS` are passed in. Any other `WOLFPROOF_*` setting names a path or a program on
@@ -71,12 +74,16 @@ sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
   names are random in each run, so a route such as `/project/:id` is left as it is, and a finding has the
   same ID as outside the sandbox.
 - **Control characters.** Control characters from the container are shown as `\xNN`, so a file name or
-  tool output can't move the cursor or rewrite what was printed.
+  tool output can't move the cursor or rewrite what was printed. In `--json` they are JSON's own escapes.
 - **Exit codes.** The exit code is the gate's: 0, 1, 2 or 3. Any of these is exit 3, with a line starting
   `sandbox:`:
   - Docker isn't installed or isn't running.
   - The image isn't there.
   - The container didn't start, was killed or ran out of memory.
+  - The project has a file the container's user can't read. The line names the first one. Run it as the
+    user the files belong to, or on a copy that user can read. With rootless Docker, or Docker Desktop on
+    Linux, your user inside the container isn't the one that owns your files, so a file only you can read
+    can't be read there.
   - The run didn't finish in time, or was stopped.
   - The report couldn't be read.
 
@@ -95,7 +102,9 @@ The image has no Docker, so the Go build uses the image's one Go, with `GOTOOLCH
 In two cases the build doesn't run, which is exit 3 and not build errors:
 
 - A `go.mod` asks for a newer Go than the image's. The line names both versions.
-- Modules can't be downloaded, as with `--network=none`.
+- Modules can't be downloaded, as with `--network=none`. If go reports a build error as well, or another
+  module has one, that is a finding beside it. go doesn't compile a module it couldn't download the imports
+  of, nor, with a `go.work`, the others, so there may be errors it didn't reach.
 
 ## Known advisories in the image's Python packages
 
@@ -123,7 +132,8 @@ reminder to check.
 ## What it doesn't protect against
 
 - **A container escape.** A bug in the kernel or the container runtime that gets out of the container
-  reaches Docker's Linux VM. On Docker Desktop, that VM shares your home directory by default.
+  reaches Docker's Linux VM. On Docker Desktop, that VM shares your home directory by default. With Docker on
+  Linux there is no VM: it reaches your machine, and what runs in the container already has your user ID.
 - **The container's own time limit, against hostile code.** It's for a `wolfproof sandbox` that was killed.
   It's the container's first process, which code in the container can't stop with a signal, but that code
   runs as the same user. `docker ps` shows a container left running, as `wolfproof-sandbox-<random>`.

@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { buildCommand, containerPaths, docker, escapeControls, hostPaths, sandboxTimeout } from "./sandbox.mjs";
+import { buildCommand, containerPaths, containerProblem, containerUser, docker, escapeControls, hostPaths, sandboxTimeout } from "./sandbox.mjs";
 
 const VALIDATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "validate.mjs");
 const ID = `sha256:${"ab".repeat(32)}`;
@@ -86,6 +86,8 @@ function fake({ mode = "ok", stdout = "", stderr = "", exit = 0, rm = [""], name
 }
 
 const after = (argv, flag) => argv[argv.indexOf(flag) + 1];
+// Who the container runs as: whoever runs these tests, or an id of the image's own for root.
+const ME = process.getuid() === 0 ? "10001:10001" : `${process.getuid()}:${process.getgid() || 10001}`;
 // The container's own paths, by the token its name ends in.
 const inside = (argv) => containerPaths(after(argv, "--name").replace("wolfproof-sandbox-", ""));
 
@@ -100,14 +102,14 @@ test("the container: no network, read-only, no capabilities, not root, capped, t
     assert.equal(after(argv, "--network"), "none");
     assert.equal(after(argv, "--cap-drop"), "ALL");
     assert.equal(after(argv, "--security-opt"), "no-new-privileges");
-    assert.equal(after(argv, "--user"), "10001:10001");
+    assert.equal(after(argv, "--user"), ME);
     assert.equal(after(argv, "--memory"), "4g");
     assert.equal(after(argv, "--memory-swap"), "4g");
     assert.equal(after(argv, "--pids-limit"), "512");
     assert.equal(after(argv, "--cpus"), "2");
     const at = inside(argv);
     assert.match(at.project, /^\/wolfproof-project-[0-9a-f]{12}$/);
-    assert.deepEqual(argv.filter((a, i) => argv[i - 1] === "--tmpfs"), ["/tmp:rw,exec,size=2g,mode=1777", `${at.work}:rw,exec,size=4g,uid=10001,gid=10001,mode=0700`], "the copy is the sandbox user's");
+    assert.deepEqual(argv.filter((a, i) => argv[i - 1] === "--tmpfs"), ["/tmp:rw,exec,size=2g,mode=1777", `${at.work}:rw,exec,size=4g,uid=${ME.replace(":", ",gid=")},mode=0700`], "the copy is the same user's");
     assert.equal(after(argv, "--mount"), `type=bind,src=${f.project},dst=${at.project},readonly`);
     // What runs is what was inspected, by its ID, then the gate's arguments.
     assert.deepEqual(argv.slice(argv.indexOf(ID)), [ID, at.project]);
@@ -129,6 +131,47 @@ test("only the settings it knows go in; the rest are named, and the host's envir
     assert.deepEqual(env, ["HOME=/tmp/home", `SANDBOX_WORK=${inside(f.argv()).work}`, "SANDBOX_LIMIT_S=3660", "WOLFPROOF_TEST_TIMEOUT=100", "WOLFPROOF_TODAY=2026-12-01"]);
     assert.ok(!f.argv().some((a) => /SSH_AUTH_SOCK|AWS_|HOOKS_PATH|CODEQL/.test(a)));
     assert.match(r.stderr, /^sandbox: not passed into the container, since each names something on this machine: WOLFPROOF_CODEQL, WOLFPROOF_HOOKS_PATH$/m);
+  } finally {
+    f.done();
+  }
+});
+
+test("the container's user is whoever runs the command, and never root or root's group", () => {
+  assert.deepEqual(containerUser({ uid: 1000, gid: 1001 }), { uid: 1000, gid: 1001 });
+  assert.deepEqual(containerUser({ uid: 0, gid: 0 }), { uid: 10001, gid: 10001 });
+  assert.deepEqual(containerUser({ uid: 0, gid: 1000 }), { uid: 10001, gid: 10001 });
+  assert.deepEqual(containerUser({ uid: 1000, gid: 0 }), { uid: 1000, gid: 10001 });
+  assert.deepEqual(containerUser({ uid: undefined, gid: undefined }), { uid: 10001, gid: 10001 }, "Windows has none");
+});
+
+test("a project the container's user cannot read: exit 3 naming the file as this machine's, and what to do", () => {
+  const f = fake({ exit: 96, stderr: "sandbox: copying the project into the container failed: (and 2 more) cp: cannot open '@PROJECT@/.env' for reading: Permission denied\n" });
+  try {
+    const r = f.run([f.project, "--json"]);
+    assert.equal(r.status, 3);
+    const uid = ME.split(":")[0];
+    assert.deepEqual(r.json().couldNotRun, [
+      `sandbox: the project could not be copied, since the container's user, uid ${uid}, cannot read all of it, so nothing was checked. ` +
+        `Run it as the user the files belong to${uid === "10001" ? ", which is not root" : ""}, or on a copy that uid ${uid} can read. ` +
+        `copying the project into the container failed: (and 2 more) cp: cannot open '${f.project}/.env' for reading: Permission denied`,
+    ]);
+    const root = containerProblem({ code: 96, stderr: "sandbox: copying the project into the container failed: x: Permission denied", user: containerUser({ uid: 0, gid: 0 }) });
+    assert.match(root, /Run it as the user the files belong to, which is not root, or on a copy that uid 10001 can read/);
+    const full = containerProblem({ code: 96, stderr: "sandbox: copying the project into the container failed: cp: write error: No space left on device", user: containerUser({ uid: 7, gid: 7 }) });
+    assert.match(full, /exit 96, .*No space left on device$/);
+  } finally {
+    f.done();
+  }
+});
+
+test("--json: a control character JSON leaves as it is, DEL or a C1, is escaped, and reads back the same", () => {
+  const message = "a\x7fb\x9bc\x80d\x1be é";
+  const f = fake({ stdout: JSON.stringify({ exitCode: 0, findings: [], advisories: [{ message }], couldNotRun: [] }) });
+  try {
+    const r = f.run([f.project, "--json"]);
+    assert.match(r.stdout, /a\\u007fb\\u009bc\\u0080d\\u001be é/);
+    assert.doesNotMatch(r.stdout, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+    assert.equal(r.json().advisories[0].message, message);
   } finally {
     f.done();
   }

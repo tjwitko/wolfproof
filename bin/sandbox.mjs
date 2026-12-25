@@ -40,6 +40,16 @@ export const containerPaths = (token) => ({
   work: `/wolfproof-work-${token}`,
   task: `/wolfproof-task-${token}/task.txt`,
 });
+/**
+ * Who the container runs as: whoever runs this, so that it can read what they can. A bind mount on
+ * Linux keeps the files' owners and modes, and a .env is often its owner's alone. Not root, nor
+ * root's group: for root, and where there are no such numbers, an id of the image's own.
+ */
+export function containerUser({ uid, gid } = { uid: process.geteuid?.(), gid: process.getegid?.() }) {
+  if (!uid) return { uid: IMAGE_ID, gid: IMAGE_ID };
+  return { uid, gid: gid || IMAGE_ID };
+}
+const IMAGE_ID = 10001;
 const LIMITS = { memory: "4g", cpus: "2", pids: "512", tmp: "2g", work: "4g" };
 const DEFAULT_TIMEOUT_S = 60 * 60;
 // The most a timer here can hold, in seconds (2^31 - 1 ms): setTimeout fires at once past it.
@@ -93,6 +103,9 @@ export function hostPaths(s, { at, project, task }) {
   return out.split(at.work).join(project).split(at.project).join(project);
 }
 
+/** JSON with DEL and the C1 controls escaped too, which JSON.stringify leaves as they are. */
+const jsonLine = (doc) => `${JSON.stringify(doc).replace(/[\x7f-\x9f]/g, (c) => `\\u00${c.charCodeAt(0).toString(16)}`)}\n`;
+
 function mapStrings(value, f) {
   if (typeof value === "string") return f(value);
   if (Array.isArray(value)) return value.map((v) => mapStrings(v, f));
@@ -133,7 +146,7 @@ function parse(args) {
  * The `docker run` command, as an argv. `imageId` is the image as inspected, so that what runs is
  * what was looked at.
  */
-export function dockerRunArgs({ project, task, network, imageId, name, at, timeoutS, passed, env = process.env }) {
+export function dockerRunArgs({ project, task, network, imageId, name, at, user, timeoutS, passed, env = process.env }) {
   const argv = [
     "run", "--rm", "--pull=never", "--name", name,
     "--network", network === "full" ? "bridge" : "none",
@@ -141,12 +154,12 @@ export function dockerRunArgs({ project, task, network, imageId, name, at, timeo
     "--tmpfs", `/tmp:rw,exec,size=${LIMITS.tmp},mode=1777`,
     // The sandbox user's own: git refuses a work tree whose top belongs to another user (root, for a
     // tmpfs by default), and the entrypoint's copy could not set its times.
-    "--tmpfs", `${at.work}:rw,exec,size=${LIMITS.work},uid=10001,gid=10001,mode=0700`,
+    "--tmpfs", `${at.work}:rw,exec,size=${LIMITS.work},uid=${user.uid},gid=${user.gid},mode=0700`,
     "--mount", `type=bind,${mountField(`src=${project}`)},dst=${at.project},readonly`,
   ];
   if (task) argv.push("--mount", `type=bind,${mountField(`src=${task}`)},dst=${at.task},readonly`);
   argv.push(
-    "--user", "10001:10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    "--user", `${user.uid}:${user.gid}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
     "--pids-limit", LIMITS.pids, "--memory", LIMITS.memory, "--memory-swap", LIMITS.memory, "--cpus", LIMITS.cpus,
     "-e", "HOME=/tmp/home", "-e", `SANDBOX_WORK=${at.work}`, "-e", `SANDBOX_LIMIT_S=${timeoutS + INSIDE_GRACE_S}`,
   );
@@ -174,7 +187,7 @@ export function buildCommand(root, image, version = VERSION) {
 }
 
 /** Why a container's exit, or the lack of one, is not the gate's verdict; null when it is. */
-export function containerProblem({ code, signal, error, timedOut, stoppedBy, notStopped, timeoutS, stderr }) {
+export function containerProblem({ code, signal, error, timedOut, stoppedBy, notStopped, timeoutS, stderr, user }) {
   const tail = escapeControls(String(stderr || "").trim().split("\n").slice(-3).join(" ").slice(0, 400));
   const left = notStopped ? ` The container could not be stopped (${escapeControls(notStopped.why)}) and may still be running: docker rm -f ${notStopped.name}` : "";
   if (stoppedBy) return `${stoppedBy} stopped the run before the gate finished, so the project was not fully checked.${left}`;
@@ -184,6 +197,14 @@ export function containerProblem({ code, signal, error, timedOut, stoppedBy, not
   if (code >= 0 && code <= 3) return null;
   if (code === 125) return `docker could not start the container${tail ? ` — ${tail}` : ""}`;
   if (code === 126 || code === 127) return `the image's entrypoint could not be run${tail ? ` — ${tail}` : ""}`;
+  const unread = code === 96 && String(stderr).match(/^sandbox: copying the project .*Permission denied$/m);
+  if (unread) {
+    return (
+      `the project could not be copied, since the container's user, uid ${user.uid}, cannot read all of it, so nothing was checked. ` +
+      `Run it as the user the files belong to${user.uid === IMAGE_ID ? ", which is not root" : ""}, or on a copy that uid ${user.uid} can read. ` +
+      escapeControls(unread[0].replace(/^sandbox: /, "").slice(0, 1600))
+    );
+  }
   if (code === 137) return `the container was killed before the gate finished: it used its ${LIMITS.memory} of memory, or something stopped it`;
   return `the container ended with exit ${code}, which is not one of the gate's, so the gate did not finish${tail ? ` — ${tail}` : ""}`;
 }
@@ -340,7 +361,7 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
     if (json) {
       await write(err, `${line}\n`);
       // could-not-run: sandbox-not-run
-      await write(out, `${JSON.stringify({ exitCode: EXIT.INCOMPLETE, blocking: 0, findings: [], advisories: [], couldNotRun: [line], sandbox })}\n`);
+      await write(out, jsonLine({ exitCode: EXIT.INCOMPLETE, blocking: 0, findings: [], advisories: [], couldNotRun: [line], sandbox }));
     } else {
       await write(out, `COULD NOT RUN\n  ${line}\n`);
     }
@@ -376,8 +397,9 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
   const token = randomBytes(6).toString("hex");
   const name = `wolfproof-sandbox-${token}`;
   const at = containerPaths(token);
+  const user = containerUser();
   const here = (s) => hostPaths(s, { at, project, task });
-  const argv = dockerRunArgs({ project, task, network: o.network, imageId, name, at, timeoutS, passed: o.passed, env });
+  const argv = dockerRunArgs({ project, task, network: o.network, imageId, name, at, user, timeoutS, passed: o.passed, env });
   const unpassed = Object.keys(env)
     .filter((k) => k.startsWith("WOLFPROOF_") && env[k] !== "" && k !== "WOLFPROOF_SANDBOX_TIMEOUT" && !PASSED_SETTINGS.includes(k.slice("WOLFPROOF_".length)))
     .sort();
@@ -388,7 +410,7 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
   // The gate's progress as it comes, with the container's paths as this machine's.
   const result = await runContainer({ argv, name, env, timeoutS, progress: (text) => err.write(escapeControls(here(text))) });
 
-  const problem = containerProblem({ ...result, stderr: here(result.stderr), timeoutS });
+  const problem = containerProblem({ ...result, stderr: here(result.stderr), timeoutS, user });
   if (problem) return incomplete(problem);
 
   if (json) {
@@ -402,7 +424,7 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
       return incomplete(`the gate in the container exited ${result.code}, and its report says ${JSON.stringify(doc?.exitCode)}, so it could not be read.`);
     }
     const shown = mapStrings(doc, here);
-    await write(out, `${JSON.stringify({ ...shown, sandbox })}\n`);
+    await write(out, jsonLine({ ...shown, sandbox }));
     return result.code;
   }
   await write(out, `sandbox: ${o.image} (${imageId}), network: ${o.network}\n`);

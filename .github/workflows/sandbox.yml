@@ -17,6 +17,7 @@ on:
       - "sandbox/**"
       - ".dockerignore"
       - "bin/sandbox.mjs"
+      - "bin/sandbox-image.test.mjs"
       - "lib/corpus-records.mjs"
       - "corpus/**"
       - ".github/workflows/sandbox.yml"
@@ -26,6 +27,7 @@ on:
       - "sandbox/**"
       - ".dockerignore"
       - "bin/sandbox.mjs"
+      - "bin/sandbox-image.test.mjs"
       - "lib/corpus-records.mjs"
       - "corpus/**"
       - ".github/workflows/sandbox.yml"
@@ -65,6 +67,11 @@ jobs:
           VERSION="$(node -p 'require("./package.json").version')"
           docker build -t "wolfproof-sandbox:$VERSION" -f sandbox/Dockerfile .
           docker image inspect --format '{{.Id}} {{.Size}}' "wolfproof-sandbox:$VERSION"
+      # What only Linux shows: the project's files keep their owner and mode in the container.
+      - name: the image, on projects of its own
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          WOLFPROOF_TEST_SANDBOX_IMAGE="wolfproof-sandbox:$VERSION" node --test bin/sandbox-image.test.mjs
       # Each pass's own exit is printed and not taken: the outside pass is the corpus job's, and the
       # sandboxed passes differ from the frozen verdicts where the list says they may. The comparison
       # is the verdict.

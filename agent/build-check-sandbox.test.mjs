@@ -8,12 +8,22 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { localTools, unavailableCheckers, UNAVAILABLE } from "./agent-loop.mjs";
+import { readGoErrors } from "../lib/gate-core.mjs";
 
 const GO_PROJECT = { "go.mod": "module example.com/x\n\ngo 1.22\n", "main.go": "package main\n\nfunc main() {}\n" };
 
-// mode: ok | errors | fetch. `go env GOVERSION` answers `go<version>`, or fails when version is "".
-function withSandbox({ version = "1.27.2", mode = "ok", sandbox = "1" } = {}, fn) {
+// What go 1.27.2 printed for modules made for this, with no network but for the last two.
+const DIAL = "dial tcp: lookup proxy.golang.org on 192.168.65.7:53: dial udp 192.168.65.7:53: connect: network is unreachable";
+const FETCH = `main.go:3:8: github.com/google/uuid@v1.6.0: Get "https://proxy.golang.org/github.com/google/uuid/@v/v1.6.0.zip": ${DIAL}`;
+const LIST = `main.go:4:2: module github.com/google/uuid: Get "https://proxy.golang.org/github.com/google/uuid/@v/list": ${DIAL}`;
+const QUOTED = '# example.com/x\n./main.go:4:14: cannot use "m@v1.0.0: Get \\"https://proxy.golang.org/x\\": dial tcp: no such host" (untyped string constant) as int value in variable declaration';
+const NOT_STD = "main.go:5:2: package nosuch/std is not in std (/opt/go/src/nosuch/std)";
+const NO_HOST = 'main.go:3:8: cannot find module providing package nohost.invalid/pkg: unrecognized import path "nohost.invalid/pkg": https fetch: Get "https://nohost.invalid/pkg?go-get=1": dial tcp: lookup nohost.invalid on 192.168.65.7:53: no such host';
+
+// mode: ok | errors | fetch, or `says`, what a build prints by its directory's name. `go env GOVERSION` answers `go<version>`, or fails when version is "".
+function withSandbox({ version = "1.27.2", mode = "ok", sandbox = "1", says = {} } = {}, fn) {
   const bin = mkdtempSync(path.join(tmpdir(), "fakego-"));
+  for (const [dir, text] of Object.entries(says)) writeFileSync(path.join(bin, `says-${dir}`), text + "\n");
   const log = path.join(bin, "calls");
   writeFileSync(
     path.join(bin, "go"),
@@ -24,6 +34,7 @@ function withSandbox({ version = "1.27.2", mode = "ok", sandbox = "1" } = {}, fn
       // tidy writes go.sum where it runs, as the real one does.
       "  mod) : > go.sum; exit 0 ;;\n" +
       "  build)\n" +
+      `    said='${bin}'/says-$(basename "$(pwd)"); [ ! -f "$said" ] || { cat "$said" >&2; exit 1; }\n` +
       `    case '${mode}' in\n` +
       "      ok) exit 0 ;;\n" +
       "      errors) echo './main.go:3:1: syntax error: non-declaration statement outside function body' >&2; exit 1 ;;\n" +
@@ -117,6 +128,61 @@ test("modules that could not be downloaded are a build that did not run, not bui
       assert.match(line, /^Go modules could not be downloaded, so whether the project compiles is unknown — go: example\.com\/m@v1\.0\.0: .*no such host/);
     })
   );
+});
+
+test("a compile error that quotes a download error's words blocks, and so does a module's own host that is not there", () => {
+  for (const said of [QUOTED, NO_HOST, NOT_STD, "go: errors parsing go.mod:\ngo.mod:5: unknown directive: bogus"]) {
+    assert.deepEqual(readGoErrors(said, []), { errors: said, fetch: [] });
+    project(GO_PROJECT, (dir) =>
+      withSandbox({ says: { work: said } }, () => {
+        const out = buildCheck(dir);
+        assert.ok(out.includes(`go BUILD ERRORS:\n${said}`), out);
+        assert.deepEqual(unavailableCheckers(out), []);
+      })
+    );
+  }
+});
+
+test("each way go says a module could not be downloaded is read as that, and its progress is not an error", () => {
+  for (const line of [
+    FETCH, LIST,
+    `go: example.com/m@v1.0.0: Get "https://proxy.golang.org/example.com/m/@v/v1.0.0.mod": ${DIAL}`,
+    `go: example.com/a@v1.0.0 requires\n\texample.com/b@v1.0.0: Get "https://proxy.golang.org/example.com/b/@v/v1.0.0.mod": ${DIAL}`,
+    `go: example.com/m@v1.0.0: verifying module: Get "https://sum.golang.org/lookup/example.com/m@v1.0.0": ${DIAL}`,
+    `go: downloading github.com/google/uuid v1.6.0\n${FETCH}`,
+  ]) {
+    const { errors, fetch } = readGoErrors(line + "\n", []);
+    assert.equal(errors, "", line);
+    assert.equal(fetch.length, 1, line);
+  }
+});
+
+test("a build error beside a download that failed: both are said, the error as a finding", () => {
+  const both = `go: finding module for package github.com/google/uuid\n${LIST}\n${NOT_STD}`;
+  project(GO_PROJECT, (dir) =>
+    withSandbox({ says: { work: both } }, () => {
+      const out = buildCheck(dir);
+      assert.ok(out.includes(`go BUILD ERRORS:\n${NOT_STD}\n\n`), out);
+      assert.deepEqual(unavailableCheckers(out), [`Go modules could not be downloaded, so whether the project compiles is unknown — ${LIST}`]);
+    })
+  );
+});
+
+test("several modules, one that does not compile and one that could not be downloaded: both are said, by name", () => {
+  const main = "package main\n\nfunc main() {}\n";
+  const files = Object.fromEntries(["a", "b", "c"].flatMap((d) => [[`${d}/go.mod`, `module example.com/${d}\n\ngo 1.22\n`], [`${d}/main.go`, main]]));
+  project(files, (dir) => {
+    withSandbox({ says: { a: QUOTED, b: FETCH } }, () => {
+      const out = buildCheck(dir);
+      assert.ok(out.includes(`go BUILD ERRORS:\nin a:\n${QUOTED}\n\n`), out);
+      assert.deepEqual(unavailableCheckers(out), [`Go modules could not be downloaded, so whether b compiles is unknown — ${FETCH}`]);
+    });
+    withSandbox({ says: { a: FETCH, b: FETCH, c: FETCH } }, () => {
+      const out = buildCheck(dir);
+      assert.doesNotMatch(out, /BUILD ERRORS/);
+      assert.match(unavailableCheckers(out)[0], /so whether the project compiles is unknown/);
+    });
+  });
 });
 
 test("a go.mod asking for a newer Go than the image's: could not run, naming both", () => {

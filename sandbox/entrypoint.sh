@@ -30,9 +30,10 @@ export WOLFPROOF_SANDBOX=1
 # This script's own, and not the project's code's to read.
 unset SANDBOX_WORK SANDBOX_LIMIT_S GATE
 # Each entry of the project, dotfiles included, and not "$src/." onto "$work": that also sets the
-# times of $work itself, the tmpfs's root, which belongs to root, and the copy failed as uid 10001.
+# times of $work itself, the tmpfs's root, which belongs to root where the mount names no owner, and the
+# copy then failed. What is said is the first of what could not be copied, one line, with how many more.
 if ! err="$(find "$src" -mindepth 1 -maxdepth 1 -exec sh -c 'cp -R -p "$@" "$0/"' "$work" {} + 2>&1)"; then
-  printf 'sandbox: copying the project into the container failed: %s\n' "$(printf '%s' "$err" | tail -c 400)" >&2
+  printf 'sandbox: copying the project into the container failed: %s\n' "$(printf '%s\n' "$err" | awk 'NR == 1 { first = $0 } END { more = NR > 1 ? "(and " NR - 1 " more) " : ""; print more substr(first, 1, 1500) }')" >&2
   exit 96
 fi
 exec timeout -s KILL "$limit" node "$gate" "$work" "$@"
