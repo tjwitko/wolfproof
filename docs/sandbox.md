@@ -1,0 +1,108 @@
+# Running the gate in a container
+
+```sh
+wolfproof sandbox <project-dir> [task-file] [--network=none|full] [--image=<ref>] [--json] [--pre-commit] [--factory --base=<sha>] [--codeql]
+```
+
+The gate runs a project's tests and builds it, so a run on someone else's project runs their code on
+your machine. `wolfproof sandbox` runs the same gate inside a container built from
+[`sandbox/Dockerfile`](../sandbox/Dockerfile). The container has the project read-only, no network unless
+you ask for it, no home directory, no Docker socket and none of your environment.
+
+## Build the image once
+
+Nothing is published. You build the image from this repository:
+
+```sh
+git clone --depth 1 --branch v<version> https://github.com/tjwitko/wolfproof wolfproof-src
+docker build -t wolfproof-sandbox:<version> -f wolfproof-src/sandbox/Dockerfile wolfproof-src
+```
+
+Use the tag of the wolfproof you run. Building from a checkout of this repository works the same way,
+with the checkout as the last argument. The first build downloads the base image, Node, Go, the
+scanners and their Python packages. Each download is checked against a checksum in the Dockerfile.
+
+`wolfproof sandbox` never builds or pulls an image. If the image isn't on the machine, it exits 3 and
+prints the command that builds it. Because it runs with `--pull=never`, a sandboxed run never contacts a
+registry. On Docker Desktop, that means it never waits on the credential helper. Only `docker build`
+can.
+
+## What it runs
+
+It prints the `docker run` line first, on stderr, and that line is everything it does:
+
+```sh
+docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
+  --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 --tmpfs /work:rw,exec,size=4g,mode=1777 \
+  --mount type=bind,src=<project>,dst=/project,readonly \
+  [--mount type=bind,src=<task-file>,dst=/task/task.txt,readonly] \
+  --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit 512 --memory 4g --memory-swap 4g --cpus 2 \
+  -e HOME=/tmp/home [-e WOLFPROOF_...] \
+  sha256:<the image's ID> /project [/task/task.txt] [gate options]
+```
+
+- **The project.** The project is mounted read-only. The image's entrypoint copies it into `/work`, `.git`
+  included, and the gate judges the copy. What the checks write (`terraform init`, `go build`, the
+  project's tests) goes to the copy and is gone with the container.
+- **The image.** It runs by the ID it was inspected by, so what runs is what was looked at.
+- **Settings.** Only `WOLFPROOF_TEST_TIMEOUT`, `WOLFPROOF_TODAY`, `WOLFPROOF_REQUIRE_SCANNERS` and
+  `WOLFPROOF_DOCKER_TIMEOUT_MS` are passed in. Any other `WOLFPROOF_*` setting names a path or a program on
+  your machine, so it's left out, and the run lists the ones it left out.
+- **Options.** The gate's options that name a file on your machine (`--baseline`, `--allowlist`,
+  `--policy`, `--reviewed`, `--known`) can't be used here, and neither can `--trivy-image`. Each is exit 2.
+- **Time.** The run is stopped after `WOLFPROOF_SANDBOX_TIMEOUT` seconds (default 3600), and the
+  container is killed.
+
+## The report and the exit code
+
+The report is the gate's, under one line naming the image and the network:
+
+```
+sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
+```
+
+- **`--json`.** The gate's document, with one more key, `sandbox: { image, digest, network }`.
+- **Paths.** `/work` and `/project` in the report are written as the project's path on your machine.
+- **Control characters.** Control characters from the container are shown as `\xNN`, so a file name or
+  tool output can't move the cursor or rewrite what was printed.
+- **Exit codes.** The exit code is the gate's: 0, 1, 2 or 3. Any of these is exit 3, with a line starting
+  `sandbox:`:
+  - Docker isn't installed or isn't running.
+  - The image isn't there.
+  - The container didn't start, was killed or ran out of memory.
+  - The run didn't finish in time.
+  - The report couldn't be read.
+
+  In the pre-commit hook that line blocks, as any could-not-run line does.
+
+## Network
+
+| `--network` | What works | What it costs |
+|---|---|---|
+| `none` (default) | Every check that reads the project: secrets, injection, authentication, IaC templates, Dockerfiles, manifests, syntax, and the tests and build when they need nothing from outside. | The dependency scan can't look anything up, so it's could-not-run (exit 3). So is `terraform init` for a root with providers, and the Go build for modules not in the project. |
+| `full` | The same verdicts as outside the sandbox. | Code the project runs (its tests, its build) can reach any host, your own network and `host.docker.internal` included, and send there whatever is in the container. The run says so when it starts. |
+
+## Go
+
+The image has no Docker, so the Go build uses the image's one Go, with `GOTOOLCHAIN=local`, on a copy.
+In two cases the build doesn't run, which is exit 3 and not build errors:
+
+- A `go.mod` asks for a newer Go than the image's. The line names both versions.
+- Modules can't be downloaded, as with `--network=none`.
+
+## What it doesn't protect against
+
+- **A container escape.** A bug in the kernel or the container runtime that gets out of the container
+  reaches Docker's Linux VM. On Docker Desktop, that VM shares your home directory by default.
+- **The project's files.** They're still the untrusted input. The report quotes file names and tool
+  output, escaped as above.
+- **Resources.** A run can use all of its allowance of CPU, memory, disk and, with `--network=full`,
+  your connection.
+- **The image.** The digest and the checksums catch a changed download only if they were taken from a
+  good copy.
+
+The sandbox keeps the project's code away from your machine. It doesn't change what the gate checks, and it
+can't make the verdict on a hostile project trustworthy: the project's tests, build and Terraform
+providers run in the same container as the gate, so a project built to interfere with the result can
+still do so. Judge such a project's verdict as you would any run of its code.

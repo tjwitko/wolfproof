@@ -1,0 +1,86 @@
+# wolfproof sandbox gives the gate's verdicts: the corpus run outside and inside the sandbox image,
+# and the two records compared.
+#
+# Builds the image from sandbox/Dockerfile, then runs the corpus three times: as the corpus job does,
+# through `wolfproof sandbox --network=full`, and through `--network=none`. Each sandboxed record is
+# compared with the outside one against corpus/sandbox-differences.json, which lists every difference
+# expected, by fixture. A difference not listed fails the job, and so does one listed and not seen.
+#
+# Its own workflow, run when the sandbox or the corpus changes: the image build and three corpus
+# passes take about twenty-five minutes. Weekly as well, which is where a change to the gate itself
+# reaches it.
+name: sandbox
+
+on:
+  pull_request:
+    paths:
+      - "sandbox/**"
+      - ".dockerignore"
+      - "bin/sandbox.mjs"
+      - "lib/corpus-records.mjs"
+      - "corpus/**"
+      - ".github/workflows/sandbox.yml"
+  push:
+    branches: [main]
+    paths:
+      - "sandbox/**"
+      - ".dockerignore"
+      - "bin/sandbox.mjs"
+      - "lib/corpus-records.mjs"
+      - "corpus/**"
+      - ".github/workflows/sandbox.yml"
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verdicts:
+    name: the sandbox's verdicts, against the gate's
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci --ignore-scripts
+      - uses: ./.github/actions/control-tooling
+      - name: terraform plugin cache
+        run: |
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/.terraform.d/plugin-cache" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: tf-plugins-${{ runner.os }}-${{ hashFiles('corpus/fixtures.tar.gz') }}
+          restore-keys: tf-plugins-${{ runner.os }}-
+      - name: build the image
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          docker build -t "wolfproof-sandbox:$VERSION" -f sandbox/Dockerfile .
+          docker image inspect --format '{{.Id}} {{.Size}}' "wolfproof-sandbox:$VERSION"
+      # Each pass's own exit is printed and not taken: the outside pass is the corpus job's, and the
+      # sandboxed passes differ from the frozen verdicts where the list says they may. The comparison
+      # is the verdict.
+      - name: corpus, outside
+        run: node corpus/run.mjs --record="$RUNNER_TEMP/outside.json" || echo "::notice::the corpus outside exited $?"
+      - name: corpus, in the sandbox with full network
+        run: node corpus/run.mjs --sandbox=full --record="$RUNNER_TEMP/full.json" || echo "::notice::the corpus with --network=full exited $?"
+      - name: corpus, in the sandbox with no network
+        run: node corpus/run.mjs --sandbox=none --record="$RUNNER_TEMP/none.json" || echo "::notice::the corpus with --network=none exited $?"
+      - name: compare, full network
+        run: node corpus/compare-records.mjs "$RUNNER_TEMP/outside.json" "$RUNNER_TEMP/full.json" --expected=corpus/sandbox-differences.json --key=full
+      - name: compare, no network
+        if: success() || failure()
+        run: node corpus/compare-records.mjs "$RUNNER_TEMP/outside.json" "$RUNNER_TEMP/none.json" --expected=corpus/sandbox-differences.json --key=none
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corpus-records
+          path: |
+            ${{ runner.temp }}/outside.json
+            ${{ runner.temp }}/full.json
+            ${{ runner.temp }}/none.json
