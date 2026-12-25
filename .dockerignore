@@ -1,0 +1,14 @@
+# The sandbox image's build context is the repository (sandbox/Dockerfile). What it needs is the
+# package, its lock and the sandbox directory; the rest stays out, node_modules above all, which
+# `npm ci` makes afresh inside.
+*
+!package.json
+!package-lock.json
+!bin/
+!lib/
+!agent/
+!templates/
+!sandbox/
+**/*.test.mjs
+agent/sast-samples/
+agent/fixtures/

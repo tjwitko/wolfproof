@@ -132,6 +132,21 @@ export function dockerRunArgs({ project, task, network, imageId, name, passed, e
   return argv;
 }
 
+/**
+ * The command that builds `image`. The build needs the repository's lock file, which a package
+ * installed from npm does not carry: from a checkout, it builds that checkout; otherwise from a clone
+ * of this release.
+ */
+export function buildCommand(root, image, version = VERSION) {
+  if (existsSync(path.join(root, "sandbox", "Dockerfile")) && existsSync(path.join(root, "package-lock.json"))) {
+    return shellLine(["docker", "build", "-t", image, "-f", path.join(root, "sandbox", "Dockerfile"), root]);
+  }
+  return (
+    `${shellLine(["git", "clone", "--depth", "1", "--branch", `v${version}`, "https://github.com/tjwitko/wolfproof", "wolfproof-src"])} && ` +
+    shellLine(["docker", "build", "-t", image, "-f", "wolfproof-src/sandbox/Dockerfile", "wolfproof-src"])
+  );
+}
+
 /** Why a container's exit, or the lack of one, is not the gate's verdict; null when it is. */
 export function containerProblem({ code, signal, error, timedOut, timeoutS, stderr }) {
   const tail = escapeControls(String(stderr || "").trim().split("\n").slice(-3).join(" ").slice(0, 400));
@@ -200,7 +215,7 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
     }
     return incomplete(
       `the image ${o.image} is not on this machine, and wolfproof sandbox never builds or pulls one. ` +
-        `Build it with: ${shellLine(["docker", "build", "-t", o.image, "-f", path.join(ROOT, "sandbox", "Dockerfile"), ROOT])}`
+        `Build it with: ${buildCommand(ROOT, o.image)}`
     );
   }
   sandbox.digest = imageId;

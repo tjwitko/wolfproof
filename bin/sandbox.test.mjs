@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { escapeControls, hostPaths } from "./sandbox.mjs";
+import { buildCommand, escapeControls, hostPaths } from "./sandbox.mjs";
 
 const VALIDATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "validate.mjs");
 const ID = `sha256:${"ab".repeat(32)}`;
@@ -185,7 +185,8 @@ test("an image not on this machine is exit 3, with the command that builds it, a
   try {
     const r = f.run([f.project, "--image=wolfproof-sandbox:test"]);
     assert.equal(r.status, 3);
-    assert.match(r.stdout, /sandbox: the image wolfproof-sandbox:test is not on this machine, and wolfproof sandbox never builds or pulls one\. Build it with: docker build -t wolfproof-sandbox:test -f \S+\/sandbox\/Dockerfile \S+$/m);
+    const root = path.resolve(path.dirname(VALIDATE), "..");
+    assert.ok(r.stdout.includes(`sandbox: the image wolfproof-sandbox:test is not on this machine, and wolfproof sandbox never builds or pulls one. Build it with: ${buildCommand(root, "wolfproof-sandbox:test")}\n`), r.stdout);
     assert.deepEqual(f.verbs(), ["image"]);
   } finally {
     f.done();
@@ -284,6 +285,21 @@ test("usage errors are exit 2, and nothing runs", () => {
     assert.equal(f.argv(), null);
   } finally {
     f.done();
+  }
+});
+
+test("the build command: the checkout itself when it has the Dockerfile and the lock, a clone of the release when not", () => {
+  const d = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-root-")));
+  try {
+    const clone = "git clone --depth 1 --branch v9.9.9 https://github.com/tjwitko/wolfproof wolfproof-src && docker build -t img:1 -f wolfproof-src/sandbox/Dockerfile wolfproof-src";
+    assert.equal(buildCommand(d, "img:1", "9.9.9"), clone);
+    mkdirSync(path.join(d, "sandbox"));
+    writeFileSync(path.join(d, "sandbox", "Dockerfile"), "FROM x\n");
+    assert.equal(buildCommand(d, "img:1", "9.9.9"), clone, "an installed package has no lock file");
+    writeFileSync(path.join(d, "package-lock.json"), "{}");
+    assert.equal(buildCommand(d, "img:1", "9.9.9"), `docker build -t img:1 -f ${d}/sandbox/Dockerfile ${d}`);
+  } finally {
+    rmSync(d, { recursive: true, force: true });
   }
 });
 
