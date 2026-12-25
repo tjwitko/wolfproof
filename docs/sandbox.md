@@ -44,8 +44,8 @@ docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
 ```
 
 - **The project.** The project is mounted read-only. The image's entrypoint copies it into
-  `/wolfproof-work-<random>`, `.git` included, and the gate judges the copy. What the checks write (`terraform init`, `go build`, the
-  project's tests) goes to the copy and is gone with the container.
+  `/wolfproof-work-<random>`, `.git` included, and the gate judges the copy. What the checks write
+  (`terraform init`, `go build`, the project's tests) goes to the copy and is gone with the container.
 - **The image.** It runs by the ID it was inspected by, so what runs is what was looked at.
 - **Settings.** Only `WOLFPROOF_TEST_TIMEOUT`, `WOLFPROOF_TODAY`, `WOLFPROOF_REQUIRE_SCANNERS` and
   `WOLFPROOF_DOCKER_TIMEOUT_MS` are passed in. Any other `WOLFPROOF_*` setting names a path or a program on
@@ -86,7 +86,7 @@ sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
 
 | `--network` | What works | What it costs |
 |---|---|---|
-| `none` (default) | Every check that reads the project: secrets, injection, authentication, IaC templates, Dockerfiles, manifests, syntax, and the tests and build when they need nothing from outside. | The dependency scan can't look anything up, so it's could-not-run (exit 3). For a `package.json` with no lockfile, which blocks anyway, the finding says its dependencies weren't checked. So is `terraform init` for a root with providers, and the Go build for modules not in the project. |
+| `none` (default) | Every check that reads the project: secrets, injection, authentication, IaC templates, Dockerfiles, manifests, syntax, and the tests and build when they need nothing from outside. | The dependency scan can't look anything up, so it's could-not-run (exit 3). So is `terraform init` for a root with providers, and the Go build for modules not in the project. A `package.json` with no lockfile blocks either way (exit 1), and the finding says its dependencies weren't checked. |
 | `full` | The same verdicts as outside the sandbox. | Code the project runs (its tests, its build) can reach any host, your own network and `host.docker.internal` included, and send there whatever is in the container. The run says so when it starts. |
 
 ## Go
