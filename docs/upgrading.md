@@ -2371,6 +2371,18 @@ other refusal from terraform-guard. The patterns that class this line and CodeQL
 missing query suite as a part of this machine now match the gate's own lines exactly. A root whose
 name holds "): " cannot be told apart from the rest of the line, and its line blocks in the hook.
 
+### After v1.25.1
+
+**After v1.25.1: the agent loop's file tools stay out of git's own directory, and a commit runs
+under the hook the run began with.** `write_file` and `delete_file` refuse a path inside a `.git`
+directory, at any depth and in any case, and one inside the repository's git directory wherever a
+`.git` file points. `write_file`, `delete_file` and `read_file` refuse a path that a symbolic link
+leads out of the project. `git_commit` commits with the `core.hooksPath` in effect when the tools
+were set up, the one the loop set or the repository's own, passed on git's command line. If the
+setting changed during the run, it is set back, and the commit's output says so. A repository made
+during the run commits under the loop's hook. Nothing changes for the gate run on its own, or for
+`wolfproof init`.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
