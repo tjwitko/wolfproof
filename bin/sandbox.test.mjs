@@ -268,10 +268,12 @@ test("a signal to the command, or Ctrl-C to its group, stops the container, and 
   }
 });
 
+// Running, and not a zombie: one that was killed answers signal 0 until its parent has asked after it,
+// which in a container may be never.
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
-    return true;
+    return !/^State:\s+Z/m.test(existsSync(`/proc/${pid}/status`) ? readFileSync(`/proc/${pid}/status`, "utf8") : "");
   } catch {
     return false;
   }
