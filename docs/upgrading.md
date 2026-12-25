@@ -2418,7 +2418,9 @@ project's control, and passes checkov only the settings that choose what it repo
 under the hook the run began with.** `write_file` and `delete_file` refuse a path inside a `.git`
 directory, at any depth and in any case, and one inside the repository's git directory wherever a
 `.git` file points. `write_file`, `delete_file` and `read_file` refuse a path that a symbolic link
-leads out of the project. `git_commit` commits with the `core.hooksPath` in effect when the tools
+leads out of the project. The refusals of a suppression file (`.gitleaksignore` and the others), of
+`node_modules` and of a control the configuration names now read where a path really leads, and in any
+case, as well as the name given, so a link in the project to one of them is refused. `git_commit` commits with the `core.hooksPath` in effect when the tools
 were set up, the one the loop set or the repository's own, passed on git's command line. When that
 directory is inside the project (husky, lefthook), `write_file` and `delete_file` refuse the files
 in it; when it is the project's top directory, the hook names there; when it is husky's
