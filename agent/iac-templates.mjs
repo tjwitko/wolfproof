@@ -17,7 +17,7 @@ import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
-import { presentNotStarted } from "../lib/tool-on-path.mjs";
+import { entryOnPath, presentNotStarted } from "../lib/tool-on-path.mjs";
 import { checkovConfigReason, checkovConfigRefusal } from "./checkov-config.mjs";
 
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -71,7 +71,9 @@ export function iacTemplateAdvisories(projectDir) {
   const what = frameworks.map((k) => `${found[k].length} ${LABEL[k]}`).join(", ");
 
   // checkov is given files, so it reads its configuration from the directory it is started in.
-  const refused = checkovConfigRefusal([process.cwd()], projectDir);
+  // Only where checkov is on PATH: with none, the start below fails
+  // and says it is not installed, which is what the reader needs to know first.
+  const refused = entryOnPath("checkov") ? checkovConfigRefusal([process.cwd()], projectDir) : null;
   if (refused) {
     return {
       failures: [],

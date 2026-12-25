@@ -15,10 +15,12 @@ import { parseAllDocuments } from "yaml";
 export const CHECKOV_CONFIG_NAMES = [".checkov.yaml", ".checkov.yml"];
 
 // configargparse, which checkov reads its file with, takes a key with or without the leading "--".
+// Not quiet or skip-resources-without-violations: they take out of the JSON the passed checks, the
+// files that did not parse and the resources with no finding, which the gate reads to say what was
+// covered (checkovAdvisory in lib/gate-core.mjs).
 export const CHECKOV_CONFIG_KEYS = new Set([
   "check", "skip-check", "skip-path", "framework", "skip-framework", "soft-fail", "soft-fail-on",
-  "hard-fail-on", "compact", "quiet", "evaluate-variables", "skip-resources-without-violations",
-  "summary-position", "mask", "skip-cve-package", "output", "download-external-modules",
+  "hard-fail-on", "compact", "evaluate-variables", "summary-position", "mask", "skip-cve-package", "output", "download-external-modules",
   "no-fail-on-crash", "output-bc-ids", "skip-download", "include-all-checkov-policies",
   "block-list-secret-scan", "secrets-scan-file-type", "enable-secret-scan-all-files",
   "output-baseline-as-skipped",

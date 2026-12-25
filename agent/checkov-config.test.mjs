@@ -11,14 +11,14 @@ test("a configuration of settings that choose what checkov reports is passed, wi
     "",
     "# nothing\n",
     "skip-check:\n  - CKV_AWS_1\n  - CKV_AWS_2\n",
-    "--skip-check: CKV_AWS_1\ncompact: true\nquiet: true\n",
+    "--skip-check: CKV_AWS_1\ncompact: true\n",
     "check: [CKV_AWS_20]\nsoft-fail: true\nframework: [terraform]\nskip-path: [modules/legacy]\n",
     "download-external-modules: true\nevaluate-variables: true\n",
   ]) {
     assert.equal(checkovConfigProblem(text), null, text);
   }
   assert.ok(CHECKOV_CONFIG_KEYS.has("skip-check"));
-  for (const k of ["external-checks-dir", "external-checks-git", "bc-api-key", "prisma-api-url", "output-file-path", "external-modules-download-path", "directory", "file", "config-file", "var-file", "ca-certificate", "repo-root-for-plan-enrichment", "create-baseline", "support"]) {
+  for (const k of ["external-checks-dir", "external-checks-git", "bc-api-key", "prisma-api-url", "output-file-path", "external-modules-download-path", "directory", "file", "config-file", "var-file", "ca-certificate", "repo-root-for-plan-enrichment", "create-baseline", "support", "quiet", "skip-resources-without-violations"]) {
     assert.ok(!CHECKOV_CONFIG_KEYS.has(k), k);
   }
 });
@@ -27,6 +27,8 @@ test("any other setting, or a file that is not plainly a mapping of settings, is
   const cases = [
     ["external-checks-dir: [checks]\n", 'it sets "external-checks-dir"'],
     ["--external-checks-git: x\nskip-check: A\n", 'it sets "--external-checks-git"'],
+    ["skip-check: A\nquiet: true\n", 'it sets "quiet"'],
+    ["--skip-resources-without-violations: true\n", 'it sets "--skip-resources-without-violations"'],
     ['"external\\x2dchecks-dir": [checks]\n', 'it sets "external-checks-dir"'],
     ["base: &b {external-checks-dir: [c]}\n<<: *b\n", 'it sets "base", "<<"'],
     ["skip-check: A\nskip-check: B\n", "it could not be read as YAML"],

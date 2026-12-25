@@ -185,3 +185,18 @@ test("a checkov configuration that only chooses what checkov reports is still pa
     f.done();
   }
 });
+
+test("with no checkov on PATH, a configuration it would not be passed is not read: the scans say checkov is not installed", { skip: !PYTHON && "no python3" }, () => {
+  const f = fixture({ checkovConfig: "external-checks-dir:\n  - checks\n", infraConfig: "external-checks-dir: [checks]\n" });
+  try {
+    rmSync(path.join(f.bin, "checkov"));
+    const shown = lines(f.cli()).map((l) => l.replace(/^factory: /, ""));
+    assert.deepEqual(shown.filter((l) => /not started: /.test(l)), []);
+    assert.ok(shown.some((l) => /^checkov: not installed, so its rules did not run over the Terraform here \(infra\)\./.test(l)), shown.join("\n"));
+    assert.ok(shown.some((l) => l.startsWith("iac templates: checkov is not installed, so 1 CloudFormation template(s) were not scanned.")), shown.join("\n"));
+    assert.ok(shown.some((l) => l.startsWith("dockerfile: checkov is not installed, so 1 Dockerfile(s) were checked")), shown.join("\n"));
+    assert.deepEqual(f.ran(), []);
+  } finally {
+    f.done();
+  }
+});

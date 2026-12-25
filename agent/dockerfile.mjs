@@ -29,7 +29,7 @@ import { EOL, PRODUCTS, EOL_FETCHED } from "./eol-data.mjs";
 import { setting } from "../lib/settings.mjs";
 import { withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate } from "../lib/known.mjs";
-import { presentNotStarted } from "../lib/tool-on-path.mjs";
+import { entryOnPath, presentNotStarted } from "../lib/tool-on-path.mjs";
 
 const isDockerfile = (name) =>
   name === "Dockerfile" || name === "Containerfile" || /^Dockerfile\.[\w.-]+$/.test(name) || /\.[Dd]ockerfile$/.test(name);
@@ -171,7 +171,9 @@ const CHECKOV_TIMEOUT_MS = 120_000;
 
 function checkovDockerfiles(projectDir, files) {
   // checkov is given files, so it reads its configuration from the directory it is started in.
-  const refused = checkovConfigRefusal([process.cwd()], projectDir);
+  // Only where checkov is on PATH: with none, the start below fails
+  // and says it is not installed, which is what the reader needs to know first.
+  const refused = entryOnPath("checkov") ? checkovConfigRefusal([process.cwd()], projectDir) : null;
   if (refused) {
     return `dockerfile: checkov did NOT run to completion over the Dockerfiles (${checkovConfigReason(refused)}). Its rules are unknown here, not clean.`;
   }

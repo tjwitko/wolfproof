@@ -2391,15 +2391,26 @@ project's control, and passes checkov only the settings that choose what it repo
   checkout that could fetch only through a credential helper set in the repository's own
   configuration now gets factory mode's exit 3 for commits that are not all in the checkout.
   `actions/checkout` keeps its token as a header, not a helper, and is not affected.
+- Where that cannot hold, the run says so, as could-not-run: a note in the default mode, exit 3 in
+  factory mode. A git older than 2.31 does not read the settings the gate passes it (Ubuntu 20.04
+  ships 2.25), and a repository configuration git cannot read is not taken as one that sets
+  nothing: either gives a `git: the project's own git settings were not kept from git — …` line. A
+  filter the repository marks required (`filter.<name>.required`, as git-crypt does) stops git
+  when its command is not run, so the uncommitted-work check says `uncommitted work: not checked,
+  because git needs the filter "<name>" …` where it used to pass or block, and factory mode's copy
+  of the base says the same. Set that filter in your global git configuration for the gate to use it.
 - checkov reads `.checkov.yaml` or `.checkov.yml` from the directory it scans and the one it is
   started in. The gate reads those files first, and starts checkov only when every setting in them is
-  one that chooses what checkov reports (listed in
+  one that chooses what checkov reports, which leaves out `quiet` and
+  `skip-resources-without-violations` (listed in
   [What it checks](checks.md#infrastructure)). A file that sets anything else, or that is not one
   YAML mapping of settings, means checkov is not started for that scan, and its line says why:
   `checkov (infra): did NOT run to completion (not started: .checkov.yaml is a checkov configuration
   file, and it sets "…"; …)`, and the same for CloudFormation, ARM and Bicep templates and for
   Dockerfiles. Like a checkov that fails, that is an advisory in the could-not-run class, which
   blocks only where a factory policy makes it block. A `skip-check` in the file is honoured as before.
+  With no checkov on PATH the file is not read, and each scan says checkov is not installed, as
+  before.
 
 ## Keeping current
 
