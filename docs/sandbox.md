@@ -91,6 +91,29 @@ In two cases the build doesn't run, which is exit 3 and not build errors:
 - A `go.mod` asks for a newer Go than the image's. The line names both versions.
 - Modules can't be downloaded, as with `--network=none`.
 
+## Known advisories in the image's Python packages
+
+The image's Python packages are pinned, with their hashes, in `sandbox/requirements/`. wolfproof's own
+gate reads those files, and three of the packages have advisories at or above high severity that no
+pin can avoid today. They are held in the repository's known-findings snapshot,
+`.wolfproof-known.json`, which holds those ten advisories and nothing else. Every run lists them as
+known, and any other advisory in these files blocks as before (`lib/sandbox-known.test.mjs`).
+
+| package | needed by | what for | why it is pinned there |
+|---|---|---|---|
+| ecdsa 0.19.2 | checkov | verifying signatures on external checks, which checkov loads at startup; the gate loads none | no fixed release: 0.19.2 is the newest |
+| mcp 1.29.0 | semgrep | the `semgrep mcp` server, imported at startup; the gate runs only `semgrep scan` | semgrep pins `mcp==1.29.0` exactly, up to the newest semgrep (1.190.0); the fixes are in 1.30.0 and 2.2.0 |
+| orjson 3.13.0 | checkov, through policy_sentry and rdflib | reading JSON | no fixed release: 3.13.0 is the newest, one fix is an unreleased commit, and one advisory has no fix |
+
+These are the versions the tools get anyway. CI's control tooling installs `checkov==3.3.10` and
+`semgrep==1.180.0` with their dependencies unpinned, and today those resolve to the same three
+versions. Pinning them made them visible to the scan; it did not add them.
+
+**When a fix ships,** move the pin: run the command at the top of the lock file, with the new tool
+version if the fix needs one, and rebuild. The gate then says which snapshot entries match no finding.
+Run `wolfproof known .` again, which removes them, and check that it captured nothing new. The weekly run of the sandbox workflow is the
+reminder to check.
+
 ## What it doesn't protect against
 
 - **A container escape.** A bug in the kernel or the container runtime that gets out of the container
