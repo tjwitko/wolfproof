@@ -18,10 +18,11 @@ const ID = `sha256:${"ab".repeat(32)}`;
 // them. hang ignores every signal it can and runs until it is removed, printing a line a turn once there
 // is a file `say`. script starts the client and waits for it, as a `docker` that is a script does, and
 // apart starts one in a process group of its own; either client writes its pid to `client` and runs on,
-// whatever is removed (script's also prints on `say`). slow is a docker that takes two seconds to create
-// the container, and goes on with it whatever becomes of `docker run`: until then `rm -f` says nothing and
-// exits 0, as Docker 29 does. `rm` is what docker rm says, one line per call, the last again after that:
-// "" is success, which names the container, and "silent" is Docker 29's answer when there is none.
+// whatever is removed (script's also prints on `say`, and is not ended by finding nobody there to read it).
+// slow is a docker that takes two seconds to create the container, and goes on with it whatever becomes of
+// `docker run`: until then `rm -f` says nothing and exits 0, as Docker 29 does. `rm` is what docker rm
+// says, one line per call, the last again after that: "" is success, which names the container, and
+// "silent" is Docker 29's answer when there is none.
 function fake({ mode = "ok", stdout = "", stderr = "", exit = 0, rm = [""], name = "the project" } = {}) {
   const d = realpathSync(mkdtempSync(path.join(tmpdir(), "fake-sandbox-")));
   const bin = path.join(d, "bin");
@@ -44,7 +45,7 @@ function fake({ mode = "ok", stdout = "", stderr = "", exit = 0, rm = [""], name
       "    esac ;;\n" +
       '  run) shift; for a in "$@"; do printf \'%s\\0\' "$a"; done > "$D/run"\n' +
       `    [ '${mode}' = hang ] && { trap '' INT TERM HUP; echo up >&2; while [ -e "$D/rm" ] && [ ! -e "$D/gone" ]; do sleep 0.2; [ ! -e "$D/say" ] || echo said >&2; done; exit 137; }\n` +
-      `    [ '${mode}' = script ] && { (while [ -e "$D/rm" ]; do sleep 0.2; [ ! -e "$D/say" ] || echo said >&2; done) & echo $! > "$D/client"; echo up >&2; wait; exit 0; }\n` +
+      `    [ '${mode}' = script ] && { (trap '' PIPE; while [ -e "$D/rm" ]; do sleep 0.2; [ ! -e "$D/say" ] || echo said >&2; done) & echo $! > "$D/client"; echo up >&2; wait; exit 0; }\n` +
       `    [ '${mode}' = apart ] && { '${process.execPath}' -e 'const c = require("child_process").spawn("sleep", ["120"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync(process.argv[1], String(c.pid)); c.unref()' "$D/client"; echo up >&2; sleep 120; exit 0; }\n` +
       `    [ '${mode}' = slow ] && { echo asked >&2; '${process.execPath}' -e 'require("child_process").spawn("sh", ["-c", "sleep 2; [ ! -d \\"$0\\" ] || : > \\"$0/created\\"", process.argv[1]], { detached: true, stdio: "ignore" }).unref()' "$D"; while [ -e "$D/rm" ] && [ ! -e "$D/created" ] && [ ! -e "$D/gone" ]; do sleep 0.1; done; while [ -e "$D/created" ]; do sleep 0.1; done; exit 125; }\n` +
       '    T=$(tr "\\0" "\\n" < "$D/run" | sed -n "s/^SANDBOX_WORK=.wolfproof-work-//p")\n' +
@@ -327,6 +328,13 @@ const alive = (pid) => {
   }
 };
 
+// Whether it is gone within five seconds: one that was sent SIGKILL is still there until it is next run,
+// which on a busy machine can be after what killed it has ended.
+const gone = async (pid) => {
+  for (let i = 0; i < 50 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  return !alive(pid);
+};
+
 test("a docker client that does not end does not keep the command: a script's client is ended with it, one out of reach is not waited for", async () => {
   for (const [mode, left] of [["script", false], ["apart", true]]) {
     const f = fake({ mode });
@@ -343,7 +351,8 @@ test("a docker client that does not end does not keep the command: a script's cl
       assert.ok(Date.now() - asked < 20_000, mode);
       assert.match(JSON.parse(r.stdout).couldNotRun[0], /^sandbox: SIGTERM stopped the run/);
       assert.equal(f.removed().length, 1, "the container is removed whatever the client does");
-      assert.equal(alive(client), left, mode);
+      if (left) assert.ok(alive(client), mode);
+      else assert.ok(await gone(client), mode);
     } finally {
       if (client && alive(client)) process.kill(client, "SIGKILL");
       f.done();
@@ -358,8 +367,7 @@ test("a docker command that does not answer is given up at its limit, with what 
     const asked = Date.now();
     assert.deepEqual(await docker(["rm", "-f", "x"], { PATH: `${f.bin}:/usr/bin:/bin` }, 1000), { status: null, out: "", why: "docker did not answer within 1s" });
     assert.ok(Date.now() - asked < 20_000);
-    for (let i = 0; i < 50 && alive(f.client()); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.ok(!alive(f.client()));
+    assert.ok(await gone(f.client()));
   } finally {
     f.done();
   }
@@ -437,8 +445,7 @@ test("stopContainer: when docker run has ended by itself, no container is none t
       assert.deepEqual(await stopContainer(run, "x", { PATH: `${f.bin}:/usr/bin:/bin` }, waitMs), want, what);
       assert.equal(f.removed().length >= rm.length, true, `${what}: asked again`);
       assert.ok(Date.now() - asked < 20_000, what);
-      for (let i = 0; i < 50 && alive(run.pid); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-      assert.ok(!alive(run.pid), `${what}: docker run is ended`);
+      assert.ok(await gone(run.pid), `${what}: docker run is ended`);
     } finally {
       if (alive(run.pid)) process.kill(-run.pid, "SIGKILL");
       f.done();
@@ -484,7 +491,7 @@ test("the command ending because its output closed takes the container with it, 
     const r = await c.ended;
     assert.notEqual(r.code, 0);
     assert.deepEqual(f.removed(), [`rm -f ${after(f.argv(), "--name")}`]);
-    assert.ok(!alive(f.client()));
+    assert.ok(await gone(f.client()));
   } finally {
     f.done();
   }
