@@ -10,7 +10,8 @@
 // It never builds or pulls the image. A missing image is exit 3, with the command that builds it.
 //
 // Exit codes are the inner gate's: 0, 1, 2, 3. A container that could not start, was killed or ran
-// out of memory, or did not finish in time, is 3, with a line starting "sandbox:".
+// out of memory, or did not finish in time, is 3, with a line starting "sandbox:". So is a run this
+// command was told to stop (Ctrl-C, SIGTERM, SIGHUP): the container is stopped with it.
 
 import { existsSync, readFileSync, statSync } from "fs";
 import { randomBytes } from "crypto";
@@ -29,12 +30,35 @@ const USAGE =
   "usage: wolfproof sandbox <project-dir> [task-file] [--network=none|full] [--image=<ref>] " +
   "[--json] [--pre-commit] [--factory --base=<sha>] [--codeql]";
 
-// Inside the container: where the project and the task are, and the limits.
-const PROJECT_AT = "/project";
-const TASK_AT = "/task/task.txt";
-const WORK_AT = "/work";
+/**
+ * Where the project, its copy and the task are inside the container. Named with the run's own random
+ * `token`, so that a path in the report that is the container's can be told from the project's own
+ * text: "/project" and "/work" are also routes, and a finding's ID holds its route.
+ */
+export const containerPaths = (token) => ({
+  project: `/wolfproof-project-${token}`,
+  work: `/wolfproof-work-${token}`,
+  task: `/wolfproof-task-${token}/task.txt`,
+});
 const LIMITS = { memory: "4g", cpus: "2", pids: "512", tmp: "2g", work: "4g" };
 const DEFAULT_TIMEOUT_S = 60 * 60;
+// The most a timer here can hold, in seconds (2^31 - 1 ms): setTimeout fires at once past it.
+const MAX_TIMEOUT_S = 2147483;
+// The container ends itself this much later (sandbox/entrypoint.sh), for a run whose command is gone:
+// killed outright, it cannot stop its container.
+const INSIDE_GRACE_S = 60;
+/** How long `docker run`'s output is waited for once its container is stopped. */
+const CLOSE_GRACE_MS = 3000;
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/** How long the run may take, in seconds: WOLFPROOF_SANDBOX_TIMEOUT, or an hour. */
+export function sandboxTimeout(env) {
+  const v = setting(env, "SANDBOX_TIMEOUT");
+  if (v === undefined) return { seconds: DEFAULT_TIMEOUT_S };
+  const seconds = /^\s*[1-9]\d*\s*$/.test(v) ? Number(v) : NaN;
+  if (!(seconds <= MAX_TIMEOUT_S)) return { error: `WOLFPROOF_SANDBOX_TIMEOUT is ${JSON.stringify(v)}, which is not a whole number of seconds from 1 to ${MAX_TIMEOUT_S}, so the sandbox was not started.` };
+  return { seconds };
+}
 
 // The gate's own options that mean the same inside: passed on as they are.
 const PASSED_FLAGS = ["--json", "--pre-commit", "--factory", "--codeql"];
@@ -62,11 +86,11 @@ const shellLine = (argv) => argv.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'
 export const escapeControls = (s) =>
   String(s).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
-/** The container's paths as this machine's: /work and /project as the project, the task as given. */
-export function hostPaths(s, { project, task }) {
+/** The container's paths (`at`, from containerPaths) as this machine's: the copy and the project as the project, the task as given. */
+export function hostPaths(s, { at, project, task }) {
   let out = String(s);
-  if (task) out = out.split(TASK_AT).join(task);
-  return out.replace(/(?<![\w./-])\/(?:work|project)(?=\/|$|[^\w.-])/g, project);
+  if (task) out = out.split(at.task).join(task);
+  return out.split(at.work).join(project).split(at.project).join(project);
 }
 
 function mapStrings(value, f) {
@@ -109,7 +133,7 @@ function parse(args) {
  * The `docker run` command, as an argv. `imageId` is the image as inspected, so that what runs is
  * what was looked at.
  */
-export function dockerRunArgs({ project, task, network, imageId, name, passed, env = process.env }) {
+export function dockerRunArgs({ project, task, network, imageId, name, at, timeoutS, passed, env = process.env }) {
   const argv = [
     "run", "--rm", "--pull=never", "--name", name,
     "--network", network === "full" ? "bridge" : "none",
@@ -117,20 +141,20 @@ export function dockerRunArgs({ project, task, network, imageId, name, passed, e
     "--tmpfs", `/tmp:rw,exec,size=${LIMITS.tmp},mode=1777`,
     // The sandbox user's own: git refuses a work tree whose top belongs to another user (root, for a
     // tmpfs by default), and the entrypoint's copy could not set its times.
-    "--tmpfs", `${WORK_AT}:rw,exec,size=${LIMITS.work},uid=10001,gid=10001,mode=0700`,
-    "--mount", `type=bind,${mountField(`src=${project}`)},dst=${PROJECT_AT},readonly`,
+    "--tmpfs", `${at.work}:rw,exec,size=${LIMITS.work},uid=10001,gid=10001,mode=0700`,
+    "--mount", `type=bind,${mountField(`src=${project}`)},dst=${at.project},readonly`,
   ];
-  if (task) argv.push("--mount", `type=bind,${mountField(`src=${task}`)},dst=${TASK_AT},readonly`);
+  if (task) argv.push("--mount", `type=bind,${mountField(`src=${task}`)},dst=${at.task},readonly`);
   argv.push(
     "--user", "10001:10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
     "--pids-limit", LIMITS.pids, "--memory", LIMITS.memory, "--memory-swap", LIMITS.memory, "--cpus", LIMITS.cpus,
-    "-e", "HOME=/tmp/home",
+    "-e", "HOME=/tmp/home", "-e", `SANDBOX_WORK=${at.work}`, "-e", `SANDBOX_LIMIT_S=${timeoutS + INSIDE_GRACE_S}`,
   );
   for (const s of PASSED_SETTINGS) {
     const v = setting(env, s);
     if (v !== undefined) argv.push("-e", `WOLFPROOF_${s}=${v}`);
   }
-  argv.push(imageId, PROJECT_AT, ...(task ? [TASK_AT] : []), ...passed);
+  argv.push(imageId, at.project, ...(task ? [at.task] : []), ...passed);
   return argv;
 }
 
@@ -150,9 +174,11 @@ export function buildCommand(root, image, version = VERSION) {
 }
 
 /** Why a container's exit, or the lack of one, is not the gate's verdict; null when it is. */
-export function containerProblem({ code, signal, error, timedOut, timeoutS, stderr }) {
+export function containerProblem({ code, signal, error, timedOut, stoppedBy, notStopped, timeoutS, stderr }) {
   const tail = escapeControls(String(stderr || "").trim().split("\n").slice(-3).join(" ").slice(0, 400));
-  if (timedOut) return `the run did not finish within ${timeoutS}s and was stopped, so the project was not fully checked. WOLFPROOF_SANDBOX_TIMEOUT sets the limit, in seconds.`;
+  const left = notStopped ? ` The container could not be stopped (${escapeControls(notStopped.why)}) and may still be running: docker rm -f ${notStopped.name}` : "";
+  if (stoppedBy) return `${stoppedBy} stopped the run before the gate finished, so the project was not fully checked.${left}`;
+  if (timedOut) return `the run did not finish within ${timeoutS}s and was stopped, so the project was not fully checked. WOLFPROOF_SANDBOX_TIMEOUT sets the limit, in seconds.${left}`;
   if (error) return `docker could not be run (${error.code || error.message})`;
   if (code === null) return `docker ended by signal ${signal || "unknown"} before the gate finished`;
   if (code >= 0 && code <= 3) return null;
@@ -160,6 +186,128 @@ export function containerProblem({ code, signal, error, timedOut, timeoutS, stde
   if (code === 126 || code === 127) return `the image's entrypoint could not be run${tail ? ` — ${tail}` : ""}`;
   if (code === 137) return `the container was killed before the gate finished: it used its ${LIMITS.memory} of memory, or something stopped it`;
   return `the container ended with exit ${code}, which is not one of the gate's, so the gate did not finish${tail ? ` — ${tail}` : ""}`;
+}
+
+/**
+ * Ends a docker command started detached, and anything it started: `docker` may be a script that runs
+ * the real one, which would live on.
+ */
+function killGroup(child) {
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    // Never started, or already gone.
+  }
+}
+
+/** Lets go of a command that is not waited for any longer: its open pipes would keep this one alive. */
+function letGo(child) {
+  child.stdout?.destroy();
+  child.stderr?.destroy();
+  child.unref();
+}
+
+/**
+ * Runs docker with `args`, out of the terminal's reach: a second Ctrl-C must not stop what stops the
+ * container. Resolves within `capMs`, whatever docker does.
+ */
+export function docker(args, env, capMs = 60_000) {
+  return new Promise((resolve) => {
+    const child = spawn("docker", args, { env, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    const timer = setTimeout(() => {
+      killGroup(child);
+      letGo(child);
+      end(null, `docker did not answer within ${capMs / 1000}s`);
+    }, capMs);
+    const end = (status, why) => {
+      clearTimeout(timer);
+      resolve({ status, why });
+    };
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    child.on("error", (e) => end(null, e.code || e.message));
+    child.on("close", (status, signal) => end(status, stderr.trim().split("\n")[0].slice(0, 300) || `docker ended with ${signal || `exit ${status}`}`));
+  });
+}
+
+/**
+ * Stops the container `name` and removes it; null, or why it may still be running. `docker run` is
+ * killed first, so it cannot start a container it has only created. One not there yet may still be
+ * being created: never started, since nothing is left to start it, and asked for again to be removed.
+ */
+async function stopContainer(run, name, env) {
+  killGroup(run);
+  for (let i = 0; ; i++) {
+    const { status, why } = await docker(["rm", "-f", name], env);
+    if (/no such container/i.test(why)) {
+      if (i === 2) return null;
+    } else {
+      // --rm got there first.
+      return status === 0 || /removal of container .* is already in progress/i.test(why) ? null : { name, why };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+/**
+ * Runs the container and waits for it: { code, signal, error, stdout, stderr }, with timedOut or
+ * stoppedBy when it was stopped, and notStopped when that may not have worked. `progress` is given
+ * the gate's stderr, whole lines at a time.
+ */
+function runContainer({ argv, name, env, timeoutS, progress }) {
+  return new Promise((resolve) => {
+    // A group of its own, so that what it started can be ended with it. Ctrl-C then reaches it through `stop`.
+    const child = spawn("docker", argv, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let pending = "";
+    let stopping = null;
+    let ended = false;
+    const why = {};
+    const stop = (reason) => {
+      if (stopping) return;
+      Object.assign(why, reason);
+      stopping = stopContainer(child, name, env);
+      // Its `close` waits for every holder of its pipes. Once the container is dealt with, not for long.
+      stopping.then(() => setTimeout(() => {
+        if (ended) return;
+        letGo(child);
+        end({ code: null, signal: "SIGKILL" });
+      }, CLOSE_GRACE_MS).unref());
+    };
+    const timer = setTimeout(() => stop({ timedOut: true }), timeoutS * 1000);
+    // Without these the signal ends this command and not the container: the gate's process is the
+    // container's first, which a signal it has no handler for does not end.
+    const onSignal = (signal) => stop({ stoppedBy: signal });
+    for (const s of STOP_SIGNALS) process.on(s, onSignal);
+    // This command ending some other way (its output closed under it) with the container still running.
+    const onExit = () => {
+      killGroup(child);
+      spawnSync("docker", ["rm", "-f", name], { env, stdio: "ignore", timeout: 60_000, killSignal: "SIGKILL" });
+    };
+    process.on("exit", onExit);
+    const end = async (result) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(timer);
+      const notStopped = stopping ? await stopping : null;
+      for (const s of STOP_SIGNALS) process.off(s, onSignal);
+      process.off("exit", onExit);
+      resolve({ ...result, ...why, notStopped, stdout, stderr });
+    };
+    // Decoded by the stream, so that a character split between two chunks is one character.
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d) => {
+      stderr += d;
+      pending += d;
+      const at = pending.lastIndexOf("\n") + 1;
+      if (at) progress(pending.slice(0, at));
+      pending = pending.slice(at);
+    });
+    child.stderr.on("end", () => pending && progress(pending));
+    child.on("error", (error) => end({ error }));
+    child.on("close", (code, signal) => end({ code, signal }));
+  });
 }
 
 /**
@@ -184,7 +332,6 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
   if (!existsSync(project) || !statSync(project).isDirectory()) return usage(`${o.project} is not a directory`);
   const task = o.task ? path.resolve(o.task) : null;
   if (task && (!existsSync(task) || !statSync(task).isFile())) return usage(`${o.task} is not a file`);
-  const timeoutS = Number(setting(env, "SANDBOX_TIMEOUT")) || DEFAULT_TIMEOUT_S;
   const sandbox = { image: o.image, digest: null, network: o.network };
 
   // The report when the gate did not give one: one could-not-run line, as the gate writes them.
@@ -199,6 +346,10 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
     }
     return EXIT.INCOMPLETE;
   };
+
+  const limit = sandboxTimeout(env);
+  if (limit.error) return incomplete(limit.error);
+  const timeoutS = limit.seconds;
 
   // The image as it is on this machine, never fetched.
   const inspect = spawnSync("docker", ["image", "inspect", "--format", "{{.Id}}", o.image], { encoding: "utf8", env, timeout: 60_000, killSignal: "SIGKILL" });
@@ -222,8 +373,11 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
   }
   sandbox.digest = imageId;
 
-  const name = `wolfproof-sandbox-${randomBytes(6).toString("hex")}`;
-  const argv = dockerRunArgs({ project, task, network: o.network, imageId, name, passed: o.passed, env });
+  const token = randomBytes(6).toString("hex");
+  const name = `wolfproof-sandbox-${token}`;
+  const at = containerPaths(token);
+  const here = (s) => hostPaths(s, { at, project, task });
+  const argv = dockerRunArgs({ project, task, network: o.network, imageId, name, at, timeoutS, passed: o.passed, env });
   const unpassed = Object.keys(env)
     .filter((k) => k.startsWith("WOLFPROOF_") && env[k] !== "" && k !== "WOLFPROOF_SANDBOX_TIMEOUT" && !PASSED_SETTINGS.includes(k.slice("WOLFPROOF_".length)))
     .sort();
@@ -231,41 +385,10 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
   if (unpassed.length) await write(err, `sandbox: not passed into the container, since each names something on this machine: ${unpassed.join(", ")}\n`);
   if (o.network === "full") await write(err, `${FULL_NETWORK_WARNING}\n`);
 
-  const result = await new Promise((resolve) => {
-    const child = spawn("docker", argv, { env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    child.stdout.on("data", (d) => (stdout += d));
-    // The gate's progress, a line at a time as it comes, with the container's paths as this machine's.
-    let pending = "";
-    const shown = (text) => err.write(escapeControls(hostPaths(text, { project, task })));
-    child.stderr.on("data", (d) => {
-      stderr += d;
-      pending += d;
-      const end = pending.lastIndexOf("\n");
-      if (end >= 0) {
-        shown(pending.slice(0, end + 1));
-        pending = pending.slice(end + 1);
-      }
-    });
-    child.stderr.on("end", () => pending && shown(pending));
-    const timer = setTimeout(() => {
-      timedOut = true;
-      spawnSync("docker", ["kill", name], { env, stdio: "ignore", timeout: 60_000, killSignal: "SIGKILL" });
-      child.kill("SIGKILL");
-    }, timeoutS * 1000);
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({ error, stdout, stderr });
-    });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, stdout, stderr, timedOut });
-    });
-  });
+  // The gate's progress as it comes, with the container's paths as this machine's.
+  const result = await runContainer({ argv, name, env, timeoutS, progress: (text) => err.write(escapeControls(here(text))) });
 
-  const problem = containerProblem({ ...result, timeoutS });
+  const problem = containerProblem({ ...result, stderr: here(result.stderr), timeoutS });
   if (problem) return incomplete(problem);
 
   if (json) {
@@ -278,11 +401,11 @@ export async function runSandbox(args, { env = process.env, out = process.stdout
     if (!doc || typeof doc !== "object" || doc.exitCode !== result.code) {
       return incomplete(`the gate in the container exited ${result.code}, and its report says ${JSON.stringify(doc?.exitCode)}, so it could not be read.`);
     }
-    const shown = mapStrings(doc, (s) => hostPaths(s, { project, task }));
+    const shown = mapStrings(doc, here);
     await write(out, `${JSON.stringify({ ...shown, sandbox })}\n`);
     return result.code;
   }
   await write(out, `sandbox: ${o.image} (${imageId}), network: ${o.network}\n`);
-  await write(out, escapeControls(hostPaths(result.stdout, { project, task })));
+  await write(out, escapeControls(here(result.stdout)));
   return result.code;
 }

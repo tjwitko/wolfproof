@@ -3,23 +3,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { buildCommand, escapeControls, hostPaths } from "./sandbox.mjs";
+import { buildCommand, containerPaths, docker, escapeControls, hostPaths, sandboxTimeout } from "./sandbox.mjs";
 
 const VALIDATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "validate.mjs");
 const ID = `sha256:${"ab".repeat(32)}`;
 
-// mode: ok (default) | missing | daemon-down | hang. The run prints `stdout`, writes `stderr`, exits `exit`.
-function fake({ mode = "ok", stdout = "", stderr = "", exit = 0 } = {}) {
+// mode: ok (default) | missing | garbage | daemon-down | hang. The run prints `stdout`, writes `stderr`,
+// exits `exit`; in both, @WORK@, @PROJECT@ and @TASK@ are the container's own paths, as the gate prints
+// them. hang ignores every signal it can and runs until it is removed, printing a line a turn once there
+// is a file `say`. script starts the client and waits for it, as a `docker` that is a script does, and
+// apart starts one in a process group of its own; either client writes its pid to `client` and runs on,
+// whatever is removed (script's also prints on `say`). `rm` is what docker rm says, one line per call, the last again after that; "" is success.
+function fake({ mode = "ok", stdout = "", stderr = "", exit = 0, rm = [""], name = "the project" } = {}) {
   const d = realpathSync(mkdtempSync(path.join(tmpdir(), "fake-sandbox-")));
   const bin = path.join(d, "bin");
   mkdirSync(bin);
   writeFileSync(path.join(d, "stdout"), stdout);
   writeFileSync(path.join(d, "stderr"), stderr);
+  writeFileSync(path.join(d, "rm"), rm.join("\n") + "\n");
   writeFileSync(
     path.join(bin, "docker"),
     "#!/bin/sh\n" +
@@ -34,32 +40,54 @@ function fake({ mode = "ok", stdout = "", stderr = "", exit = 0 } = {}) {
       `      *) echo '${ID}'; exit 0 ;;\n` +
       "    esac ;;\n" +
       '  run) shift; for a in "$@"; do printf \'%s\\0\' "$a"; done > "$D/run"\n' +
-      `    [ '${mode}' = hang ] && { trap '' TERM; while :; do sleep 1; done; }\n` +
-      `    cat "$D/stdout"; cat "$D/stderr" >&2; exit ${exit} ;;\n` +
-      '  kill) echo "$2" > "$D/killed"; exit 0 ;;\n' +
+      `    [ '${mode}' = hang ] && { trap '' INT TERM HUP; echo up >&2; while [ -e "$D/rm" ] && [ ! -e "$D/gone" ]; do sleep 0.2; [ ! -e "$D/say" ] || echo said >&2; done; exit 137; }\n` +
+      `    [ '${mode}' = script ] && { (while [ -e "$D/rm" ]; do sleep 0.2; [ ! -e "$D/say" ] || echo said >&2; done) & echo $! > "$D/client"; echo up >&2; wait; exit 0; }\n` +
+      `    [ '${mode}' = apart ] && { '${process.execPath}' -e 'const c = require("child_process").spawn("sleep", ["120"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync(process.argv[1], String(c.pid)); c.unref()' "$D/client"; echo up >&2; sleep 120; exit 0; }\n` +
+      '    T=$(tr "\\0" "\\n" < "$D/run" | sed -n "s/^SANDBOX_WORK=.wolfproof-work-//p")\n' +
+      '    P="s|@WORK@|/wolfproof-work-$T|g; s|@PROJECT@|/wolfproof-project-$T|g; s|@TASK@|/wolfproof-task-$T/task.txt|g"\n' +
+      `    sed "$P" "$D/stdout"; sed "$P" "$D/stderr" >&2; exit ${exit} ;;\n` +
+      '  rm) echo "$*" >> "$D/removed"; n=$(wc -l < "$D/removed"); all=$(wc -l < "$D/rm"); [ "$n" -gt "$all" ] && n=$all\n' +
+      '    said=$(sed -n "$((n))p" "$D/rm"); [ -z "$said" ] || { echo "$said" >&2; exit 1; }; : > "$D/gone"; exit 0 ;;\n' +
       "esac\nexit 0\n"
   );
   chmodSync(path.join(bin, "docker"), 0o755);
-  const project = path.join(d, "the project");
+  const project = path.join(d, name);
   mkdirSync(project);
+  const environment = (env) => ({ PATH: `${bin}:/usr/bin:/bin`, HOME: d, ...env });
+  const lines = (file) => (existsSync(path.join(d, file)) ? readFileSync(path.join(d, file), "utf8").trim().split("\n") : []);
   return {
     d, bin, project,
     run: (args, env = {}) => {
       const r = spawnSync(process.execPath, [VALIDATE, "sandbox", ...args], {
         encoding: "utf8",
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: d, ...env },
+        env: environment(env),
         timeout: 60_000,
       });
       return { ...r, json: () => JSON.parse(r.stdout) };
     },
+    // The command started and left running, in a process group of its own as a terminal starts one:
+    // `up` once the container is, `ended` with its exit.
+    start: (args) => {
+      const c = spawn(process.execPath, [VALIDATE, "sandbox", ...args], { detached: true, env: environment({}), stdio: ["ignore", "pipe", "pipe"] });
+      let [stdout, stderr] = ["", ""];
+      c.stdout.on("data", (x) => (stdout += x));
+      const up = new Promise((resolve) => c.stderr.on("data", (x) => (stderr += x, /^up$/m.test(stderr) && resolve())));
+      // A command that does not end fails its test, and is not waited for.
+      const late = setTimeout(() => process.kill(-c.pid, "SIGKILL"), 30_000);
+      const ended = new Promise((resolve) => c.on("close", (code, signal) => (clearTimeout(late), resolve({ code, signal, stdout, stderr }))));
+      return { pid: c.pid, child: c, up, ended };
+    },
     argv: () => (existsSync(path.join(d, "run")) ? readFileSync(path.join(d, "run"), "utf8").split("\0").slice(0, -1) : null),
-    verbs: () => (existsSync(path.join(d, "verbs")) ? readFileSync(path.join(d, "verbs"), "utf8").trim().split("\n") : []),
-    killed: () => (existsSync(path.join(d, "killed")) ? readFileSync(path.join(d, "killed"), "utf8").trim() : null),
+    verbs: () => lines("verbs"),
+    removed: () => lines("removed"),
+    client: () => Number(lines("client")[0]),
     done: () => rmSync(d, { recursive: true, force: true }),
   };
 }
 
 const after = (argv, flag) => argv[argv.indexOf(flag) + 1];
+// The container's own paths, by the token its name ends in.
+const inside = (argv) => containerPaths(after(argv, "--name").replace("wolfproof-sandbox-", ""));
 
 test("the container: no network, read-only, no capabilities, not root, capped, the inspected image, the project read-only", () => {
   const f = fake({ stdout: "OK\n" });
@@ -77,16 +105,17 @@ test("the container: no network, read-only, no capabilities, not root, capped, t
     assert.equal(after(argv, "--memory-swap"), "4g");
     assert.equal(after(argv, "--pids-limit"), "512");
     assert.equal(after(argv, "--cpus"), "2");
-    assert.equal(argv.filter((a) => a.startsWith("/tmp:") || a.startsWith("/work:")).length, 2);
-    assert.ok(argv.includes("/work:rw,exec,size=4g,uid=10001,gid=10001,mode=0700"), "/work is the sandbox user's");
-    assert.equal(after(argv, "--mount"), `type=bind,src=${f.project},dst=/project,readonly`);
+    const at = inside(argv);
+    assert.match(at.project, /^\/wolfproof-project-[0-9a-f]{12}$/);
+    assert.deepEqual(argv.filter((a, i) => argv[i - 1] === "--tmpfs"), ["/tmp:rw,exec,size=2g,mode=1777", `${at.work}:rw,exec,size=4g,uid=10001,gid=10001,mode=0700`], "the copy is the sandbox user's");
+    assert.equal(after(argv, "--mount"), `type=bind,src=${f.project},dst=${at.project},readonly`);
     // What runs is what was inspected, by its ID, then the gate's arguments.
-    assert.deepEqual(argv.slice(argv.indexOf(ID)), [ID, "/project"]);
+    assert.deepEqual(argv.slice(argv.indexOf(ID)), [ID, at.project]);
     // Never built or pulled.
     assert.deepEqual(f.verbs(), ["image", "run"]);
     // The command is printed first, on stderr, as it can be pasted.
     assert.match(r.stderr.split("\n")[0], /^docker run --rm --pull=never --name wolfproof-sandbox-[0-9a-f]{12} --network none /);
-    assert.match(r.stderr, /'type=bind,src=.*\/the project,dst=\/project,readonly'/);
+    assert.match(r.stderr, /'type=bind,src=.*\/the project,dst=\/wolfproof-project-[0-9a-f]{12},readonly'/);
   } finally {
     f.done();
   }
@@ -97,7 +126,7 @@ test("only the settings it knows go in; the rest are named, and the host's envir
   try {
     const r = f.run([f.project], { WOLFPROOF_TODAY: "2026-12-01", WOLFPROOF_TEST_TIMEOUT: "100", WOLFPROOF_HOOKS_PATH: "/x", WOLFPROOF_CODEQL: "/y", SSH_AUTH_SOCK: "/s", AWS_SECRET_ACCESS_KEY: "k" });
     const env = f.argv().filter((a, i, all) => all[i - 1] === "-e");
-    assert.deepEqual(env, ["HOME=/tmp/home", "WOLFPROOF_TEST_TIMEOUT=100", "WOLFPROOF_TODAY=2026-12-01"]);
+    assert.deepEqual(env, ["HOME=/tmp/home", `SANDBOX_WORK=${inside(f.argv()).work}`, "SANDBOX_LIMIT_S=3660", "WOLFPROOF_TEST_TIMEOUT=100", "WOLFPROOF_TODAY=2026-12-01"]);
     assert.ok(!f.argv().some((a) => /SSH_AUTH_SOCK|AWS_|HOOKS_PATH|CODEQL/.test(a)));
     assert.match(r.stderr, /^sandbox: not passed into the container, since each names something on this machine: WOLFPROOF_CODEQL, WOLFPROOF_HOOKS_PATH$/m);
   } finally {
@@ -120,7 +149,7 @@ test("--network=full is a bridge network, and says what it lets the project's co
 
 test("the gate's exit is the command's, under a header naming the image, with the container's paths as this machine's", () => {
   for (const code of [0, 1, 2, 3]) {
-    const f = fake({ stdout: "validate: /work\n  BLOCKING  /work/app.py:3 something\n", exit: code });
+    const f = fake({ stdout: "validate: @WORK@\n  BLOCKING  @WORK@/app.py:3 something\n", exit: code });
     try {
       const r = f.run([f.project]);
       assert.equal(r.status, code);
@@ -135,14 +164,14 @@ test("the gate's exit is the command's, under a header naming the image, with th
 });
 
 test("--json: the gate's document, its paths as this machine's, with a sandbox key", () => {
-  const doc = { exitCode: 1, blocking: 1, findings: ["/work/app.py: injection"], advisories: [], couldNotRun: [], nested: { at: ["/work"] } };
+  const doc = { exitCode: 1, blocking: 1, findings: ["@WORK@/app.py: injection"], advisories: [], couldNotRun: [], nested: { at: ["@WORK@"], route: "authentication:POST /project/:id:server.js" } };
   const f = fake({ stdout: JSON.stringify(doc), exit: 1 });
   try {
     const r = f.run([f.project, "--json"]);
     assert.equal(r.status, 1);
     const got = r.json();
     assert.deepEqual(got.findings, [`${f.project}/app.py: injection`]);
-    assert.deepEqual(got.nested, { at: [f.project] });
+    assert.deepEqual(got.nested, { at: [f.project], route: "authentication:POST /project/:id:server.js" }, "a route is the project's own text, and its ID is the one a run outside gives");
     assert.deepEqual(got.sandbox, { image: got.sandbox.image, digest: ID, network: "none" });
     assert.ok(f.argv().includes("--json"), "passed on to the gate");
   } finally {
@@ -212,8 +241,9 @@ test("a Docker that is not running, and no docker at all, are exit 3 saying whic
     const r = f.run([f.project]);
     assert.equal(r.status, 3);
     assert.match(r.stdout, /sandbox: Docker is installed and its daemon is not running/);
+    // A PATH with only the stand-in's directory on it: a machine's own docker can be in /usr/bin.
     rmSync(path.join(f.bin, "docker"));
-    const none = f.run([f.project]);
+    const none = f.run([f.project], { PATH: f.bin });
     assert.equal(none.status, 3);
     assert.match(none.stdout, /sandbox: docker is not installed or not on PATH/);
   } finally {
@@ -221,7 +251,162 @@ test("a Docker that is not running, and no docker at all, are exit 3 saying whic
   }
 });
 
-test("a run past WOLFPROOF_SANDBOX_TIMEOUT: the container is killed by its name, and the run is exit 3", () => {
+test("a signal to the command, or Ctrl-C to its group, stops the container, and the run is exit 3 saying so", async () => {
+  for (const [signal, group] of [["SIGTERM", false], ["SIGHUP", false], ["SIGINT", true]]) {
+    const f = fake({ mode: "hang" });
+    try {
+      const c = f.start([f.project, "--json"]);
+      await c.up;
+      process.kill(group ? -c.pid : c.pid, signal);
+      const r = await c.ended;
+      assert.equal(r.code, 3, `${signal}: ${r.signal}`);
+      assert.deepEqual(JSON.parse(r.stdout).couldNotRun, [`sandbox: ${signal} stopped the run before the gate finished, so the project was not fully checked.`]);
+      assert.deepEqual(f.removed(), [`rm -f ${after(f.argv(), "--name")}`]);
+    } finally {
+      f.done();
+    }
+  }
+});
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("a docker client that does not end does not keep the command: a script's client is ended with it, one out of reach is not waited for", async () => {
+  for (const [mode, left] of [["script", false], ["apart", true]]) {
+    const f = fake({ mode });
+    let client = 0;
+    try {
+      const c = f.start([f.project, "--json"]);
+      await c.up;
+      client = f.client();
+      assert.ok(alive(client), mode);
+      const asked = Date.now();
+      process.kill(c.pid, "SIGTERM");
+      const r = await c.ended;
+      assert.equal(r.code, 3, `${mode}: ${r.signal}`);
+      assert.ok(Date.now() - asked < 20_000, mode);
+      assert.match(JSON.parse(r.stdout).couldNotRun[0], /^sandbox: SIGTERM stopped the run/);
+      assert.equal(f.removed().length, 1, "the container is removed whatever the client does");
+      assert.equal(alive(client), left, mode);
+    } finally {
+      if (client && alive(client)) process.kill(client, "SIGKILL");
+      f.done();
+    }
+  }
+});
+
+test("a docker command that does not answer is given up at its limit, with what it started, and says so", async () => {
+  const f = fake();
+  try {
+    writeFileSync(path.join(f.bin, "docker"), `#!/bin/sh\nsleep 120 & echo $! > '${f.d}/client'\nwait\n`);
+    const asked = Date.now();
+    assert.deepEqual(await docker(["rm", "-f", "x"], { PATH: `${f.bin}:/usr/bin:/bin` }, 1000), { status: null, why: "docker did not answer within 1s" });
+    assert.ok(Date.now() - asked < 20_000);
+    for (let i = 0; i < 50 && alive(f.client()); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(!alive(f.client()));
+  } finally {
+    f.done();
+  }
+});
+
+test("a container not there yet is asked for again; one that will not go is named, with the command that removes it", async () => {
+  const absent = "Error response from daemon: No such container: x";
+  for (const [rm, calls, said] of [
+    [[absent, ""], 2, /fully checked\.$/],
+    [[absent], 3, /fully checked\.$/],
+    [["Error response from daemon: removal of container x is already in progress"], 1, /fully checked\.$/],
+    [["permission denied"], 1, /The container could not be stopped \(permission denied\) and may still be running: docker rm -f wolfproof-sandbox-[0-9a-f]{12}$/],
+  ]) {
+    const f = fake({ mode: "hang", rm });
+    try {
+      const c = f.start([f.project, "--json"]);
+      await c.up;
+      process.kill(c.pid, "SIGTERM");
+      const r = await c.ended;
+      assert.equal(r.code, 3);
+      assert.match(JSON.parse(r.stdout).couldNotRun[0], said);
+      assert.equal(f.removed().length, calls, rm.join());
+    } finally {
+      f.done();
+    }
+  }
+});
+
+test("the command ending because its output closed takes the container with it, and docker's client", async () => {
+  const f = fake({ mode: "script" });
+  try {
+    const c = f.start([f.project]);
+    await c.up;
+    // Closed under it, as by `2>&1 | head`; the next line it prints is what it finds that out with.
+    c.child.stderr.destroy();
+    c.child.stdout.destroy();
+    writeFileSync(path.join(f.d, "say"), "");
+    const r = await c.ended;
+    assert.notEqual(r.code, 0);
+    assert.deepEqual(f.removed(), [`rm -f ${after(f.argv(), "--name")}`]);
+    assert.ok(!alive(f.client()));
+  } finally {
+    f.done();
+  }
+});
+
+test("WOLFPROOF_SANDBOX_TIMEOUT that is not a whole number of seconds a timer can hold is exit 3, and nothing runs", () => {
+  for (const v of ["-5", "0", "3000000", "2147484", "1.5", "soon", "1e3", "9".repeat(400)]) assert.match(sandboxTimeout({ WOLFPROOF_SANDBOX_TIMEOUT: v }).error, /is not a whole number of seconds from 1 to 2147483, so the sandbox was not started\.$/, v);
+  assert.deepEqual(sandboxTimeout({ WOLFPROOF_SANDBOX_TIMEOUT: "2147483" }), { seconds: 2147483 });
+  assert.deepEqual(sandboxTimeout({ WOLFPROOF_SANDBOX_TIMEOUT: " 90 " }), { seconds: 90 });
+  assert.deepEqual(sandboxTimeout({}), { seconds: 3600 });
+  const f = fake({ stdout: "OK\n" });
+  try {
+    const r = f.run([f.project, "--json"], { WOLFPROOF_SANDBOX_TIMEOUT: "-5" });
+    assert.equal(r.status, 3);
+    assert.deepEqual(r.json().couldNotRun, ['sandbox: WOLFPROOF_SANDBOX_TIMEOUT is "-5", which is not a whole number of seconds from 1 to 2147483, so the sandbox was not started.']);
+    assert.deepEqual(f.verbs(), []);
+  } finally {
+    f.done();
+  }
+});
+
+test("a project path with $& and $1 in it is written into the report as it is", () => {
+  const f = fake({ stdout: "validate: @WORK@/a.py\n", stderr: "reading @PROJECT@\n", name: "a$&b$1" });
+  try {
+    const r = f.run([f.project]);
+    assert.equal(r.stdout.split("\n")[1], `validate: ${f.project}/a.py`);
+    assert.ok(r.stderr.includes(`reading ${f.project}\n`), r.stderr);
+  } finally {
+    f.done();
+  }
+});
+
+test("a container that ended by itself has its reason shown with this machine's paths", () => {
+  const f = fake({ stderr: "sandbox: copying the project into the container failed: cp: @PROJECT@/x\n", exit: 96 });
+  try {
+    assert.ok(f.run([f.project]).stdout.includes(`failed: cp: ${f.project}/x`));
+  } finally {
+    f.done();
+  }
+});
+
+test("a character split between two chunks of the container's output is one character", () => {
+  const f = fake();
+  try {
+    // é is C3 A9: each half written on its own, far enough apart to be read on its own.
+    const docker = path.join(f.bin, "docker");
+    writeFileSync(docker, readFileSync(docker, "utf8").replace("    T=$(tr", "    printf 'caf\\303'; printf 'caf\\303' >&2; sleep 0.5; printf '\\251\\n'; printf '\\251\\n' >&2; exit 0\n    T=$(tr"));
+    const r = f.run([f.project]);
+    assert.equal(r.stdout.split("\n")[1], "café");
+    assert.match(r.stderr, /^café$/m);
+  } finally {
+    f.done();
+  }
+});
+
+test("a run past WOLFPROOF_SANDBOX_TIMEOUT: the container is removed by its name, and the run is exit 3", () => {
   const f = fake({ mode: "hang" });
   try {
     const started = Date.now();
@@ -229,7 +414,8 @@ test("a run past WOLFPROOF_SANDBOX_TIMEOUT: the container is killed by its name,
     assert.ok(Date.now() - started < 30_000);
     assert.equal(r.status, 3);
     assert.match(r.json().couldNotRun[0], /^sandbox: the run did not finish within 2s and was stopped/);
-    assert.equal(f.killed(), after(f.argv(), "--name"));
+    assert.deepEqual(f.removed(), [`rm -f ${after(f.argv(), "--name")}`]);
+    assert.ok(f.argv().includes("SANDBOX_LIMIT_S=62"), "the container's own limit is just past the run's");
     assert.ok(!r.stderr.includes("WOLFPROOF_SANDBOX_TIMEOUT,"), "its own setting is not listed as left out");
   } finally {
     f.done();
@@ -256,8 +442,9 @@ test("the task file is mounted read-only and given to the gate; a name with a co
     f.run([f.project, task, "--factory", "--base=abc123"]);
     const argv = f.argv();
     const mounts = argv.filter((a, i) => argv[i - 1] === "--mount");
-    assert.equal(mounts[1], `type=bind,"src=${task.split('"').join('""')}",dst=/task/task.txt,readonly`);
-    assert.deepEqual(argv.slice(argv.indexOf(ID)), [ID, "/project", "/task/task.txt", "--factory", "--base=abc123"]);
+    const at = inside(argv);
+    assert.equal(mounts[1], `type=bind,"src=${task.split('"').join('""')}",dst=${at.task},readonly`);
+    assert.deepEqual(argv.slice(argv.indexOf(ID)), [ID, at.project, at.task, "--factory", "--base=abc123"]);
   } finally {
     f.done();
   }
@@ -304,10 +491,12 @@ test("the build command: the checkout itself when it has the Dockerfile and the 
   }
 });
 
-test("hostPaths rewrites the container's paths and nothing that only starts like one", () => {
-  const at = { project: "/home/me/p", task: "/home/me/t.txt" };
-  assert.equal(hostPaths("/work/a.py /work /project/b \"/work\" (/work/c)", at), "/home/me/p/a.py /home/me/p /home/me/p/b \"/home/me/p\" (/home/me/p/c)");
-  assert.equal(hostPaths("/workspace /x/work/a work/a /work.txt /task/task.txt", at), "/workspace /x/work/a work/a /work.txt /home/me/t.txt");
+test("hostPaths rewrites the container's paths, and no path or route of the project's own", () => {
+  const at = containerPaths("0123456789ab");
+  const to = { at, project: "/home/me/p", task: "/home/me/t.txt" };
+  assert.equal(hostPaths(`${at.work}/a.py ${at.work} ${at.project}/b "${at.work}" (${at.work}/c) ${at.task}`, to), "/home/me/p/a.py /home/me/p /home/me/p/b \"/home/me/p\" (/home/me/p/c) /home/me/t.txt");
+  const theirs = "POST /project/:id /work/:id /work /task/task.txt /workspace /wolfproof-work /wolfproof-work-ba9876543210";
+  assert.equal(hostPaths(theirs, to), theirs);
   assert.equal(escapeControls("a\tb\nc\x00\x9b"), "a\tb\nc\\x00\\x9b");
 });
 

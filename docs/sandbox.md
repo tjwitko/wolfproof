@@ -33,17 +33,18 @@ It prints the `docker run` line first, on stderr, and that line is everything it
 
 ```sh
 docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
-  --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 --tmpfs /work:rw,exec,size=4g,uid=10001,gid=10001,mode=0700 \
-  --mount type=bind,src=<project>,dst=/project,readonly \
-  [--mount type=bind,src=<task-file>,dst=/task/task.txt,readonly] \
+  --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 \
+  --tmpfs /wolfproof-work-<random>:rw,exec,size=4g,uid=10001,gid=10001,mode=0700 \
+  --mount type=bind,src=<project>,dst=/wolfproof-project-<random>,readonly \
+  [--mount type=bind,src=<task-file>,dst=/wolfproof-task-<random>/task.txt,readonly] \
   --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit 512 --memory 4g --memory-swap 4g --cpus 2 \
-  -e HOME=/tmp/home [-e WOLFPROOF_...] \
-  sha256:<the image's ID> /project [/task/task.txt] [gate options]
+  -e HOME=/tmp/home -e SANDBOX_WORK=/wolfproof-work-<random> -e SANDBOX_LIMIT_S=3660 [-e WOLFPROOF_...] \
+  sha256:<the image's ID> /wolfproof-project-<random> [/wolfproof-task-<random>/task.txt] [gate options]
 ```
 
-- **The project.** The project is mounted read-only. The image's entrypoint copies it into `/work`, `.git`
-  included, and the gate judges the copy. What the checks write (`terraform init`, `go build`, the
+- **The project.** The project is mounted read-only. The image's entrypoint copies it into
+  `/wolfproof-work-<random>`, `.git` included, and the gate judges the copy. What the checks write (`terraform init`, `go build`, the
   project's tests) goes to the copy and is gone with the container.
 - **The image.** It runs by the ID it was inspected by, so what runs is what was looked at.
 - **Settings.** Only `WOLFPROOF_TEST_TIMEOUT`, `WOLFPROOF_TODAY`, `WOLFPROOF_REQUIRE_SCANNERS` and
@@ -52,7 +53,10 @@ docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
 - **Options.** The gate's options that name a file on your machine (`--baseline`, `--allowlist`,
   `--policy`, `--reviewed`, `--known`) can't be used here, and neither can `--trivy-image`. Each is exit 2.
 - **Time.** The run is stopped after `WOLFPROOF_SANDBOX_TIMEOUT` seconds (default 3600), and the
-  container is killed.
+  container is removed. A value that isn't a whole number from 1 to 2147483 is exit 3, and nothing runs.
+- **Stopping it.** Ctrl-C, SIGTERM or SIGHUP to `wolfproof sandbox` removes the container, and the run is
+  exit 3. If the command itself is killed (SIGKILL), it can't do that. The container then ends on its own
+  limit, 60 seconds after the run's.
 
 ## The report and the exit code
 
@@ -63,7 +67,9 @@ sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
 ```
 
 - **`--json`.** The gate's document, with one more key, `sandbox: { image, digest, network }`.
-- **Paths.** `/work` and `/project` in the report are written as the project's path on your machine.
+- **Paths.** The container's paths are written as the project's and the task file's on your machine. Their
+  names are random in each run, so a route such as `/project/:id` is left as it is, and a finding has the
+  same ID as outside the sandbox.
 - **Control characters.** Control characters from the container are shown as `\xNN`, so a file name or
   tool output can't move the cursor or rewrite what was printed.
 - **Exit codes.** The exit code is the gate's: 0, 1, 2 or 3. Any of these is exit 3, with a line starting
@@ -71,7 +77,7 @@ sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
   - Docker isn't installed or isn't running.
   - The image isn't there.
   - The container didn't start, was killed or ran out of memory.
-  - The run didn't finish in time.
+  - The run didn't finish in time, or was stopped.
   - The report couldn't be read.
 
   In the pre-commit hook that line blocks, as any could-not-run line does.
@@ -80,7 +86,7 @@ sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
 
 | `--network` | What works | What it costs |
 |---|---|---|
-| `none` (default) | Every check that reads the project: secrets, injection, authentication, IaC templates, Dockerfiles, manifests, syntax, and the tests and build when they need nothing from outside. | The dependency scan can't look anything up, so it's could-not-run (exit 3). So is `terraform init` for a root with providers, and the Go build for modules not in the project. |
+| `none` (default) | Every check that reads the project: secrets, injection, authentication, IaC templates, Dockerfiles, manifests, syntax, and the tests and build when they need nothing from outside. | The dependency scan can't look anything up, so it's could-not-run (exit 3). For a `package.json` with no lockfile, which blocks anyway, the finding says its dependencies weren't checked. So is `terraform init` for a root with providers, and the Go build for modules not in the project. |
 | `full` | The same verdicts as outside the sandbox. | Code the project runs (its tests, its build) can reach any host, your own network and `host.docker.internal` included, and send there whatever is in the container. The run says so when it starts. |
 
 ## Go
@@ -118,6 +124,9 @@ reminder to check.
 
 - **A container escape.** A bug in the kernel or the container runtime that gets out of the container
   reaches Docker's Linux VM. On Docker Desktop, that VM shares your home directory by default.
+- **The container's own time limit, against hostile code.** It's for a `wolfproof sandbox` that was killed.
+  It's the container's first process, which code in the container can't stop with a signal, but that code
+  runs as the same user. `docker ps` shows a container left running, as `wolfproof-sandbox-<random>`.
 - **The project's files.** They're still the untrusted input. The report quotes file names and tool
   output, escaped as above.
 - **Resources.** A run can use all of its allowance of CPU, memory, disk and, with `--network=full`,

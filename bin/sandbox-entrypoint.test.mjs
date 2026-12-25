@@ -8,6 +8,9 @@ import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
+// The image's `timeout` is GNU's. A machine without one (macOS) gets a stand-in that runs the command and
+// keeps no time, and the test that needs the time kept is skipped there.
+const HAS_TIMEOUT = spawnSync("timeout", ["--version"], { encoding: "utf8" }).status === 0;
 const ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "sandbox", "entrypoint.sh");
 
 function setup() {
@@ -25,13 +28,20 @@ function setup() {
     gate,
     `import { writeFileSync, readdirSync } from "fs";\n` +
       `const [dir, ...rest] = process.argv.slice(2);\n` +
-      `writeFileSync(${JSON.stringify(path.join(d, "seen.json"))}, JSON.stringify({ dir, rest, files: readdirSync(dir).sort(), sandbox: process.env.WOLFPROOF_SANDBOX ?? null }));\n` +
+      `writeFileSync(${JSON.stringify(path.join(d, "seen.json"))}, JSON.stringify({ dir, rest, files: readdirSync(dir).sort(), sandbox: process.env.WOLFPROOF_SANDBOX ?? null, own: Object.keys(process.env).filter((k) => /^(SANDBOX_|GATE$)/.test(k)) }));\n` +
       `writeFileSync(dir + "/written-by-a-check", "x");\n` +
-      `process.exit(Number(process.env.GATE_EXIT || 0));\n`
+      `if (process.env.GATE_HANGS) { process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); }\n` +
+      `else process.exit(Number(process.env.GATE_EXIT || 0));\n`
   );
+  const bin = path.join(d, "bin");
+  mkdirSync(bin);
+  // Says what it was asked, then hands over to the real one where there is one.
+  writeFileSync(path.join(bin, "timeout"), `#!/bin/sh\nprintf '%s\\n' "$*" > '${path.join(d, "timeout-args")}'\n${HAS_TIMEOUT ? 'PATH="$REAL_PATH" exec timeout "$@"' : 'shift 3; exec "$@"'}\n`);
+  chmodSync(path.join(bin, "timeout"), 0o755);
+  const PATH = `${bin}:${process.env.PATH}`;
   const run = (args, env = {}) =>
-    spawnSync("sh", [ENTRY, ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: path.join(d, "home"), WORK: work, GATE: gate, ...env } });
-  return { d, project, work, run, seen: () => JSON.parse(readFileSync(path.join(d, "seen.json"), "utf8")), done: () => rmSync(d, { recursive: true, force: true }) };
+    spawnSync("sh", [ENTRY, ...args], { encoding: "utf8", env: { PATH, REAL_PATH: process.env.PATH, HOME: path.join(d, "home"), SANDBOX_WORK: work, GATE: gate, ...env }, timeout: 60_000 });
+  return { d, project, work, bin, run, timeoutArgs: () => readFileSync(path.join(d, "timeout-args"), "utf8").trim(), gate, seen: () => JSON.parse(readFileSync(path.join(d, "seen.json"), "utf8")), done: () => rmSync(d, { recursive: true, force: true }) };
 }
 
 test("the project, .git and dotfiles included, is copied, and the gate runs on the copy with the arguments given", () => {
@@ -39,7 +49,7 @@ test("the project, .git and dotfiles included, is copied, and the gate runs on t
   try {
     const r = s.run([s.project, "/task/task.txt", "--json"]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(s.seen(), { dir: s.work, rest: ["/task/task.txt", "--json"], files: [".env.example", ".git", "app.py"], sandbox: "1" });
+    assert.deepEqual(s.seen(), { dir: s.work, rest: ["/task/task.txt", "--json"], files: [".env.example", ".git", "app.py"], sandbox: "1", own: [] }, "and not the entrypoint's own settings");
     assert.equal(readFileSync(path.join(s.work, ".git", "HEAD"), "utf8"), "ref: refs/heads/main\n");
     assert.ok(!existsSync(path.join(s.project, "written-by-a-check")), "what a check writes goes to the copy");
     assert.ok(existsSync(path.join(s.d, "home")), "HOME is made");
@@ -57,24 +67,54 @@ test("the gate's exit is the entrypoint's", () => {
   }
 });
 
-test("no project, or one that cannot be copied, is exit 96, none of the gate's codes, and the gate does not run", () => {
+test("the gate has the time it is given, or a little over an hour, and is killed at the end of it", () => {
+  const s = setup();
+  try {
+    s.run([s.project, "--json"], { SANDBOX_LIMIT_S: "62" });
+    assert.equal(s.timeoutArgs(), `-s KILL 62 node ${s.gate} ${s.work} --json`);
+    s.run([s.project]);
+    assert.equal(s.timeoutArgs(), `-s KILL 3660 node ${s.gate} ${s.work}`);
+  } finally {
+    s.done();
+  }
+});
+
+test("a gate still running at the limit, SIGTERM ignored, is ended, with none of the gate's codes", { skip: !HAS_TIMEOUT && "no GNU timeout on this machine" }, () => {
+  const s = setup();
+  try {
+    const r = s.run([s.project], { SANDBOX_LIMIT_S: "2", GATE_HANGS: "1" });
+    assert.ok(existsSync(path.join(s.d, "seen.json")), "the gate had started");
+    // GNU timeout kills its own group with the gate; as a container's first process it exits 137 instead.
+    assert.ok(r.status === 137 || r.signal === "SIGKILL", `${r.status} ${r.signal}`);
+  } finally {
+    s.done();
+  }
+});
+
+test("no project is exit 96, none of the gate's codes, and the gate does not run", () => {
   const s = setup();
   try {
     const none = s.run([]);
     assert.equal(none.status, 96);
     assert.match(none.stderr, /^sandbox: the entrypoint was given no project$/m);
-    const unread = path.join(s.project, "secret");
+    assert.ok(!existsSync(path.join(s.d, "seen.json")));
+  } finally {
+    s.done();
+  }
+});
+
+test("a project that cannot be copied whole is exit 96, and the gate does not run", { skip: process.getuid?.() === 0 && "root can read every file, so the copy succeeds" }, () => {
+  const s = setup();
+  const unread = path.join(s.project, "secret");
+  try {
     writeFileSync(unread, "x");
     chmodSync(unread, 0o000);
     const r = s.run([s.project]);
-    // As root every file is readable, and the copy succeeds: nothing to test there.
-    if (process.getuid?.() !== 0) {
-      assert.equal(r.status, 96);
-      assert.match(r.stderr, /^sandbox: copying the project into the container failed: .*secret/m);
-      assert.ok(!existsSync(path.join(s.d, "seen.json")), "the gate did not run on a partial copy");
-    }
-    chmodSync(unread, 0o600);
+    assert.equal(r.status, 96);
+    assert.match(r.stderr, /^sandbox: copying the project into the container failed: .*secret/m);
+    assert.ok(!existsSync(path.join(s.d, "seen.json")), "the gate did not run on a partial copy");
   } finally {
+    chmodSync(unread, 0o600);
     s.done();
   }
 });
@@ -85,12 +125,10 @@ test("no project, or one that cannot be copied, is exit 96, none of the gate's c
 test("each entry is copied on its own, so the work directory's own times are never set", () => {
   const s = setup();
   try {
-    const bin = path.join(s.d, "bin");
-    mkdirSync(bin);
     const calls = path.join(s.d, "cp-calls");
-    writeFileSync(path.join(bin, "cp"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec /bin/cp "$@"\n`);
-    chmodSync(path.join(bin, "cp"), 0o755);
-    const r = s.run([s.project], { PATH: `${bin}:${process.env.PATH}` });
+    writeFileSync(path.join(s.bin, "cp"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec /bin/cp "$@"\n`);
+    chmodSync(path.join(s.bin, "cp"), 0o755);
+    const r = s.run([s.project]);
     assert.equal(r.status, 0, r.stderr);
     const made = readFileSync(calls, "utf8");
     assert.doesNotMatch(made, /\/\.( |$)/m, made);

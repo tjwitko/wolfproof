@@ -2420,7 +2420,7 @@ project mounted read-only and judged in a copy, no network unless `--network=ful
 no Docker socket, a non-root user with no capabilities, and memory, CPU, processes and time capped. It
 never builds or pulls the image: a missing one is exit 3 with the command that builds it. The exit code
 is the gate's; a container that did not start, was killed, or ran out of time is exit 3 with a line
-starting `sandbox:`. With no network the dependency scan, `terraform init` for a root with providers,
+starting `sandbox:`. Ctrl-C and SIGTERM stop the container with the command. With no network the dependency scan, `terraform init` for a root with providers,
 and the Go build for modules not in the project are could-not-run. Inside the image the Go build uses
 the image's Go (`WOLFPROOF_SANDBOX=1`); a `go.mod` asking for a newer one is could-not-run, naming
 both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
