@@ -1344,6 +1344,33 @@ Plus in-process validators: `build_check`, `tests`, `immutability`, `authenticat
 `artifact_presence`, `dockerfile`, `sast`, `code_quality`, `artifact_census`, `uncommitted_work`;
 `trivy` when an image is named; and `codeql` when asked for.
 
+## What runs the project's code
+
+Most checks read the project's files. These run its code, or code it chooses, as part of what they
+check:
+
+- **The tests**, when the task file asks for tests: the project's own suite, through its runner
+  (`node --test`, pytest, `go test`, the runner in `node_modules/.bin` such as jest or mocha,
+  Maven, Gradle, `dotnet test`, cargo, PHPUnit, or `bundle exec`). The gate runs no command the
+  project defines, such as `./gradlew`, rake or an npm script, but a test suite is the project's code.
+- **CodeQL**, when you turn it on (`codeql: true`, `--codeql`): for Go, Swift, and Java with
+  Kotlin, CodeQL's autobuild runs the project's build, which means Gradle or Maven (the project's
+  wrapper included), `xcodebuild` with its build phases, or `go build`.
+- **Terraform**: terraform-guard runs `terraform init`, `validate` and `plan` in each root.
+  `init` downloads the providers and modules the configuration names, from wherever it names them.
+  `validate` and `plan` run those providers, and `plan` reads every data source, so a
+  `data "external"` block runs the program it names. The plan runs with the gate's environment, so
+  cloud credentials there, or in `~/.aws`, reach those providers.
+- **Go**: `go mod tidy` and `go build` in a `golang` container with network, the project mounted
+  read-only. This compiles the project without running it, and fetches the modules `go.mod` names.
+
+So treat a run of wolfproof on a project as running that project's code. Run it on a project you did
+not write only where that code can do no harm: in CI, on a runner that holds no secrets you care
+about, not on your own machine, where your files, your keychain, a `gh` token and SSH keys are
+within its reach. On GitHub, a workflow triggered by `pull_request` gives a pull request from a
+fork no secrets and a read-only token; `pull_request_target` runs with the base repository's
+secrets, and is not the place to run it.
+
 ## What it does not check
 
 Listed so that a clean verdict is read for what it is.

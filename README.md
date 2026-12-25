@@ -63,6 +63,9 @@ non-interactive shell, installs whatever it finds without asking.
 
 To track `main` instead of a release, drop the `#v1.25.1`. `main` moves.
 
+**On a project you did not write, run it in CI, not on your machine.** Some checks run the project's
+code: [on a project you did not write](#on-a-project-you-did-not-write).
+
 ---
 
 ## What you get
@@ -324,6 +327,15 @@ common thing still blocking the rest (22).
 
 → [Known findings](docs/configuration.md#known-findings)
 
+### On a project you did not write
+
+Some checks run the project's code, or code it chooses: its tests (when the task file asks for
+tests), CodeQL's autobuild (when you turn CodeQL on), and Terraform's providers and `data "external"`
+programs (terraform-guard plans each root). Treat a run as running the project's code. Run wolfproof on a project you did not write in CI,
+on a runner with no secrets you care about, not on your own machine.
+
+→ [What runs the project's code](docs/checks.md#what-runs-the-projects-code)
+
 ---
 
 ## What it checks
@@ -436,6 +448,8 @@ So that a clean verdict is read for what it is:
   npm, Python and Go; another ecosystem's manifest, or a `yarn.lock`, `pnpm-lock.yaml` or
   `setup.py`, is named above the verdict as not checked by it.
 - **Requirements nobody stated.**
+- **Protection from the project it checks.** Some checks run the project's code
+  ([which](docs/checks.md#what-runs-the-projects-code)). Run it on a project you did not write in CI.
 
 → [What it checks, in full](docs/checks.md): languages and frameworks, the four controls, how the
 injection rules are calibrated, and every known blind spot.
