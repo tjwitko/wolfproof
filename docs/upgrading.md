@@ -2425,6 +2425,33 @@ and the Go build for modules not in the project are could-not-run. Inside the im
 the image's Go (`WOLFPROOF_SANDBOX=1`); a `go.mod` asking for a newer one is could-not-run, naming
 both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
 
+**After v1.25.1: the agent loop's file tools stay out of git's own directory, and a commit runs
+under the hook the run began with.** `write_file` and `delete_file` refuse a path inside a `.git`
+directory, at any depth and in any case, by the name given or where a symbolic link leads (a link to a
+nested repository's `.git` included), and one inside the repository's git directory wherever a
+`.git` file points. `write_file`, `delete_file` and `read_file` refuse a path that a symbolic link
+leads out of the project. The refusals of a suppression file (`.gitleaksignore` and the others), of
+`node_modules` and of a control the configuration names now read where a path really leads, and in any
+case, as well as the name given, so a link in the project to one of them is refused. `git_commit` commits with the `core.hooksPath` in effect when the tools
+were set up, the one the loop set or the repository's own, passed on git's command line; with neither,
+the repository's own hooks directory (`.git/hooks`). When that
+directory is inside the project (husky, or the user's own), `write_file` and `delete_file` refuse the files
+in it; when it is the project's top directory, the hook names there; when it is husky's
+`.husky/_`, also the hooks its stubs run, such as `.husky/pre-commit`. `write_file` now writes a new
+file and renames it over the old one, keeping its mode, so a hard link in the project is replaced
+rather than written through; a file it may not write (read-only) is refused, as before. If the
+setting changed during the run, it is set back, and the commit's output says so; when it cannot be
+(git's configuration is locked, or a file it includes sets the value again), the output says that
+instead, and the commit still runs under the hook. A repository made
+during the run commits under the loop's hook. `git_commit` also runs git as the gate's own git
+commands run, with each setting that names a command for git to run (a filter, `core.fsmonitor`)
+taken from your own configuration and not the repository's, read again at each commit. That covers
+the checked-out submodules too, including one whose git directory is a directory of the project, and
+the git commands the commit hook runs. Git LFS's standard commands still run. A filter the
+repository's configuration marks as required stops `git add`, and the output names it and says that
+nothing was committed. Nothing changes for the gate run on its own, or for
+`wolfproof init`.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
