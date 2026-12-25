@@ -74,6 +74,28 @@ call made.
 infrastructure. `local-delegate` is never exposed either: a local model delegating to a local model
 is circular.
 
+### What the model cannot change
+
+A check the model can edit is not a check, so the file tools refuse the files that decide what is
+checked, and say why in the answer the model gets. `write_file` and `delete_file` refuse:
+
+- the task file, which holds the requirements the work is judged against;
+- the files that silence a finding or point a control elsewhere: `.wolfproof.json`,
+  `.wolfproof-reviewed.json`, `.wolfproof-known.json`, `.gitleaksignore`, `.gitleaks.toml`,
+  `.tfguard-fixture` and `.identity-exception`;
+- the controls themselves: `node_modules`, and any file `.wolfproof.json` names as a control;
+- git's own directory, and the hooks the commit runs when they are inside the project.
+
+Each is read by the name given and by where a link leads. `write_file` also refuses content that holds
+a hardcoded credential, or that the credential scan could not read.
+
+`git_commit` runs the hook the run began with. If `core.hooksPath` was changed during the run, it is set
+back and the model is told. If a refusal is wrong, the model is asked to say so in its final message and
+leave the change to a person.
+
+This covers the tools of this loop. Another coding agent has its own tools, and can edit any file it can
+reach; there, a required check in CI is what the agent cannot change.
+
 `build_check` detects the language from the files actually present rather than being configured,
 because which language the model picks is not under your control — three runs of the same prompt
 produced Node, Python and Go. For Python it runs two passes: `py_compile` for syntax, then `ruff`'s

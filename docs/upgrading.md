@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.25.1
+wolfproof 1.25.2
   terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.25.1
-- uses: tjwitko/wolfproof@v1.25.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.25.2
+- uses: tjwitko/wolfproof@v1.25.2
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.25.1
+npm install --save-dev github:tjwitko/wolfproof#v1.25.2
 ```
 
 ## 3. Refresh what setup wrote
@@ -2371,9 +2371,9 @@ other refusal from terraform-guard. The patterns that class this line and CodeQL
 missing query suite as a part of this machine now match the gate's own lines exactly. A root whose
 name holds "): " cannot be told apart from the rest of the line, and its line blocks in the hook.
 
-### After v1.25.1
+### In v1.25.2
 
-**After v1.25.1: the gate runs its tool probes, its Python syntax check and git from outside the
+**In v1.25.2: the gate runs its tool probes, its Python syntax check and git from outside the
 project's control, and passes checkov only the settings that choose what it reports.**
 
 - The tool versions in `--json` and `--version`, and the Python syntax check, come from tools
@@ -2414,18 +2414,7 @@ project's control, and passes checkov only the settings that choose what it repo
   With no checkov on PATH the file is not read, and each scan says checkov is not installed, as
   before.
 
-**After v1.25.1: `wolfproof sandbox` runs the gate in a container.** `wolfproof sandbox
-<project-dir> [task-file]` runs the same gate in a container built from `sandbox/Dockerfile`: the
-project mounted read-only and judged in a copy, no network unless `--network=full`, no home directory,
-no Docker socket, a non-root user with no capabilities, and memory, CPU, processes and time capped. It
-never builds or pulls the image: a missing one is exit 3 with the command that builds it. The exit code
-is the gate's; a container that did not start, was killed, or ran out of time is exit 3 with a line
-starting `sandbox:`. Ctrl-C and SIGTERM stop the container with the command. With no network the
-dependency scan, `terraform init` for a root with providers, and the Go build for modules not in the project are could-not-run. Inside the image the Go build uses
-the image's Go (`WOLFPROOF_SANDBOX=1`); a `go.mod` asking for a newer one is could-not-run, naming
-both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
-
-**After v1.25.1: the agent loop's file tools stay out of git's own directory, and a commit runs
+**In v1.25.2: the agent loop's file tools stay out of git's own directory, and a commit runs
 under the hook the run began with.** `write_file` and `delete_file` refuse a path inside a `.git`
 directory, at any depth and in any case, by the name given or where a symbolic link leads (a link to a
 nested repository's `.git` included), and one inside the repository's git directory wherever a
@@ -2451,6 +2440,19 @@ the git commands the commit hook runs. Git LFS's standard commands still run. A 
 repository's configuration marks as required stops `git add`, and the output names it and says that
 nothing was committed. Nothing changes for the gate run on its own, or for
 `wolfproof init`.
+
+### After v1.25.2
+
+**After v1.25.2: `wolfproof sandbox` runs the gate in a container.** `wolfproof sandbox
+<project-dir> [task-file]` runs the same gate in a container built from `sandbox/Dockerfile`: the
+project mounted read-only and judged in a copy, no network unless `--network=full`, no home directory,
+no Docker socket, a non-root user with no capabilities, and memory, CPU, processes and time capped. It
+never builds or pulls the image: a missing one is exit 3 with the command that builds it. The exit code
+is the gate's; a container that did not start, was killed, or ran out of time is exit 3 with a line
+starting `sandbox:`. Ctrl-C and SIGTERM stop the container with the command. With no network the
+dependency scan, `terraform init` for a root with providers, and the Go build for modules not in the project are could-not-run. Inside the image the Go build uses
+the image's Go (`WOLFPROOF_SANDBOX=1`); a `go.mod` asking for a newer one is could-not-run, naming
+both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
 
 ## Keeping current
 

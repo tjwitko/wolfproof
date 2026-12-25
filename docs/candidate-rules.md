@@ -3446,6 +3446,60 @@ lost.
 **Fixed:** each such file and directory is named with the error in a could-not-run line, and the run
 exits 3. The other files are still analysed.
 
+### 63. The gate started its tools where the project could change what they ran — fixed in v1.25.2
+
+The gate asks each tool for its version, and checks Python syntax, by starting `python3 -m …`. It
+started them in the directory the gate was run from, which for the hook and in CI is the project.
+Python looks for a module there first, so a `pytest.py` or `py_compile.py` at the top of the project
+ran in place of the tool. checkov read a `.checkov.yaml` from the same directory, and
+`external-checks-dir` in it names Python for checkov to load. git takes the commands for some of its
+work from the repository's own configuration: `core.fsmonitor` and filter drivers, on the gate's
+`git status` and its comparison with the base, and `core.sshCommand` and the like on factory mode's
+fetch of the base. A clone does not carry that configuration; a working copy delivered whole does.
+
+The code ran as the user who ran the gate, in checks that say they only read. That it could turn
+a blocked run clean was not shown.
+
+**Measured** on v1.25.1: a project whose `pytest.py` writes a file outside the project, gated in default
+mode from its own directory with a task that asks for no tests, exits 0 and the file is there. Gated
+from another directory, it is not.
+
+**Fixed:** the probes and the syntax check start at the root of the file system, given absolute paths.
+git's settings that name a command come from the user's own configuration, for the repository and each
+checked-out submodule. checkov is started only when every setting in the project's file chooses what it
+reports. Where one of those cannot hold, the run says so. The checks that run the project's code on
+purpose are unchanged, and are listed in [What runs the project's code](checks.md#what-runs-the-projects-code).
+
+### 64. The agent loop's file tools could change which hook its commits ran — fixed in v1.25.2
+
+`write_file` refused a path outside the project, and `.git/config` is inside it. A model could set
+`core.hooksPath` there to a directory of its own, or rewrite the hook where the hooks directory is part
+of the project, as husky's is. `git_commit` left a `core.hooksPath` that was already set alone, so the
+commit landed without the check. This is the agent loop only: the gate run on its own, in CI or by
+another agent, has no such tool.
+
+**Measured** on v1.25.1, with a commit hook that refuses everything: `git_commit` is refused, and after
+one `write_file` to `.git/config` the same call commits.
+
+**Fixed:** `write_file` and `delete_file` refuse git's own directory, by the name given and where a link
+leads, and the files of a hooks directory inside the project. `git_commit` runs the hook the run began
+with, whatever the setting says by then, sets the setting back, and says in its output that it had been
+changed. It also runs git without the commands the repository's configuration names.
+
+### 65. The agent loop's refusals read the name of a file and not where it led — fixed in v1.25.2
+
+`write_file` refuses the files that silence a check (`.gitleaksignore`, `.wolfproof-reviewed.json` and
+the others), a control the configuration names, and `node_modules`. It compared the path it was given. A
+symbolic link already in the project, with an ordinary name and one of those behind it, was written
+through. The loop has no tool that makes a link, so the project had to hold one.
+
+**Measured** on v1.25.1: with `notes.txt` a link to `.gitleaksignore`, writing `notes.txt` changes
+`.gitleaksignore`. A link to a package in `node_modules` gave the same result.
+
+**Fixed:** each refusal reads the path given and the file it leads to, and ignores case, since on some
+file systems `.GITLEAKSIGNORE` is the same file. A new file replaces the old one by rename, so a hard link
+is replaced and not written through.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
