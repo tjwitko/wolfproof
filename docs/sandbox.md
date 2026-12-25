@@ -131,8 +131,13 @@ versions. Pinning them made them visible to the scan; it did not add them.
 
 **When a fix ships,** move the pin: run the command at the top of the lock file, with the new tool
 version if the fix needs one, and rebuild. The gate then says which snapshot entries match no finding.
-Run `wolfproof known .` again, which removes them, and check that it captured nothing new. The weekly run of the sandbox workflow is the
-reminder to check.
+Run `wolfproof known .` again, which removes them, and check that it captured nothing new.
+
+**The weekly run of the sandbox workflow asks PyPI whether each reason in the table still stands**
+(`node scripts/check-held-advisories.mjs`): that semgrep's newest release still requires exactly that
+`mcp`, and that `ecdsa` and `orjson` are still at their newest. It fails, saying what to do, when one
+doesn't, and when PyPI can't be asked. It doesn't run for pull requests. It doesn't look at an advisory
+itself, so one that is withdrawn, or found not to matter here, is not something it reports.
 
 ## What it doesn't protect against
 

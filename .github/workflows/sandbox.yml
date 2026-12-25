@@ -31,9 +31,7 @@ on:
       - "lib/corpus-records.mjs"
       - "corpus/**"
       - ".github/workflows/sandbox.yml"
-  # Weekly, also as the reminder that .wolfproof-known.json holds advisories in sandbox/requirements/
-  # that had no fix when it was made: when one ships, move the pin and run wolfproof known again
-  # (docs/sandbox.md, "Known advisories in the image's Python packages").
+  # Weekly, which is also when the held-advisories job below asks whether they still have to be held.
   schedule:
     - cron: "41 6 * * 1"
   workflow_dispatch:
@@ -42,6 +40,20 @@ permissions:
   contents: read
 
 jobs:
+  # .wolfproof-known.json holds advisories in sandbox/requirements/ that no pin could avoid when it was
+  # made. This fails when one may have become avoidable, or when PyPI could not be asked. What it says
+  # changes with PyPI and not with a commit, so it never runs for a pull request or a push.
+  held-advisories:
+    name: whether each held advisory still has to be
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-held-advisories.mjs
   verdicts:
     name: the sandbox's verdicts, against the gate's
     runs-on: ubuntu-latest
