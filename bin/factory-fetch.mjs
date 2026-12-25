@@ -22,24 +22,36 @@
 // (commitRange) and reports the scan as could not run when they are not, so a fetch that fails, or
 // a change longer than 1550 commits, is exit 3 and never a pass. Always exits 0.
 import { spawnSync } from "child_process";
+import { gitEnv, rereadGitSettings } from "../lib/git-guard.mjs";
 import { fileURLToPath } from "url";
 import { realpathSync } from "fs";
 
 import { commitRange } from "../lib/factory-commits.mjs";
 
 export const DEEPEN = [50, 250, 1250];
+// Each fetch, after which it is stopped and counted as failed. A fetch waiting on a remote that
+// does not answer would otherwise hold the step until the job's own limit.
+export const FETCH_TIMEOUT_MS = 10 * 60_000;
 
 /** @returns {{ base: string | null, fetched: string[], commits: number | null, complete: boolean, why?: string }} */
-export function fetchForFactory(projectDir, base, { deepen = DEEPEN } = {}) {
-  const git = (...args) => spawnSync("git", ["-C", projectDir, ...args], { encoding: "utf8" });
+export function fetchForFactory(projectDir, base, { deepen = DEEPEN, timeout = FETCH_TIMEOUT_MS } = {}) {
+  rereadGitSettings();
+  const env = { ...gitEnv(projectDir), GIT_TERMINAL_PROMPT: "0" };
+  const git = (args, ms = 60_000) => spawnSync("git", ["-C", projectDir, ...args], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: ms });
   const resolve = (ref) => {
-    const r = git("rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
+    const r = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
     return r.status === 0 ? r.stdout.trim() : null;
   };
   const fetched = [];
+  let timedOut = null;
   const fetch = (...args) => {
     fetched.push(args.join(" "));
-    return git("fetch", "--no-tags", "--quiet", ...args).status === 0;
+    // git-upload-pack by name: remote.<name>.uploadpack can be given more than once, and git takes the
+    // repository's first (lib/git-guard.mjs). No submodules: the gate compares this repository's
+    // commits, and a fetch into a submodule would be git working under the submodule's settings.
+    const r = git(["fetch", "--no-tags", "--quiet", "--no-recurse-submodules", "--upload-pack=git-upload-pack", ...args], timeout);
+    if (r.error?.code === "ETIMEDOUT") timedOut ??= `git fetch ${args.join(" ").replace(/ [0-9a-f]{40,}/g, " <sha>")} was stopped after ${Math.round(timeout / 1000)} s`;
+    return r.status === 0;
   };
   if (!resolve(base)) {
     if (/[~^]/.test(base)) fetch("--deepen=1", "origin");
@@ -47,14 +59,15 @@ export function fetchForFactory(projectDir, base, { deepen = DEEPEN } = {}) {
   }
   const sha = resolve(base);
   const head = resolve("HEAD");
-  if (!sha || !head) return { base: sha, fetched, commits: null, complete: false, why: sha ? "HEAD names no commit" : `the base ${base} is not in the checkout` };
+  const stopped = () => (timedOut ? ` (${timedOut})` : "");
+  if (!sha || !head) return { base: sha, fetched, commits: null, complete: false, why: sha ? "HEAD names no commit" : `the base ${base} is not in the checkout${stopped()}` };
   let range = commitRange(projectDir, sha);
   for (const n of deepen) {
     if (!range.incomplete) break;
     if (!fetch(`--deepen=${n}`, "origin", head, sha)) break;
     range = commitRange(projectDir, sha);
   }
-  return { base: sha, fetched, commits: range.commits ? range.commits.length : null, complete: !range.error, ...(range.error ? { why: range.error } : {}) };
+  return { base: sha, fetched, commits: range.commits ? range.commits.length : null, complete: !range.error, ...(range.error ? { why: `${range.error}${stopped()}` } : {}) };
 }
 
 const isEntry = (() => {
