@@ -105,6 +105,10 @@ test("no project is exit 96, none of the gate's codes, and the gate does not run
 
 test("many files that cannot be copied: the first is named whole, with how many more", { skip: process.getuid?.() === 0 && "root can read every file, so the copy succeeds" }, () => {
   const s = setup();
+  // Which the copy meets first is the file system's order, so it is asked of cp itself.
+  const cp = `#!/bin/sh\n/bin/cp "$@" 2> '${s.d}/cp-said'; e=$?; cat '${s.d}/cp-said' >&2; exit $e\n`;
+  writeFileSync(path.join(s.bin, "cp"), cp);
+  chmodSync(path.join(s.bin, "cp"), 0o755);
   const names = Array.from({ length: 30 }, (_, i) => path.join(s.project, `secret-${i}-${"x".repeat(60)}`));
   try {
     for (const n of names) {
@@ -115,6 +119,8 @@ test("many files that cannot be copied: the first is named whole, with how many 
     assert.equal(r.status, 96);
     assert.equal(r.stderr.trim().split("\n").length, 1);
     assert.match(r.stderr, /^sandbox: copying the project into the container failed: \(and 29 more\) cp: .*secret-\d+-x{60}.*Permission denied$/m);
+    const first = readFileSync(path.join(s.d, "cp-said"), "utf8").split("\n")[0];
+    assert.ok(r.stderr.includes(first), `${first} | ${r.stderr}`);
   } finally {
     for (const n of names) chmodSync(n, 0o600);
     s.done();

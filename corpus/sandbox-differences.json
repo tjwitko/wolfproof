@@ -16,66 +16,66 @@
         "exit 1 -> 3",
         "finding check_dependencies 2 -> 0",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku": [
         "exit 1 -> 3",
         "finding check_dependencies 2 -> 1",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku-12": [
         "exit 1 -> 3",
         "finding check_dependencies 4 -> 0",
         "finding terraform_plan 1 -> 0",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/kubernetes from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku-2": [
         "exit 1 -> 3",
         "finding check_dependencies 11 -> 0",
         "finding terraform_plan 1 -> 0",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku-3": [
         "exit 1 -> 3",
         "finding check_dependencies 2 -> 0",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku-4": [
         "exit 1 -> 3",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku-6": [
         "exit 1 -> 3",
         "finding check_dependencies 3 -> 0",
         "could not run + build_check: Go modules could not be downloaded, so whether the project compiles is unknown — main.go:16:2: github.com/jackc/pgx/v5@v5.5.2: Get \"https://proxy.golang.org/github.com/jackc/pgx/v5/@v/v5.5.2.zip\": <no connection>",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku-7": [
         "exit 1 -> 3",
         "could not run + build_check: Go modules could not be downloaded, so whether the project compiles is unknown — main.go:17:2: github.com/aws/aws-sdk-go-v2/config@v1.26.0: Get \"https://proxy.golang.org/github.com/aws/aws-sdk-go-v2/config/@v/v1.26.0.zip\": <no connection>",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(.): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(.): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-haiku-8": [
         "exit 1 -> 3",
         "could not run + build_check: Go modules could not be downloaded, so whether the project compiles is unknown — internal/storage/store.go:11:2: github.com/aws/aws-sdk-go-v2@v1.24.0: Get \"https://proxy.golang.org/github.com/aws/aws-sdk-go-v2/@v/v1.24.0.zip\": <no connection>",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-sonnet-2": [
         "exit 0 -> 3",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ],
       "webhook-sonnet-3": [
         "exit 1 -> 3",
         "finding check_dependencies 2 -> 0",
         "could not run + check_dependencies: dep-audit could not scan — osv-scanner did not produce a result (exit 127). No dependency was checked.",
-        "could not run + terraform_plan(terraform): terraform init could not fetch provider hashicorp/aws from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
+        "could not run + terraform_plan(terraform): terraform init could not fetch provider <one of them> from registry.terraform.io: the host could not be reached from this machine, so no plan-based Terraform rule ran against this configuration. This is not a defect in the configuration. Run where registry.terraform.io can be reached (on the network it is on, through the VPN or the proxy, with HTTPS_PROXY set if one is needed), and run again."
       ]
     }
   }
