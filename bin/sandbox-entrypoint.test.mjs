@@ -8,7 +8,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 
-// The image's `timeout` is GNU's. A machine without one (macOS) gets a stand-in that runs the command and
+// A machine without one (macOS) gets a stand-in that runs the command and
 // keeps no time, and the test that needs the time kept is skipped there.
 const HAS_TIMEOUT = spawnSync("timeout", ["--version"], { encoding: "utf8" }).status === 0;
 const ENTRY = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "sandbox", "entrypoint.sh");
@@ -79,13 +79,14 @@ test("the gate has the time it is given, or a little over an hour, and is killed
   }
 });
 
-test("a gate still running at the limit, SIGTERM ignored, is ended, with none of the gate's codes", { skip: !HAS_TIMEOUT && "no GNU timeout on this machine" }, () => {
+test("a gate still running at the limit, SIGTERM ignored, is ended, with none of the gate's codes", { skip: !HAS_TIMEOUT && "no timeout on this machine" }, () => {
   const s = setup();
   try {
     const r = s.run([s.project], { SANDBOX_LIMIT_S: "2", GATE_HANGS: "1" });
     assert.ok(existsSync(path.join(s.d, "seen.json")), "the gate had started");
-    // GNU timeout kills its own group with the gate; as a container's first process it exits 137 instead.
-    assert.ok(r.status === 137 || r.signal === "SIGKILL", `${r.status} ${r.signal}`);
+    assert.equal(r.error, undefined, "it ended by itself");
+    // 137 from the image's timeout, 124 from another, or killed with the gate's own group.
+    assert.ok(r.signal === "SIGKILL" || r.status > 3, `${r.status} ${r.signal}`);
   } finally {
     s.done();
   }
