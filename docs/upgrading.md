@@ -2431,7 +2431,13 @@ rather than written through. If the
 setting changed during the run, it is set back, and the commit's output says so; when it cannot be
 (git's configuration is locked, or a file it includes sets the value again), the output says that
 instead, and the commit still runs under the hook. A repository made
-during the run commits under the loop's hook. Nothing changes for the gate run on its own, or for
+during the run commits under the loop's hook. `git_commit` also runs git as the gate's own git
+commands run, with each setting that names a command for git to run (a filter, `core.fsmonitor`)
+taken from your own configuration and not the repository's, read again at each commit. That covers
+the checked-out submodules too, including one whose git directory is a directory of the project, and
+the git commands the commit hook runs. Git LFS's standard commands still run. A filter the
+repository's configuration marks as required stops `git add`, and the output names it and says that
+nothing was committed. Nothing changes for the gate run on its own, or for
 `wolfproof init`.
 
 ## Keeping current
