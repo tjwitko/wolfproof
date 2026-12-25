@@ -446,6 +446,20 @@ test("stopContainer: when docker run has ended by itself, no container is none t
   }
 });
 
+test("stopContainer: docker run ending while docker is being asked, its container just created, is asked about once more", async () => {
+  const f = fake();
+  const run = spawn("sh", ["-c", 'while [ ! -e "$0/asked" ]; do sleep 0.05; done; exit 0', f.d], { detached: true, stdio: "ignore" });
+  try {
+    // The first answer is "none", and by the time it comes docker run has ended.
+    writeFileSync(path.join(f.bin, "docker"), `#!/bin/sh\necho "$*" >> '${f.d}/removed'\n[ -e '${f.d}/asked' ] && { echo "$3"; exit 0; }\n: > '${f.d}/asked'\nwhile kill -0 ${run.pid} 2>/dev/null && ! grep -q '^State:.Z' /proc/${run.pid}/status 2>/dev/null; do sleep 0.05; done\nsleep 0.3\nexit 0\n`);
+    assert.equal(await stopContainer(run, "x", { PATH: `${f.bin}:/usr/bin:/bin` }), null);
+    assert.deepEqual(f.removed(), ["rm -f x", "rm -f x"]);
+  } finally {
+    if (alive(run.pid)) process.kill(-run.pid, "SIGKILL");
+    f.done();
+  }
+});
+
 test("a container that will not go is named in the report, with the command that removes it", async () => {
   const f = fake({ mode: "hang", rm: ["permission denied"] });
   try {
