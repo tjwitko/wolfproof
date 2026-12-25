@@ -46,14 +46,20 @@ function fixture() {
 
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1", PATH: `${bin}:${process.env.PATH}` };
   for (const k of ["GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "GIT_DIR", "GIT_WORK_TREE", "CI", "GITHUB_ACTIONS"]) delete env[k];
-  const touch = () => {
-    const later = new Date(Date.now() + 86_400_000);
-    utimesSync(path.join(proj, "notes.txt"), later, later);
+  const clear = () => {
     rmSync(marks, { recursive: true, force: true });
     mkdirSync(marks);
   };
+  const touch = () => {
+    const later = new Date(Date.now() + 86_400_000);
+    utimesSync(path.join(proj, "notes.txt"), later, later);
+    clear();
+  };
   const cli = (...args) => {
-    touch();
+    if (args[0] === "--untouched") {
+      args.shift();
+      clear();
+    } else touch();
     const r = spawnSync(process.execPath, [CLI, ".", ...args, "--json"], { cwd: proj, encoding: "utf8", env, timeout: 300_000, maxBuffer: 1 << 26 });
     let doc = null;
     try {
@@ -98,24 +104,55 @@ test("the fixture is live: git status runs the required filter, and stops withou
   }
 });
 
-test("a required filter the gate does not run: uncommitted work is not checked, and says why, in both modes", () => {
+test("a required filter the gate does not run: uncommitted work could not be checked, exit 3 in both modes", () => {
   const f = fixture();
   try {
-    const plain = f.cli();
-    assert.deepEqual(f.ran(), []);
-    const said = lines(plain);
-    assert.ok(!said.some((l) => /uncommitted work: could not determine/.test(l)), said.join("\n"));
-    const note = said.find((l) => l.startsWith('uncommitted work: not checked, because git needs the filter "crypt" (filter.crypt.required)'));
-    assert.ok(note, said.join("\n"));
-    assert.match(note, /A filter\.crypt command in your own \(global\) git configuration is the one the gate uses\.$/);
-    assert.notEqual(plain.exitCode, 3, "a note in the default mode");
+    for (const args of [[], ["--factory", `--base=${f.base}`]]) {
+      const doc = f.cli(...args);
+      assert.deepEqual(f.ran(), [], args.join(" "));
+      assert.ok(!lines(doc).some((l) => /uncommitted work: could not determine/.test(l)), lines(doc).join("\n"));
+      const line = (doc.couldNotRun || []).find((l) => l.startsWith('uncommitted work: not checked, because git needs the filter "crypt" (filter.crypt.required)'));
+      assert.ok(line, JSON.stringify(doc.couldNotRun));
+      assert.match(line, /A filter\.crypt command in your own \(global\) git configuration is the one the gate uses\.$/);
+      assert.equal(doc.exitCode, 3, args.join(" "));
+      // The base's tree is written out through the same filter, and that says why it stopped as well.
+      if (args.length) assert.ok(lines(doc).some((l) => /git archive of [0-9a-f]+ failed: .*smudge filter crypt failed — git needs the filter "crypt"/.test(l)), lines(doc).join("\n"));
+    }
+  } finally {
+    f.done();
+  }
+});
 
-    const factory = f.cli("--factory", `--base=${f.base}`);
+test("work that is not committed, beside a required filter, is never a pass: a project's own configuration cannot turn the block into exit 0", () => {
+  const f = fixture();
+  try {
+    writeFileSync(path.join(f.proj, "README.md"), "changed and not committed\n");
+    writeFileSync(path.join(f.proj, "new.md"), "new and not committed\n");
+    const doc = f.cli();
     assert.deepEqual(f.ran(), []);
-    assert.equal(classified(factory)["uncommitted-work-filter-not-run"], "could-not-run");
-    // The base's tree is written out through the same filter, and that says why it stopped as well.
-    assert.ok(lines(factory).some((l) => /git archive of [0-9a-f]+ failed: .*smudge filter crypt failed — git needs the filter "crypt"/.test(l)), lines(factory).join("\n"));
-    assert.equal(factory.exitCode, 3);
+    assert.notEqual(doc.exitCode, 0);
+    assert.equal(doc.exitCode, 3);
+  } finally {
+    f.done();
+  }
+});
+
+test("a required filter on files nobody touched since the checkout: git does not ask for it, and the check runs", () => {
+  const f = fixture();
+  try {
+    // Older than the index, which git status writes after reading the files once through the filter.
+    const before = new Date(Date.now() - 86_400_000);
+    utimesSync(path.join(f.proj, "notes.txt"), before, before);
+    spawnSync("git", ["status", "--porcelain"], { cwd: f.proj, env: f.env });
+    const clean = f.cli("--untouched");
+    assert.deepEqual(f.ran(), []);
+    assert.ok(!lines(clean).some((l) => l.startsWith("uncommitted work:")), lines(clean).join("\n"));
+    assert.ok(!(clean.couldNotRun || []).length, JSON.stringify(clean.couldNotRun));
+    // And work that is not committed is the block it always was.
+    writeFileSync(path.join(f.proj, "README.md"), "changed and not committed\n");
+    const dirty = f.cli("--untouched");
+    assert.ok(lines(dirty).some((l) => /^uncommitted work: 1 file\(s\) are not committed — README\.md\./.test(l)), lines(dirty).join("\n"));
+    assert.equal(dirty.exitCode, 1);
   } finally {
     f.done();
   }
