@@ -169,3 +169,14 @@ test("an image whose go names no release number: could not run, since no go.mod 
     })
   );
 });
+
+test("the image's go is asked its version from outside the project, as the gate's other probes are", () => {
+  project(GO_PROJECT, (dir) =>
+    withSandbox({}, (calls) => {
+      buildCheck(dir);
+      const asked = calls().match(/^go env GOVERSION \| GOTOOLCHAIN=local \| (.+)$/m);
+      assert.ok(asked, calls());
+      assert.equal(asked[1], path.parse(process.execPath).root.replace(/\/$/, "") || "/");
+    })
+  );
+});

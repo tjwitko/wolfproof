@@ -502,6 +502,7 @@ Full write-up: [`docs/haiku-experiment.md`](docs/haiku-experiment.md).
 | [Action reference](docs/action-reference.md) | every Action input and output |
 | [Why CI enforces](docs/ci.md) | MCP vs hooks vs required checks; branch protection |
 | [Factory mode](docs/factory-mode.md) | pipelines with no human reviewer |
+| [Running it in a container](docs/sandbox.md) | `wolfproof sandbox`, for a project whose code you did not write |
 | [What it checks](docs/checks.md) | full coverage, the controls, calibration, blind spots |
 | [Configuration](docs/configuration.md) | control resolution, `init`, timeouts, JSON output |
 | [Troubleshooting](docs/troubleshooting.md) | what each message means and what to do |
