@@ -24,6 +24,9 @@ on:
   # Run it now, without pushing anything.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   unit:
     name: unit tests (node ${{ matrix.node }})
