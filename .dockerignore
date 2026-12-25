@@ -1,6 +1,6 @@
-# The sandbox image's build context is the repository (sandbox/Dockerfile). What it needs is the
-# package, its lock and the sandbox directory; the rest stays out, node_modules above all, which
-# `npm ci` makes afresh inside.
+# The sandbox image's build context is the repository (sandbox/Dockerfile). It holds what the
+# package publishes (package.json's "files"), less what that leaves out, plus the lock file and
+# sandbox/. bin/sandbox.test.mjs holds the exclusions here to the ones there.
 *
 !package.json
 !package-lock.json
@@ -9,6 +9,12 @@
 !agent/
 !templates/
 !sandbox/
-**/*.test.mjs
+bin/*.test.mjs
+agent/*.test.mjs
+lib/*.test.mjs
 agent/sast-samples/
-agent/fixtures/
+agent/fixtures/trivy/
+agent/fixtures/codeql/
+agent/agent-loop.mjs
+agent/anthropic-adapter.mjs
+agent/README.md

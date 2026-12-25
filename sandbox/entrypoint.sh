@@ -21,7 +21,9 @@ shift
 mkdir -p "${HOME:?}"
 # The gate builds Go with the image's go here, since there is no Docker (lib/gate-core.mjs).
 export WOLFPROOF_SANDBOX=1
-if ! err="$(cp -R -p "$src/." "$work/" 2>&1)"; then
+# Each entry of the project, dotfiles included, and not "$src/." onto "$work": that also sets the
+# times of $work itself, the tmpfs's root, which belongs to root, and the copy failed as uid 10001.
+if ! err="$(find "$src" -mindepth 1 -maxdepth 1 -exec sh -c 'cp -R -p "$@" "$0/"' "$work" {} + 2>&1)"; then
   printf 'sandbox: copying the project into the container failed: %s\n' "$(printf '%s' "$err" | tail -c 400)" >&2
   exit 96
 fi

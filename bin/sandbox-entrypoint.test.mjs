@@ -78,3 +78,24 @@ test("no project, or one that cannot be copied, is exit 96, none of the gate's c
     s.done();
   }
 });
+
+// In the image /work is a tmpfs's root, owned by root, and `cp -p <project>/. /work/` failed as uid
+// 10001 setting /work's own times. Here the work directory is the test's own, so that failure cannot
+// happen: a cp that records what it was given shows that no copy is of the project's "." onto it.
+test("each entry is copied on its own, so the work directory's own times are never set", () => {
+  const s = setup();
+  try {
+    const bin = path.join(s.d, "bin");
+    mkdirSync(bin);
+    const calls = path.join(s.d, "cp-calls");
+    writeFileSync(path.join(bin, "cp"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec /bin/cp "$@"\n`);
+    chmodSync(path.join(bin, "cp"), 0o755);
+    const r = s.run([s.project], { PATH: `${bin}:${process.env.PATH}` });
+    assert.equal(r.status, 0, r.stderr);
+    const made = readFileSync(calls, "utf8");
+    assert.doesNotMatch(made, /\/\.( |$)/m, made);
+    assert.deepEqual(s.seen().files, [".env.example", ".git", "app.py"]);
+  } finally {
+    s.done();
+  }
+});

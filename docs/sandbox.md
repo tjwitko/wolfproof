@@ -33,7 +33,7 @@ It prints the `docker run` line first, on stderr, and that line is everything it
 
 ```sh
 docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
-  --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 --tmpfs /work:rw,exec,size=4g,mode=1777 \
+  --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 --tmpfs /work:rw,exec,size=4g,uid=10001,gid=10001,mode=0700 \
   --mount type=bind,src=<project>,dst=/project,readonly \
   [--mount type=bind,src=<task-file>,dst=/task/task.txt,readonly] \
   --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \

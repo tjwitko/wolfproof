@@ -78,6 +78,7 @@ test("the container: no network, read-only, no capabilities, not root, capped, t
     assert.equal(after(argv, "--pids-limit"), "512");
     assert.equal(after(argv, "--cpus"), "2");
     assert.equal(argv.filter((a) => a.startsWith("/tmp:") || a.startsWith("/work:")).length, 2);
+    assert.ok(argv.includes("/work:rw,exec,size=4g,uid=10001,gid=10001,mode=0700"), "/work is the sandbox user's");
     assert.equal(after(argv, "--mount"), `type=bind,src=${f.project},dst=/project,readonly`);
     // What runs is what was inspected, by its ID, then the gate's arguments.
     assert.deepEqual(argv.slice(argv.indexOf(ID)), [ID, "/project"]);
@@ -308,4 +309,21 @@ test("hostPaths rewrites the container's paths and nothing that only starts like
   assert.equal(hostPaths("/work/a.py /work /project/b \"/work\" (/work/c)", at), "/home/me/p/a.py /home/me/p /home/me/p/b \"/home/me/p\" (/home/me/p/c)");
   assert.equal(hostPaths("/workspace /x/work/a work/a /work.txt /task/task.txt", at), "/workspace /x/work/a work/a /work.txt /home/me/t.txt");
   assert.equal(escapeControls("a\tb\nc\x00\x9b"), "a\tb\nc\\x00\\x9b");
+});
+
+test("the image's build context leaves out what the package leaves out, and keeps what it keeps", () => {
+  const root = path.resolve(path.dirname(VALIDATE), "..");
+  const files = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).files;
+  const lines = readFileSync(path.join(root, ".dockerignore"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const strip = (p) => p.replace(/\/$/, "");
+  // What the package publishes from the code directories, and leaves out of them.
+  const code = ["bin", "lib", "agent", "templates"];
+  assert.deepEqual(files.filter((f) => !f.startsWith("!") && code.includes(strip(f))).map(strip).sort(), [...code].sort());
+  const leftOut = files.filter((f) => f.startsWith("!")).map((f) => strip(f.slice(1))).filter((f) => code.some((c) => f.startsWith(`${c}/`))).sort();
+  const ignored = lines.filter((l) => l !== "*" && !l.startsWith("!")).map(strip).sort();
+  assert.deepEqual(ignored, leftOut);
+  assert.deepEqual(lines.filter((l) => l.startsWith("!")).map((l) => strip(l.slice(1))).sort(), [...code, "package-lock.json", "package.json", "sandbox"].sort());
+  // The file the gate could not start without, in the first image built.
+  assert.ok(existsSync(path.join(root, "agent", "fixtures", "aws-managed-policies.txt")));
+  assert.ok(!ignored.some((p) => "agent/fixtures/aws-managed-policies.txt".startsWith(`${p}/`) || p === "agent/fixtures"));
 });

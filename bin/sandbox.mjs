@@ -115,7 +115,9 @@ export function dockerRunArgs({ project, task, network, imageId, name, passed, e
     "--network", network === "full" ? "bridge" : "none",
     "--read-only",
     "--tmpfs", `/tmp:rw,exec,size=${LIMITS.tmp},mode=1777`,
-    "--tmpfs", `${WORK_AT}:rw,exec,size=${LIMITS.work},mode=1777`,
+    // The sandbox user's own: git refuses a work tree whose top belongs to another user (root, for a
+    // tmpfs by default), and the entrypoint's copy could not set its times.
+    "--tmpfs", `${WORK_AT}:rw,exec,size=${LIMITS.work},uid=10001,gid=10001,mode=0700`,
     "--mount", `type=bind,${mountField(`src=${project}`)},dst=${PROJECT_AT},readonly`,
   ];
   if (task) argv.push("--mount", `type=bind,${mountField(`src=${task}`)},dst=${TASK_AT},readonly`);
