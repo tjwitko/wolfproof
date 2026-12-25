@@ -1192,6 +1192,13 @@ report of a scan is a check that could not run (exit 3).
 Bicep. Without checkov a Terraform run says so in one line of information; a checkov that is
 installed and did not run is could-not-run.
 
+checkov takes its settings from a `.checkov.yaml` or `.checkov.yml` in the directory it scans and
+the one it is started in, as well as your home directory. The project's files are passed to it only
+when every setting in them chooses what checkov reports: `check`, `skip-check`, `skip-path`, `framework`, `skip-framework`, `soft-fail`, `soft-fail-on`, `hard-fail-on`, `compact`, `evaluate-variables`, `summary-position`, `mask`, `skip-cve-package`, `output`, `download-external-modules`, `no-fail-on-crash`, `output-bc-ids`, `skip-download`, `include-all-checkov-policies`, `block-list-secret-scan`, `secrets-scan-file-type`, `enable-secret-scan-all-files` and `output-baseline-as-skipped`, with or without the leading `--`. Not `quiet` or `skip-resources-without-violations`: they take out of checkov's output the passed checks and the files it could not parse, which the gate reads to say what was covered.
+A file with any other setting, or one that is not a single YAML mapping, means checkov is not started
+for that scan, and its line says which file and setting. That is could-not-run, as above. The same
+holds for the Dockerfile scan.
+
 **Covers:** blocking: Terraform on AWS; advisory: also CloudFormation, ARM, Bicep.
 
 ### Containers

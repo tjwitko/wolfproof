@@ -43,6 +43,7 @@ const { coverageLine, unreadLanguagesLine, skippedFilesLine, literalsLine, ignor
 const { splitSentences, unjudgedSentences, alwaysOnCoverage } = await import("../agent/requirement-sentences.mjs").catch(notLoaded);
 
 const { validateProject, localTools, McpClient } = await import("../lib/gate-core.mjs").catch(notLoaded);
+const { gitGuardProblems } = await import("../lib/git-guard.mjs").catch(notLoaded);
 const { resolveControls, readConfig, CONFIG_FILE } = await import("../lib/resolve-controls.mjs").catch(notLoaded);
 const { toolchain } = await import("../lib/toolchain.mjs").catch(notLoaded);
 const { scanImage, SEVERITIES: TRIVY_SEVERITIES } = await import("../agent/trivy.mjs").catch(notLoaded);
@@ -445,6 +446,10 @@ async function gate(projectDirArg, taskFile, { env = process.env, preCommit = fa
     r.failures.unshift(...requirements.failures);
     r.advisories.unshift(...requirements.advisories);
     if (configNote) r.advisories.unshift(`config: ${configNote}`);
+    // After every git command the checks and factory mode's reading of the change ran: whether the
+    // project's own git settings were kept from them (lib/git-guard.mjs). Could not run, so factory
+    // mode does not pass it; a note here.
+    r.advisories.unshift(...gitGuardProblems());
     // Since v1.3.0 only WOLFPROOF_* is read. An AGENT_GATE_* variable left in a pipeline -- a pinned
     // end-of-life date, a hooks path -- has stopped applying, and says so rather than going quiet.
     for (const { name, use } of legacySettingsInUse(env)) {

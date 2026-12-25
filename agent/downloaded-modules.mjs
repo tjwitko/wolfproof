@@ -7,6 +7,7 @@
 // decides: a file it tracks is the project's own, and the rest is downloaded.
 import { existsSync, readdirSync } from "fs";
 import { spawnSync } from "child_process";
+import { gitEnv } from "../lib/git-guard.mjs";
 import path from "path";
 
 export const DOWNLOAD_DIRS = [".external_modules", ".terraform"];
@@ -46,7 +47,7 @@ export function trackedDownloads(projectDir) {
   const env = { ...process.env };
   for (const k of GIT_ENV) delete env[k];
   const specs = DOWNLOAD_DIRS.flatMap((d) => [`:(glob,icase)${d}/**`, `:(glob,icase)**/${d}/**`]);
-  const r = spawnSync("git", ["-C", projectDir, "ls-files", "--recurse-submodules", "-z", "--", ...specs], { encoding: "utf8", env, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync("git", ["-C", projectDir, "ls-files", "--recurse-submodules", "-z", "--", ...specs], { encoding: "utf8", env: gitEnv(projectDir, env), timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) return inRepository(projectDir) ? null : new Set();
   return new Set(r.stdout.split("\0").filter(Boolean).map((f) => foldPath(path.join(projectDir, f))));
 }
