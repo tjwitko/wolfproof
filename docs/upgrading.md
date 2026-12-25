@@ -2371,6 +2371,49 @@ other refusal from terraform-guard. The patterns that class this line and CodeQL
 missing query suite as a part of this machine now match the gate's own lines exactly. A root whose
 name holds "): " cannot be told apart from the rest of the line, and its line blocks in the hook.
 
+### After v1.25.1
+
+**After v1.25.1: the gate runs its tool probes, its Python syntax check and git from outside the
+project's control, and passes checkov only the settings that choose what it reports.**
+
+- The tool versions in `--json` and `--version`, and the Python syntax check, come from tools
+  started at the root of the file system, given absolute paths, and not in the directory the gate was
+  started in. The versions are the tools', wherever the gate runs.
+- The gate's git commands take every setting that names a command for git to run from your own
+  configuration, global and system, and not from the repository's or from a checked-out submodule's.
+  A repository whose own configuration sets a filter driver (other than Git LFS's) can now show
+  files as changed that did not show before, in the uncommitted-work check and in factory mode's
+  comparison with the base. The Action's fetch of the base in factory mode is one of those commands:
+  it uses your own ssh command, proxy and credential helpers, never the `ext::` transport, and the
+  repository's `remote.<name>.uploadpack` no longer applies. It does not fetch into submodules,
+  whatever `fetch.recurseSubmodules` or `submodule.recurse` says, and each fetch is stopped after
+  ten minutes, which is factory mode's exit 3 when the commits it needed are not in the checkout. A
+  checkout that could fetch only through a credential helper set in the repository's own
+  configuration now gets factory mode's exit 3 for commits that are not all in the checkout.
+  `actions/checkout` keeps its token as a header, not a helper, and is not affected.
+- Where that cannot hold, the run says so. A git older than 2.31 does not read the settings the gate
+  passes it (Ubuntu 20.04 ships 2.25), and a repository configuration git cannot read is not taken
+  as one that sets nothing: either gives a `git: the project's own git settings were not kept from
+  git — …` line, could-not-run, which is a note in the default mode and exit 3 in factory mode. A
+  filter the repository marks required (`filter.<name>.required`, as git-crypt does) stops git when
+  its command is not run. git asks for it only for a file that changed, or was touched, since the
+  index was written; then the uncommitted-work check says `uncommitted work: not checked, because
+  git needs the filter "<name>" …`, exit 3 in both modes, where it used to pass or block, and
+  factory mode's copy of the base says the same. Set that filter in your global git configuration
+  for the gate to use it.
+- checkov reads `.checkov.yaml` or `.checkov.yml` from the directory it scans and the one it is
+  started in. The gate reads those files first, and starts checkov only when every setting in them is
+  one that chooses what checkov reports, which leaves out `quiet` and
+  `skip-resources-without-violations` (listed in
+  [What it checks](checks.md#infrastructure)). A file that sets anything else, or that is not one
+  YAML mapping of settings, means checkov is not started for that scan, and its line says why:
+  `checkov (infra): did NOT run to completion (not started: .checkov.yaml is a checkov configuration
+  file, and it sets "…"; …)`, and the same for CloudFormation, ARM and Bicep templates and for
+  Dockerfiles. Like a checkov that fails, that is an advisory in the could-not-run class, which
+  blocks only where a factory policy makes it block. A `skip-check` in the file is honoured as before.
+  With no checkov on PATH the file is not read, and each scan says checkov is not installed, as
+  before.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
