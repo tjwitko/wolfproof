@@ -274,14 +274,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `;
 
 test("the gate asks once a run whether it can start terraform, and each root's answer is judged by that", () => {
-  project({ files: roots("a", "b", "c"), server: ABSENT_SERVER, terraform: "#!/bin/sh\npwd >> \"$(dirname \"$0\")/../started\"\n" }, ({ json, dir }) => {
-    const r = json();
+  project({ files: roots("a", "b", "c"), server: ABSENT_SERVER, terraform: "#!/bin/sh\necho \"$(pwd) ${CHECKPOINT_DISABLE:-}\" >> \"$(dirname \"$0\")/../started\"\n" }, ({ json, dir }) => {
+    // Unset, whatever the machine running the test has, so that the gate's own setting is what shows.
+    const r = json({ CHECKPOINT_DISABLE: "" });
     assert.deepEqual(r.tf.couldNotRun, []);
     assert.equal(r.tf.findings.length, 3, r.tf.findings.join("\n"));
-    // Each start, by the directory it ran in: the gate's question is asked once, from the filesystem's
-    // root. The listing of tool versions runs it too, from elsewhere.
+    // Each start, by the directory it ran in and whether it asked terraform not to check for updates:
+    // the gate's question is asked once, from the filesystem's root, with CHECKPOINT_DISABLE. The
+    // listing of tool versions runs it too, from the same root, without it.
     const started = readFileSync(path.join(dir, "started"), "utf8").trim().split("\n");
-    assert.equal(started.filter((cwd) => cwd === "/").length, 1, started.join(", "));
-    assert.ok(started.every((cwd) => !cwd.startsWith(path.join(dir, "proj"))), started.join(", "));
+    assert.equal(started.filter((l) => l === "/ 1").length, 1, started.join(", "));
+    assert.equal(started.filter((l) => l === "/ ").length, 1, started.join(", "));
+    assert.ok(started.every((l) => !l.startsWith(path.join(dir, "proj"))), started.join(", "));
   });
 });
