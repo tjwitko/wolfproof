@@ -1,0 +1,44 @@
+{
+  "known": [
+    {
+      "id": "dependencies:PyPI/ecdsa:GHSA-wj6h-64fc-37mp",
+      "where": "ecdsa@0.19.2 in sandbox/requirements/checkov.txt: GHSA-wj6h-64fc-37mp"
+    },
+    {
+      "id": "dependencies:PyPI/ecdsa:PYSEC-2026-1325",
+      "where": "ecdsa@0.19.2 in sandbox/requirements/checkov.txt: PYSEC-2026-1325"
+    },
+    {
+      "id": "dependencies:PyPI/mcp:GHSA-84m7-p3x7-pcfv",
+      "where": "mcp@1.29.0 in sandbox/requirements/semgrep.txt: GHSA-84m7-p3x7-pcfv (fixed in 1.30.0)"
+    },
+    {
+      "id": "dependencies:PyPI/mcp:GHSA-qx49-fqc8-xw99",
+      "where": "mcp@1.29.0 in sandbox/requirements/semgrep.txt: GHSA-qx49-fqc8-xw99 (fixed in 2.2.0)"
+    },
+    {
+      "id": "dependencies:PyPI/orjson:GHSA-8w9h-qcf8-jg86",
+      "where": "orjson@3.13.0 in sandbox/requirements/checkov.txt: GHSA-8w9h-qcf8-jg86"
+    },
+    {
+      "id": "dependencies:PyPI/orjson:GHSA-gxwc-9pfr-x84p",
+      "where": "orjson@3.13.0 in sandbox/requirements/checkov.txt: GHSA-gxwc-9pfr-x84p"
+    },
+    {
+      "id": "dependencies:PyPI/orjson:GHSA-x24x-6cph-g679",
+      "where": "orjson@3.13.0 in sandbox/requirements/checkov.txt: GHSA-x24x-6cph-g679"
+    },
+    {
+      "id": "dependencies:PyPI/orjson:PYSEC-2026-4403",
+      "where": "orjson@3.13.0 in sandbox/requirements/checkov.txt: PYSEC-2026-4403"
+    },
+    {
+      "id": "dependencies:PyPI/orjson:PYSEC-2026-4404",
+      "where": "orjson@3.13.0 in sandbox/requirements/checkov.txt: PYSEC-2026-4404"
+    },
+    {
+      "id": "dependencies:PyPI/orjson:PYSEC-2026-4406",
+      "where": "orjson@3.13.0 in sandbox/requirements/checkov.txt: PYSEC-2026-4406 (fixed in 506b3fa44aee9c6e2eb09255270a7d40a5fd5e45)"
+    }
+  ]
+}

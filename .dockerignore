@@ -1,0 +1,20 @@
+# The sandbox image's build context is the repository (sandbox/Dockerfile). It holds what the
+# package publishes (package.json's "files"), less what that leaves out, plus the lock file and
+# sandbox/. bin/sandbox.test.mjs holds the exclusions here to the ones there.
+*
+!package.json
+!package-lock.json
+!bin/
+!lib/
+!agent/
+!templates/
+!sandbox/
+bin/*.test.mjs
+agent/*.test.mjs
+lib/*.test.mjs
+agent/sast-samples/
+agent/fixtures/trivy/
+agent/fixtures/codeql/
+agent/agent-loop.mjs
+agent/anthropic-adapter.mjs
+agent/README.md

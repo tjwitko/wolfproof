@@ -19,12 +19,43 @@ import { fileURLToPath } from "url";
 import { toolchain, toolchainDrift } from "../lib/toolchain.mjs";
 import { setting } from "../lib/settings.mjs";
 import { findingId, factoryFindingId, incompleteReasons } from "../lib/corpus-keys.mjs";
+import { recordOf } from "../lib/corpus-records.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, "..");
 
+// --sandbox=none|full runs each fixture through `wolfproof sandbox` with that network, and
+// --record=<file> writes what each fixture gave, for corpus/compare-records.mjs: the CI job that shows
+// the sandbox gives the gate's verdicts runs the corpus both ways and compares the two records. Checked
+// before the fixtures are unpacked, so a mistake costs nothing.
+const valueOf = (name) => {
+  const a = process.argv.find((x) => x.startsWith(`${name}=`));
+  return a === undefined ? undefined : a.slice(name.length + 1);
+};
+const SANDBOX = valueOf("--sandbox");
+const RECORD = valueOf("--record");
+if (SANDBOX !== undefined && SANDBOX !== "none" && SANDBOX !== "full") {
+  console.error(`corpus: --sandbox is none or full, not ${JSON.stringify(SANDBOX)}`);
+  process.exit(2);
+}
+if (RECORD === "") {
+  console.error("corpus: --record takes a file: --record=<file>");
+  process.exit(2);
+}
+// The frozen verdicts are the gate's as it runs outside; one measured inside would be a different fact.
+if (SANDBOX !== undefined && process.argv.includes("--update")) {
+  console.error("corpus: --update re-derives the frozen verdicts, which are measured outside the sandbox: it cannot be used with --sandbox");
+  process.exit(2);
+}
+const records = {};
+if (RECORD) {
+  process.on("exit", () => writeFileSync(RECORD, `${JSON.stringify({ sandbox: SANDBOX ?? null, fixtures: records }, null, 2)}\n`));
+}
+
 function runGate(projectDir, taskFile, extra = []) {
-  const args = [path.join(REPO, "bin", "validate.mjs"), projectDir, taskFile, "--json", ...extra];
+  const args = SANDBOX
+    ? [path.join(REPO, "bin", "validate.mjs"), "sandbox", projectDir, taskFile, "--json", `--network=${SANDBOX}`, ...extra]
+    : [path.join(REPO, "bin", "validate.mjs"), projectDir, taskFile, "--json", ...extra];
   let out;
   try {
     out = execFileSync("node", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
@@ -174,6 +205,7 @@ for (const entry of manifest.entries) {
     const { id, n } = keyOf(f.message);
     counts[id] = (counts[id] || 0) + n;
   }
+  records[entry.name] = recordOf(r, counts, work);
   if (UPDATE && FACTORY) {
     if (r.incomplete) {
       entry.factory = {

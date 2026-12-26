@@ -972,6 +972,7 @@ const USAGE = `usage: wolfproof <project-dir> [task-file] [--baseline=<file>] [-
        wolfproof init [project-dir] [--hook] [--task <file>] ...   set a project up (--upgrade refreshes it)
        wolfproof review <project-dir> [<finding-id> --reason "..."]   list findings by ID, or mark one reviewed
        wolfproof known <project-dir> [task-file]   snapshot the findings that exist now, so only new ones block
+       wolfproof sandbox <project-dir> [task-file]   the gate in a container, for a project you did not write
        wolfproof --version     this release, its four controls, and the scanners on PATH
        wolfproof --help
 
@@ -1215,6 +1216,18 @@ if (invokedDirectly() && process.argv[2] === "init") {
   standDown();
   const { runKnown } = await import("./known.mjs");
   await exitWhenWritten(await runKnown(process.argv.slice(3), { gate: { runGate, UsageError } }));
+} else if (invokedDirectly() && process.argv[2] === "sandbox") {
+  // sandbox's contract is the gate's. A throw that escaped it is a gate that did not run: 3.
+  const crash = (err) => {
+    if (exiting()) return reportAfterExitBegan("wolfproof sandbox", err);
+    process.stderr.write(`wolfproof sandbox: the command itself failed: ${(err && err.stack) || err}\nExit 3: the project was not checked.\n`);
+    exitWhenWritten(EXIT.INCOMPLETE);
+  };
+  process.on("uncaughtException", crash);
+  process.on("unhandledRejection", crash);
+  standDown();
+  const { runSandbox } = await import("./sandbox.mjs").catch(notLoaded);
+  await exitWhenWritten(await runSandbox(process.argv.slice(3)));
 } else if (invokedDirectly()) {
   const json = process.argv.includes("--json");
   const crash = (err) => {
