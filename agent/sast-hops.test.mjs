@@ -259,8 +259,6 @@ scanner("a helper defined after a literal semgrep was given without its text is 
   }
 });
 
-// Semgrep gives a result's offset in bytes: past enough characters outside ASCII, the sink in the first
-// run() read as one in the second.
 scanner("a helper in C is followed from C++, and one in a header from C", () => {
   const helper = (name) => `#include <stdlib.h>\nvoid ${name}(char *cmd) { system(cmd); }\n`;
   const caller = (name) => `#include <stdlib.h>\nint main(void) {\n  ${name}(getenv("QUERY_STRING"));\n  return 0;\n}\n`;
@@ -272,6 +270,27 @@ scanner("a helper in C is followed from C++, and one in a header from C", () => 
   });
 });
 
+scanner("a helper called with type arguments, in a file that never calls it without, is followed", () => {
+  const files = {
+    "H.cs": 'public class H {\n  public static void RunCs<T>(string cmd) { Process.Start("sh", cmd); }\n}\n',
+    "A.cs": 'public class A : Controller {\n  public IActionResult Get() { H.RunCs<int>(Request.Query["a"]); return Ok(); }\n}\n',
+    "h.kt": "fun <T> runKt(cmd: String) { Runtime.getRuntime().exec(cmd) }\n",
+    "a.kt": 'fun doGet(request: HttpServletRequest) {\n  runKt<Map<String, Int>>(request.getParameter("a"))\n}\n',
+    "h.cpp": "#include <cstdlib>\ntemplate <typename T> void runCpp(const char *cmd) { system(cmd); }\n",
+    "a.cpp": '#include <cstdlib>\nint main() { runCpp<int>(getenv("QUERY_STRING")); return 0; }\n',
+    "h.ts": 'import { exec } from "child_process";\nexport function runTs<T>(x: string) { exec(x); }\n',
+    "a.ts": 'import { runTs } from "./h";\napp.get("/x", (req, res) => { runTs<string>(req.query.a); });\n',
+  };
+  within(files, (d) => {
+    const { failures } = sastFailures(d);
+    for (const at of ["A\\.cs:2 \\(via RunCs", "a\\.kt:2 \\(via runKt", "a\\.cpp:2 \\(via runCpp", "a\\.ts:2 \\(via runTs"]) assert.match(failures.join("\n"), new RegExp(at));
+  });
+  // What is passed is not request data, so it is quiet.
+  within({ ...files, "A.cs": files["A.cs"].replace('Request.Query["a"]', '"ls"'), "a.kt": "", "a.cpp": "", "a.ts": "" }, (d) => assert.deepEqual(sastFailures(d).failures, []));
+});
+
+// Semgrep gives a result's offset in bytes: past enough characters outside ASCII, the sink in the first
+// run() read as one in the second.
 scanner("two helpers of one name are told apart below text that is not ASCII", () => {
   const app = `# ${"é".repeat(300)}
 import os
