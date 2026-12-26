@@ -2455,6 +2455,21 @@ project are could-not-run. Inside the image, and nowhere else, the Go build uses
 (`WOLFPROOF_SANDBOX=1` and a file only the image has); a `go.mod` asking for a newer one is
 could-not-run, naming both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
 
+### After v1.26.0
+
+**After v1.26.0: the unsafe forms of the YAML and Marshal loaders block, and `unserialize` with no
+class allowed does not.** Request data now blocks when it reaches PyYAML's `yaml.load` or
+`yaml.load_all` with `Loader`, `UnsafeLoader`, `CLoader` or `CUnsafeLoader`, however the loader is
+imported, or `yaml.unsafe_load_all`; and Ruby's `YAML.unsafe_load` and `Marshal.restore`, or any of
+its loaders written with a leading `::`. In Ruby, `request.headers`, `request.query_parameters` and
+`request.request_parameters` are request data to the code-injection check, as they are to the other
+injection checks. **A project that passed can fail on this.** Use `yaml.safe_load` or
+`Loader=yaml.SafeLoader`, `YAML.safe_load`, or JSON: `Marshal` has no safe form.
+PHP's `unserialize($x, ['allowed_classes' => false])`, which builds no object, no longer blocks; with
+any class allowed it does.
+On the 16 pinned projects in these languages, no finding changed and the scans took as long as before.
+→ [What it does not check](checks.md#what-it-does-not-check)
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

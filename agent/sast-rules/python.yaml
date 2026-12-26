@@ -157,6 +157,33 @@ rules:
               - pattern: pickle.loads($X, ...)
               - pattern: yaml.load($X)
               - pattern: yaml.unsafe_load($X)
+              - pattern: yaml.unsafe_load_all($X)
+              # With PyYAML's loaders that build any object the document names, however they are
+              # imported. SafeLoader, BaseLoader and FullLoader do not, and stay quiet.
+              - pattern: yaml.load($X, yaml.Loader)
+              - pattern: yaml.load($X, Loader=yaml.Loader)
+              - pattern: yaml.load(stream=$X, Loader=yaml.Loader)
+              - pattern: yaml.load($X, yaml.UnsafeLoader)
+              - pattern: yaml.load($X, Loader=yaml.UnsafeLoader)
+              - pattern: yaml.load(stream=$X, Loader=yaml.UnsafeLoader)
+              - pattern: yaml.load($X, yaml.CLoader)
+              - pattern: yaml.load($X, Loader=yaml.CLoader)
+              - pattern: yaml.load(stream=$X, Loader=yaml.CLoader)
+              - pattern: yaml.load($X, yaml.CUnsafeLoader)
+              - pattern: yaml.load($X, Loader=yaml.CUnsafeLoader)
+              - pattern: yaml.load(stream=$X, Loader=yaml.CUnsafeLoader)
+              - pattern: yaml.load_all($X, yaml.Loader)
+              - pattern: yaml.load_all($X, Loader=yaml.Loader)
+              - pattern: yaml.load_all(stream=$X, Loader=yaml.Loader)
+              - pattern: yaml.load_all($X, yaml.UnsafeLoader)
+              - pattern: yaml.load_all($X, Loader=yaml.UnsafeLoader)
+              - pattern: yaml.load_all(stream=$X, Loader=yaml.UnsafeLoader)
+              - pattern: yaml.load_all($X, yaml.CLoader)
+              - pattern: yaml.load_all($X, Loader=yaml.CLoader)
+              - pattern: yaml.load_all(stream=$X, Loader=yaml.CLoader)
+              - pattern: yaml.load_all($X, yaml.CUnsafeLoader)
+              - pattern: yaml.load_all($X, Loader=yaml.CUnsafeLoader)
+              - pattern: yaml.load_all(stream=$X, Loader=yaml.CUnsafeLoader)
           - focus-metavariable: $X
 
   - id: python-sql-string-built
