@@ -64,6 +64,54 @@ test("every way of writing a function under a name is read, with its parameters 
     assert.deepEqual(fns(text), [want], text);
 });
 
+test("in a default value < and > compare or shift, and are brackets only around type arguments", () => {
+  const read = (list, of = (l) => `const run = (${l}) => c;`) => readJs(of(list)).functions[0].params;
+  for (const params of [
+    ["a", "b = x < 3", "c"],
+    ["a", "b = x<3", "c"],
+    ["a", "b = x > 3", "c = f(1, 2)"],
+    ["a", "b = x>3", "c = [1, 2]", "d"],
+    ["a", "b = x <= y", "c"],
+    ["a", "b = x >= y", "c = f(1, 2)"],
+    ["a", "b = 1 << n", "c"],
+    ["a", "b = n >> 1", "c = f(1, 2)", "d"],
+    ["a", "b = n >>> 1", "c = { d: 1, e: 2 }"],
+    ["a", "b = x < 3", "c = y > 2", "d"],
+    ["a", "b = x<y", "c = y>(2)", "d"],
+    ["a", "b = x < 3 ? [1, 2] : f(3, 4)", "c"],
+    ["a", "b = f(x) < 3", "c"],
+    ["a", "b = 's' < t", "c = u > 's'"],
+    ["b = x < f(y > 2)", "c"],
+    ["b = (y) => y < 3", "c"],
+    ["b = y => y > 3", "c = f(1, 2)"],
+    ["a", "{ b = x < 3, d }", "c"],
+    // Type arguments, and comparisons beside them.
+    ["m = new Map<K, V>()", "c"],
+    ["m = new Map<K, Map<K, V[]>>()", "c"],
+    ["m = f<{ a: 1, b: 2 }, (x: A, y: B) => C>(1)", "c"],
+    ["m = y as Map<K, V>", "c"],
+    ["m = <Map<K, V>>y", "c"],
+    ["m = <T, U = V>(x: T) => x", "c"],
+    ["m = async <T, U = V>(x: T) => x", "c"],
+    ["m = function <T, U = V>(x: T) {}", "c"],
+    ["m = function g<T, U = V>(x: T) {}", "c"],
+    ["m = class A<T, U = V> {}", "c"],
+    ["b = o.async < 3", "c = y > 2"],
+    ["m = x < 3 ? new Map<K, V>() : null", "c"],
+    ["a: Map<K, V>", "b: number = x < 3", "c: string"],
+    ["a: Map<K, V> = new Map<K, V>()", "b = x < 3", "c: Map<K, V>"],
+    ["a: Map<K, V>= x", "b: boolean = x<3", "c: (x: A, y: B) => Map<K, V>"],
+    ["b: boolean = x > 3", "c: Map<K, V>"],
+    ["a: Map<(x: A) => B, C>", "c"],
+    ["a: <T, U = V>(x: T) => U", "c"],
+    ["b: (x: A) => B = y", "c: Map<K, V>"],
+  ]) {
+    const list = params.join(", ");
+    assert.deepEqual(read(list), params, list);
+    assert.deepEqual(read(list, (l) => `function run(${l}) { return c; }`), params, `function: ${list}`);
+  }
+});
+
 test("what only looks like a function is not read as one", () => {
   for (const text of [
     "run(a, (b) => { go(b); });",
@@ -209,6 +257,20 @@ test("boundNames reads a pattern's own names, and where each is taken from", () 
     { name: "h", from: "h" },
   ]);
   assert.deepEqual(boundNames("[a, , b = 1]").map((b) => b.name), ["a", "b"]);
+  for (const [pattern, names] of [
+    ["{ a = x < 3, b }", "a b"],
+    ["{ a = x > 3 ? [1, 2] : y, b }", "a b"],
+    ["{ a = x << 3, b: c = y < 4, d }", "a c d"],
+    ["[a = x < 3, b = y > 4, c]", "a b c"],
+    ["{ a = new Map<K, V>(), b }", "a b"],
+    ["{ a = x ? y : z, b }", "a b"],
+    // A pattern's type names nothing.
+    ["{ a, b }: { a: string; c: D }", "a b"],
+    ["[a, b]: [string, number]", "a b"],
+    ["{ a: { b } }: { a: { b: C } } = { a: { b: d } }", "b"],
+    ["{ a }: Map<K, V>= { b: c }", "a"],
+  ])
+    assert.equal(boundNames(pattern).map((b) => b.name).join(" "), names, pattern);
   assert.deepEqual(boundNames("private readonly db: Db"), [{ name: "db", from: "db" }]);
 });
 

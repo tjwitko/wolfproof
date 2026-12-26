@@ -35,16 +35,49 @@ const STATEMENT = new Set(["if", "for", "while", "switch", "catch", "with", "fun
 // What may stand before a method's name in a class or an object.
 const MODIFIER = /(?:^|[^\w$.])(?:async|static|get|set|public|private|protected|readonly|override|abstract|declare|accessor)\s*$/;
 
-/** The text split at the commas that separate parameters: not one in a bracket, or in `Map<K, V>`. */
+/**
+ * Whether the `<` at `at` in a parameter list opens type arguments (`new Map<K, V>()`) or compares.
+ * It opens them where its `>` follows: a `>` that is not the close of one comes after a comma only in
+ * another parameter's default, so past an `=`. Where no value stands before the `<` it compares nothing,
+ * and type parameters can have defaults: `<T = A>(x: T) => x`.
+ */
+function opensTypes(text, at) {
+  const before = text.slice(0, at).trimEnd();
+  const sure = !/[\w$)\]}'"`/\u0080-\uffff]$/.test(before) || GENERIC.test(before);
+  let depth = 0;
+  let angle = 0;
+  for (let k = at; k < text.length; k++) {
+    const c = text[k];
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (depth) continue;
+    else if (c === "=" && text[k + 1] === ">") k++;
+    else if (c === "=" && !sure) return false;
+    else if (c === "<") angle++;
+    else if (c === ">" && --angle === 0) return true;
+  }
+  return false;
+}
+const GENERIC = new RegExp(`(?<![\\w$.])(?:async|function(?:\\s*\\*)?|(?:function(?:\\s*\\*\\s*|\\s+)|class\\s+)${NAME})$`);
+
+/**
+ * The text split at the commas that separate parameters: not one in a bracket, or in `Map<K, V>`. In a
+ * default value `<` and `>` can be a comparison or a shift instead of brackets.
+ */
 function splitTop(text) {
   const out = [];
   let depth = 0;
+  let angle = 0;
   let start = 0;
   for (let k = 0; k < text.length; k++) {
     const c = text[k];
-    if ("([{<".includes(c)) depth++;
-    else if (")]}".includes(c) || (c === ">" && text[k - 1] !== "=")) depth--;
-    else if (c === "," && depth <= 0) {
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (depth) continue;
+    else if (c === "=" && text[k + 1] === ">") k++;
+    else if (c === "<" && opensTypes(text, k)) angle++;
+    else if (c === ">" && angle) angle--;
+    else if (c === "," && !angle) {
       out.push([start, k]);
       start = k + 1;
     }
@@ -76,13 +109,14 @@ export function boundNames(raw) {
   const eq = topIndex(t, isAssign(t));
   if (eq >= 0) t = t.slice(0, eq).trim();
   if (t[0] === "{" || t[0] === "[") {
-    const close = t[0] === "{" ? "}" : "]";
-    const inner = t.slice(1, t.lastIndexOf(close));
+    // To the pattern's own close: a type can follow it, `{ a }: { a: string }`.
+    const inner = t.slice(1, topIndex(t.slice(1), (c) => c === "}" || c === "]") + 1);
     const out = [];
     for (const [a, b] of splitTop(inner)) {
       const part = inner.slice(a, b).trim();
-      const colon = t[0] === "{" ? topIndex(part, (c) => c === ":") : -1;
-      if (colon < 0) out.push(...boundNames(part));
+      // The first of the two: in `a = b ? c : d` the colon belongs to the default.
+      const colon = t[0] === "{" ? topIndex(part, (c, k) => c === ":" || isAssign(part)(c, k)) : -1;
+      if (part[colon] !== ":") out.push(...boundNames(part));
       else {
         const from = part.slice(0, colon).trim();
         for (const n of boundNames(part.slice(colon + 1))) out.push({ name: n.name, from });

@@ -37,6 +37,11 @@ const BLOCKS = {
   "annotated arrow": one("const RUN: (x: string) => void = (x) => { exec(x); };", CALL, "ts"),
   overloads: one("function RUN(x: string): void;\nfunction RUN(x: any) { exec(x); }", CALL, "ts"),
   "brackets in defaults": one("const RUN = (o = f(1, (2)), x = g(3, 4)) => exec(x);", route("RUN(1, req.query.a);")),
+  "a comparison in a default": one("const RUN = (a, b = n < 3, x) => exec(x);", route("RUN(1, 2, req.query.a);")),
+  "a comparison in a declaration's default": one("function RUN(a, b = n<3, x) { exec(x); }", route("RUN(1, 2, req.query.a);")),
+  "a > in a default": one("const RUN = (b = n > 3, o = [1, 2], x) => exec(x);", route("RUN(1, 2, req.query.a);")),
+  "a shift in a typed default": one("const RUN = (m: Map<string, number>, b: number = 1<<n, x: string) => exec(x);", route("RUN(1, 2, req.query.a);"), "ts"),
+  "a comparison in a pattern's default": one("const RUN = ({ b = n < 3, x }) => exec(x);", route("RUN({ x: req.query.a });")),
   destructured: one("const RUN = ({ x }) => exec(x);", route("RUN({ x: req.query.a });")),
   "a $ in the name": one("const $RUN = (x) => exec(x);", route("$RUN(req.query.a);")),
   "text that is not ASCII above it": one("// ééééé 😀😀😀😀😀😀\nconst RUN = (x) => exec(x);\nconst other = (x) => x;"),
@@ -75,6 +80,7 @@ const ADVISES = {
   "reassigned by a pattern": one("let RUN = (x) => exec(x);\n({ RUN } = tools);"),
   "declared twice": one("function RUN(x) { exec(x); }\nfunction RUN(x) { return x; }"),
   "shadowed by a parameter": one("const RUN = (x) => exec(x);", "app.get('/x', (req, res, RUN) => { RUN(req.query.a); });\n"),
+  "shadowed by a typed pattern": one("const RUN = (x) => exec(x);", "app.get('/x', (req, res, { RUN }: { RUN: Fn }) => { RUN(req.query.a); });\n", "ts"),
   "shadowed by a pattern": one("const RUN = (x) => exec(x);", route("const { RUN } = tools; RUN(req.query.a);")),
   "shadowed by a second function": one("const RUN = (x) => exec(x);", route("const RUN = (x) => x; RUN(req.query.a);")),
   "a loop's own name": one("const RUN = (x) => exec(x);", route("for (const RUN of fns) { RUN(req.query.a); }")),
@@ -104,6 +110,8 @@ const ADVISES = {
 // The value goes to a parameter that reaches no sink.
 const QUIET = {
   "the other parameter": one("const RUN = (o = f(1, (2)), x) => exec(x);", route("RUN(req.query.a, 1);")),
+  "the parameter before a comparison": one("const RUN = (a, b = n < 3, x) => exec(x);", route("RUN(req.query.a, 2, 3);")),
+  "the parameter after a comparison": one("const RUN = (x, b = n < 3, c) => exec(x);", route("RUN(1, 2, req.query.a);")),
   "a constant": one("const RUN = (x) => exec(x);", route("RUN('ls');")),
   "overwritten first": one("const RUN = (x) => { x = 'ls'; exec(x); };"),
 };
