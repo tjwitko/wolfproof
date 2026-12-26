@@ -1409,7 +1409,13 @@ Listed so that a clean verdict is read for what it is.
   advisories. Measured per language: in Go a call into another package (`store.Find(x)`) is an
   advisory, as is a method call; in JavaScript and TypeScript a helper called through its module
   object (`db.findUser(x)`) is an advisory, and the same helper imported and called bare blocks when
-  the project defines that name once; in C and C++ only bare calls are followed. A value passed by
+  the import names the file that defines it, or the project defines that name once; in C and C++ only
+  bare calls are followed. In JavaScript and TypeScript the helper can be a declaration, an arrow
+  function or function expression under a name, or a function set on `this`, `exports` or an object,
+  and the name means what the nearest scope says: a parameter or variable of the same name, a name
+  given a second value, and one imported from a package the project depends on are not the helper, so
+  the call is an advisory. A helper there that is called, and whose definition could not be read, is
+  reported as not checked, and the run exits 3. A value passed by
   name — `run_query(db, name=x)` in Python, `name = x` in Kotlin, `name: x` in C# and PHP — is followed
   like a positional one. Not followed: data that reaches a helper only through a call on an object. Some advisories are not injections: Semgrep
   assumes a function's result carries its arguments' taint, so a helper that builds a query with

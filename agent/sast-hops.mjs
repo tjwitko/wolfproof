@@ -28,23 +28,29 @@
 //   - called through the class or module that defines it (`User.authenticate(...)`), under the same
 //     condition on that file's definitions.
 // A call through any other receiver (`$obj.query(x)`) could be anyone's `query`, and is an advisory.
+//
+// In JavaScript and TypeScript a function is as often a value under a name, so there the definitions,
+// and what a name means where it is called, are read by js-functions.mjs.
 
 import { readFileSync, writeFileSync, rmSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import YAML from "yaml";
 import { makeTempDir, tempWriteError } from "../lib/temp-dir.mjs";
+import { boundNames } from "./js-functions.mjs";
 
 const RULES_DIR = fileURLToPath(new URL("./sast-rules/", import.meta.url));
 
 export const MAX_HOPS = 3;
 
 // What a function definition looks like, per Semgrep language, with $F its name and $P a parameter.
-// Each was checked against real Semgrep before it was written down.
+// Each was checked against real Semgrep before it was written down. In JavaScript and TypeScript
+// `function $F` matches a function held under a property as well, and `$F = function` an arrow, async or
+// not; `$F = (...) => $BODY` missed the async ones.
 const DEFINITIONS = {
   python: ["def $F(..., $P, ...):\n  ...", "async def $F(..., $P, ...):\n  ..."],
-  javascript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = (..., $P, ...) => $BODY"],
-  typescript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = (..., $P, ...) => $BODY"],
+  javascript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = function (..., $P, ...) { ... }"],
+  typescript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = function (..., $P, ...) { ... }"],
   java: ["$RET $F(..., $T $P, ...) { ... }"],
   csharp: ["$RET $F(..., $T $P, ...) { ... }"],
   kotlin: ["fun $F(..., $P: $T, ...) { ... }", "fun $F(..., $P: $T, ...) = $E"],
@@ -62,6 +68,8 @@ const LANG_OF_EXT = {
   ".rb": "ruby", ".php": "php", ".rs": "rust", ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp",
   ".hpp": "cpp", ".hh": "cpp",
 };
+
+const JS_LANGS = new Set(["javascript", "typescript"]);
 
 // A separator Semgrep passes through a message untouched and no identifier contains.
 const SEP = "~~";
@@ -200,6 +208,19 @@ function locate(text, name, param, sinkOffset) {
   return null;
 }
 
+const squeeze = (s) => s.replace(/\s+/g, "");
+
+/** The function in `js` (js-functions.mjs) that a summary names: the innermost around its sink. */
+function locateJs(js, name, param, sinkOffset) {
+  let best = null;
+  for (const f of js.functions) {
+    if (f.name !== name || sinkOffset < f.from || sinkOffset >= f.to) continue;
+    const index = f.params.findIndex((p) => (/^[{[]/.test(param) ? squeeze(p).startsWith(squeeze(param)) : boundNames(p).some((b) => b.name === param)));
+    if (index >= 0 && (!best || f.to - f.from <= best.to - best.from)) best = { ...f, offset: f.from, index, shift: 0 };
+  }
+  return best;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Calls to a summarised helper, as Semgrep patterns, by how surely they reach that helper.
 // ---------------------------------------------------------------------------------------------
@@ -233,6 +254,7 @@ function callForms(lang, s) {
     case "typescript":
       bare.push(`${F}(${all})`, `this.${F}(${all})`);
       receiver.push(`$O.${F}(${all})`);
+      if (s.hidden) bare.push(`this.#${F}(${all})`);
       break;
     case "go":
       bare.push(`${F}(${all})`);
@@ -329,18 +351,36 @@ export function hopRules(summaries, taintRulesById, hop) {
 // Reading results
 // ---------------------------------------------------------------------------------------------
 
-/** A summary from a summary rule's result, located in its file, or null. */
-export function toSummary(result, base, via, readText) {
+/** Where in `text` a result's offset is: Semgrep counts bytes, and a string is indexed by UTF-16 unit. */
+export function charOffset(text, bytes) {
+  if (Buffer.byteLength(text) === text.length) return bytes;
+  return Buffer.from(text).subarray(0, bytes).toString().length;
+}
+
+/**
+ * A summary from a summary rule's result, located in its file, or null. `readJs` gives a JavaScript or
+ * TypeScript file as js-functions.mjs reads it, or null; `unplaced` is told of a helper in one that
+ * could not be found there, since its callers are then not followed.
+ */
+export function toSummary(result, base, via, readText, readJs = () => null, unplaced = () => {}) {
   const [, name0, param] = String(result.extra?.message || "").split(SEP);
   if (!name0 || !param) return null;
-  const name = name0.split(".").pop();
-  if (!/^[A-Za-z_]\w*$/.test(name)) return null;
+  // `#run` is a class's private method.
+  const last = name0.split(".").pop();
+  const name = last.replace(/^#/, "");
   const lang = LANG_OF_EXT[path.extname(result.path)];
   if (!lang) return null;
+  // A name in capitals after a `$` would be a metavariable in the patterns written from it.
+  if (!(JS_LANGS.has(lang) ? /^(?!\$[A-Z_0-9]+$)[A-Za-z_$][\w$]*$/ : /^[A-Za-z_]\w*$/).test(name)) return null;
   const text = readText(result.path);
   if (text == null) return null;
-  const def = locate(text, name, param, result.start.offset);
-  if (!def) return null;
+  const js = JS_LANGS.has(lang) ? readJs(result.path) : null;
+  const at = charOffset(text, result.start.offset);
+  const def = js ? locateJs(js, name, param, at) : locate(text, name, param, at);
+  if (!def) {
+    if (JS_LANGS.has(lang)) unplaced(result.path, name);
+    return null;
+  }
   return {
     key: `${base}|${result.path}|${def.offset}|${def.index}`,
     base,
@@ -354,9 +394,11 @@ export function toSummary(result, base, via, readText) {
     index: def.index,
     shift: def.shift,
     cls: def.cls,
+    hidden: last !== name,
+    ofClass: Boolean(def.ofClass),
     sinkAt: `${result.path}:${result.start.line}`,
     via, // the summary this one reaches through, for helpers of helpers
   };
 }
 
-export { LANG_OF_EXT, SEP };
+export { LANG_OF_EXT, JS_LANGS, SEP };
