@@ -8,7 +8,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 ```text
 $ ./node_modules/.bin/wolfproof --version
 wolfproof 1.26.0
-  terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
+  terraform-guard  v1.4.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
   identity-guard   v1.0.5  node_modules @tjwitko/identity-guard-mcp
@@ -2469,7 +2469,8 @@ helper's name, a name given a second value, or one imported from a package the p
 an advisory, where the same name could block before; and a helper imported from the file that defines
 it blocks when another file has a function of the same name. A helper that is
 called, and whose definition could not be read, is reported as not checked (exit 3).
-Measured on 40 pinned projects: no advisory became a blocking finding, and none was added or lost. The
+Measured on 40 pinned projects, with the two changes below: no advisory became a blocking finding, and
+no blocking finding was added or lost. The only new advisories, two, come from the next change. The
 scans took about 2% longer in all, 100 minutes where it was 98, and more in projects with many scripts:
 
 | Project | v1.26.0 | Now |
@@ -2484,13 +2485,37 @@ scans took about 2% longer in all, 100 minutes where it was 98, and more in proj
 No other project took more than 6 seconds longer. The longest single Semgrep call was 127 seconds, in
 CTFd, where the gate stops one at 5 minutes; v1.26.0's longest there was 110. → [What it does not check](checks.md#what-it-does-not-check)
 
+**After v1.26.0: a helper called with type arguments is followed.** In C#, Kotlin, C++ and TypeScript, a
+file whose only calls to a helper carried type arguments, such as `Run<int>(x)`, was not read for them,
+and request data passed that way was missed. It now blocks like `Run(x)`. **A project that passed can
+fail on this.** On the same projects it added two advisories, both in Bitwarden's server and both
+false.
+
 **After v1.26.0: two helpers of one name are told apart in a file with characters outside ASCII, in
 every language.** When a file defines a helper's name more than once, as two classes with a `run`
 method do, and has accented letters or other characters outside ASCII above them, a call could be
 reported as an advisory that named the wrong definition. It now names the right one, and blocks where
 the same file without those characters already did. **A project that passed can fail on this.**
-On the same projects: no blocking finding changed, and two advisories were added, both in Bitwarden's
-server and both false.
+On the same projects it added and removed nothing.
+
+**After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
+terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
+blocked in `aws_security_group` and `aws_vpc_security_group_ingress_rule`, and passed the plan rules
+written another way. It now blocks as well in:
+
+| resource | what blocks |
+|---|---|
+| `aws_security_group_rule` | an ingress rule open to everyone |
+| `aws_default_security_group` | an `ingress` block open to everyone |
+| `aws_lightsail_instance_public_ports` | a `port_info` block open to everyone, or with no address range set |
+| `aws_gamelift_fleet` | an `ec2_inbound_permission` block open to everyone |
+| `aws_eks_node_group` | `remote_access` with an `ec2_ssh_key` and no `source_security_group_ids`: AWS opens SSH on the nodes to `0.0.0.0/0` |
+
+**A project that passed can fail on this.** The finding names the resource and the fix: restrict the
+range, or name a security group as the source. The other way, an open UDP range blocks only when it
+holds 3389 or covers every port: the other ports on the list are TCP services, so a media server's UDP
+range that happens to contain a database port's number no longer does.
+→ [terraform-guard v1.4.0](https://github.com/tjwitko/terraform-guard-mcp/releases/tag/v1.4.0)
 
 ## Keeping current
 
