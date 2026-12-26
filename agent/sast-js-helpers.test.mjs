@@ -166,6 +166,8 @@ scanner("a helper whose definition could not be read is named as not checked, an
     "a built-in module's": { "b.js": `import { RUN } from "node:fs";\n${CALL}` },
     "the class's own": { "b.js": "class A { RUN(x) { return x; } b(req) { return this.RUN(req.query.a); } }\n" },
     "a signature": { "b.ts": ts },
+    "a function with no name, exported": { "a.js": `${ESM}export default (x) => exec(x);\n`, "b.js": `import RUN from "./a";\n${CALL}` },
+    "an operator that is written like a call": { "a.js": `${HEAD}${odd}const o = { delete: (x) => exec(x) };\ndelete (o.b);\n` },
     "with no argument": { "b.js": 'import { RUN } from "./a";\nRUN();\n' },
     "in a comment": { "b.js": "// RUN(x) and\n/*\n * RUN(y)\n */\n" },
   };
@@ -186,6 +188,13 @@ scanner("a helper whose definition could not be read is named as not checked, an
     const [line, ...rest] = r.couldNotRun;
     assert.deepEqual(rest, []);
     assert.deepEqual(cases.filter((c) => !new RegExp(`run_${c.id} in ${c.id}/a\\.[jt]s\\b`).test(line)).map((c) => c.name), []);
+  });
+  const words = {
+    delete: { "a.js": `${HEAD}${odd}const o = { delete: (x) => exec(x), b(req) { return this.delete(req.query.a); } };\n` },
+    of: { "a.js": `${HEAD}${odd}const of = (x) => exec(x);\n${route("of(req.query.a);")}` },
+  };
+  scan([words], (r, cases) => {
+    for (const c of cases) assert.match(r.couldNotRun[0], new RegExp(`[:;] ${c.name} in ${c.id}/a\\.js[.;]`));
   });
   scan([{ declaration: { "a.js": `${HEAD}${odd}function RUN(x) { exec(x); }\n${CALL}` } }], (r, [c], found) => {
     assert.equal(r.couldNotRun, undefined);

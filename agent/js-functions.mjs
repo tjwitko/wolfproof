@@ -23,6 +23,10 @@ const RESERVED = new Set(
   ("if for while switch catch with return typeof instanceof in of new delete void throw case do else yield await function class " +
     "super import export default const let var try finally async extends").split(" ")
 );
+// Those of them that can still name a function: `const of = (x) => ...`.
+const CONTEXTUAL = new Set(["of", "async", "let", "yield", "await"]);
+/** Whether `name` with nothing before it is never a function's name: `default (x) => ...`, `delete (a.b)`. */
+export const isKeyword = (name) => RESERVED.has(name) && !CONTEXTUAL.has(name);
 // A class field and the colon of its type, at the start of a line or of what is left of one.
 const FIELD = new RegExp(`^[ \\t]*(?:(?:static|public|private|protected|readonly|override|declare|accessor)\\s+)*#?(${NAME})\\s*[?!]?\\s*:`, "gm");
 // Those written as `word (...) {` in a block. Any word can name a method, `delete(id) {...}` among them,

@@ -40,7 +40,7 @@ import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
 import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, hopRules, toSummary, charOffset, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
-import { readJs } from "./js-functions.mjs";
+import { isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
@@ -874,6 +874,8 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const line = text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index);
     if (/(?:^|\s)\/\/|^\s*\/?\*/.test(line)) return false;
     const own = /\bthis\s*(?:\?\s*)?\.\s*#?$/.test(line);
+    // Semgrep calls a function with no name that is exported `default`.
+    if (!own && isKeyword(name)) return false;
     if (!own && /\.\s*$/.test(text.slice(Math.max(0, m.index - 200), m.index))) return false;
     // In the helper's own file what was read is not to be relied on, nor where the reader saw no call.
     if (f === home || !js?.calleeAt(name, open + 1)) return true;
