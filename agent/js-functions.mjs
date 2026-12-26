@@ -1,0 +1,684 @@
+// The functions a JavaScript or TypeScript file defines, and what a name means at a point in it.
+//
+// sast-hops.mjs follows request data into a project's own helpers, and has to say two things of a file:
+// where the helper Semgrep summarised is defined, with its parameters in order, and whether a call
+// `run(x)` or `this.run(x)` reaches that definition. A pattern over the text answered both for
+// `function run(x) {` and for a method. In these languages a function is as often a value under a name
+// (`const run = async (x) => ...`, `exports.run = function (x) {...}`, `{ run: (x) => ... }`), and a
+// name is whatever the nearest scope says it is: a parameter, a second `const` in a block, an import.
+//
+// So the file is read once, over a copy with its strings, comments and regular expressions blanked
+// (literals.mjs), into its functions and the bindings of every name with the stretch of text each is
+// visible in. It is not a parser: it reads declarations, assignments, parameter lists and brackets, and
+// a source literals.mjs cannot follow gives null, for the caller to read as it did before.
+
+import { maskedJs } from "./literals.mjs";
+
+const NAME = "[A-Za-z_$\\u0080-\\uffff][\\w$\\u0080-\\uffff]*";
+const WORD = new RegExp(NAME, "y");
+const IDENT = /[\w$\u0080-\uffff]/;
+
+// Words that are followed by a bracket and a block, or by a value, and never name a function.
+const RESERVED = new Set(
+  ("if for while switch catch with return typeof instanceof in of new delete void throw case do else yield await function class " +
+    "super import export default const let var try finally async extends").split(" ")
+);
+// Those of them that can still name a function: `const of = (x) => ...`.
+const CONTEXTUAL = new Set(["of", "async", "let", "yield", "await"]);
+/** Whether `name` with nothing before it is never a function's name: `default (x) => ...`, `delete (a.b)`. */
+export const isKeyword = (name) => RESERVED.has(name) && !CONTEXTUAL.has(name);
+// A class field and the colon of its type, at the start of a line or of what is left of one.
+const FIELD = new RegExp(`^[ \\t]*(?:(?:static|public|private|protected|readonly|override|declare|accessor)\\s+)*#?(${NAME})\\s*[?!]?\\s*:`, "gm");
+// Those written as `word (...) {` in a block. Any word can name a method, `delete(id) {...}` among them,
+// and in a class these can too.
+const STATEMENT = new Set(["if", "for", "while", "switch", "catch", "with", "function"]);
+// What may stand before a method's name in a class or an object.
+const MODIFIER = /(?:^|[^\w$.])(?:async|static|get|set|public|private|protected|readonly|override|abstract|declare|accessor)\s*$/;
+
+/** The text split at the commas that separate parameters: not one in a bracket, or in `Map<K, V>`. */
+function splitTop(text) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if ("([{<".includes(c)) depth++;
+    else if (")]}".includes(c) || (c === ">" && text[k - 1] !== "=")) depth--;
+    else if (c === "," && depth <= 0) {
+      out.push([start, k]);
+      start = k + 1;
+    }
+  }
+  if (text.slice(start).trim()) out.push([start, text.length]);
+  return out;
+}
+
+/** Where `ch` first stands outside any bracket of `text`, or -1. */
+function topIndex(text, test) {
+  let depth = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (depth === 0 && test(c, k)) return k;
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+  }
+  return -1;
+}
+const isAssign = (t) => (c, k) => c === "=" && t[k + 1] !== "=" && t[k + 1] !== ">" && !"=!<>+-*/%&|^?".includes(t[k - 1] || " ");
+
+/**
+ * The names a parameter or a declaration's left side binds: `a`, `a = 1`, `a: string`, `...rest`,
+ * `{ a, b: c, d = 1 }`, `[a, b]`. As [{ name, from }], where `from` is the property a destructured
+ * name is taken from.
+ */
+export function boundNames(raw) {
+  let t = raw.trim().replace(/^\.\.\.\s*/, "");
+  const eq = topIndex(t, isAssign(t));
+  if (eq >= 0) t = t.slice(0, eq).trim();
+  if (t[0] === "{" || t[0] === "[") {
+    const close = t[0] === "{" ? "}" : "]";
+    const inner = t.slice(1, t.lastIndexOf(close));
+    const out = [];
+    for (const [a, b] of splitTop(inner)) {
+      const part = inner.slice(a, b).trim();
+      const colon = t[0] === "{" ? topIndex(part, (c) => c === ":") : -1;
+      if (colon < 0) out.push(...boundNames(part));
+      else {
+        const from = part.slice(0, colon).trim();
+        for (const n of boundNames(part.slice(colon + 1))) out.push({ name: n.name, from });
+      }
+    }
+    return out;
+  }
+  // Modifiers of a constructor's parameter, then the name, then its type.
+  const m = new RegExp(`^(?:(?:public|private|protected|readonly|override)\\s+)*(${NAME})`).exec(t);
+  return m ? [{ name: m[1], from: m[1] }] : [];
+}
+
+/**
+ * Reads `text`, which can hold JSX elements when `jsx` says so (in a .ts file `<T>x` is a type): { functions, visible, members, calleeAt } or null when it cannot be followed.
+ *
+ * - functions: every function with a name, as { name, kind, offset, line, params, cls, from, to, top }.
+ *   `kind` is "name" for one a bare call reaches (`function f`, `const f = ...`), "member" for one only
+ *   an object holds (`this.f = ...`, `exports.f = ...`, `{ f: ... }`) and "method" for `f() {...}` in a
+ *   class or an object, `ofClass` for one written in a class. `from`..`to` is its text, parameters to
+ *   end of body.
+ * - visible(name, at): the bindings `name` can mean at `at`, all of the nearest scope that has one.
+ * - members(name): the functions held under a property of that name, `this.f = f` for a function `f`
+ *   among them, and `other`, whether something that is not read as a function is assigned to one.
+ * - calleeAt(name, at): how the call to `name` whose arguments hold `at` is written: "bare", "this" or
+ *   "receiver", with the offset of the name.
+ * - declares(at): whether the name at `at`, with a `(` after it, is a member's own declaration: a method of
+ *   a class, or a signature in a type or an interface.
+ */
+export function readJs(text, { jsx = false } = {}) {
+  const src = maskedJs(text, { jsx });
+  if (src == null) return null;
+  const n = src.length;
+
+  // Brackets: each opening one's close, and the one around it.
+  const close = new Map();
+  const openOf = new Map();
+  const around = new Map();
+  const opens = [];
+  {
+    const stack = [];
+    for (let i = 0; i < n; i++) {
+      const c = src[i];
+      if (c === "(" || c === "[" || c === "{") {
+        around.set(i, stack.length ? stack.at(-1) : -1);
+        opens.push(i);
+        stack.push(i);
+      } else if (c === ")" || c === "]" || c === "}") {
+        const o = stack.pop();
+        if (o === undefined) return null;
+        close.set(o, i);
+        openOf.set(i, o);
+      }
+    }
+    if (stack.length) return null;
+  }
+  /** The innermost bracket open at `at`, or -1. */
+  const enclosing = (at) => {
+    let lo = 0;
+    let hi = opens.length - 1;
+    let best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (opens[mid] < at) {
+        best = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    let o = best < 0 ? -1 : opens[best];
+    while (o >= 0 && close.get(o) < at) o = around.get(o);
+    return o;
+  };
+  const skip = (i) => {
+    while (i < n && /\s/.test(src[i])) i++;
+    return i;
+  };
+  const back = (i) => {
+    while (i >= 0 && /\s/.test(src[i])) i--;
+    return i;
+  };
+  const wordAt = (i) => {
+    WORD.lastIndex = i;
+    return WORD.exec(src)?.[0] || "";
+  };
+  /** Where the word that ends at `i` starts. */
+  const wordStart = (i) => {
+    while (i >= 0 && IDENT.test(src[i])) i--;
+    return i + 1;
+  };
+
+  // `{` that opens a class, an interface or a type: found once, by its keyword.
+  const classBodies = new Map();
+  const typeBodies = new Set();
+  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])(class|interface)(?:\\s+(?!extends\\b|implements\\b)(${NAME}))?[^{};=()]*(?:\\([^()]*\\)[^{};=()]*)?\\{`, "g"))) {
+    const at = m.index + m[0].length - 1;
+    if (m[1] === "class") classBodies.set(at, m[2] || null);
+    else typeBodies.add(at);
+  }
+  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])type\\s+${NAME}\\s*(?:<[^={}]*>)?\\s*=\\s*\\{`, "g"))) typeBodies.add(m.index + m[0].length - 1);
+  const inType = (at) => {
+    for (let o = enclosing(at); o >= 0; o = around.get(o)) if (typeBodies.has(o)) return true;
+    return false;
+  };
+
+  /** After a parameter list's close: where the body starts (`{`) or `=>` stands, past a return type. */
+  const afterParams = (i, arrow) => {
+    i = skip(i);
+    if (src[i] === ":") {
+      i++;
+      let angle = 0;
+      let seen = false;
+      for (const stop = Math.min(n, i + 2000); i < stop; i++) {
+        const c = src[i];
+        if (/\s/.test(c)) continue;
+        if (c === "=" && src[i + 1] === ">") {
+          if (arrow) break;
+          i++;
+          seen = false;
+          continue;
+        }
+        // A `{` where a type is due is an object type; after one, it is the body.
+        if (c === "{" && seen && angle === 0 && !/[|&<,:]$/.test(src.slice(Math.max(0, i - 40), i).trimEnd())) break;
+        if (c === "{" || c === "(" || c === "[") i = close.get(i);
+        else if (c === "<") angle++;
+        else if (c === ">") angle--;
+        else if (c === ";" || c === ")" || c === "}" || c === "]" || (c === "," && angle <= 0)) return -1;
+        seen = true;
+      }
+    }
+    if (arrow) return src[i] === "=" && src[i + 1] === ">" ? i : -1;
+    return src[i] === "{" ? i : -1;
+  };
+
+  // The end of an arrow's body that is an expression: where a bracket around it closes, a comma or a
+  // semicolon, or a line whose next begins another statement.
+  const expressionEnd = (i) => {
+    for (; i < n; i++) {
+      const c = src[i];
+      if (c === "(" || c === "[" || c === "{") i = close.get(i);
+      else if (c === ")" || c === "]" || c === "}" || c === "," || c === ";") return i;
+      else if (c === "\n") {
+        const p = src[back(i)];
+        const q = skip(i);
+        if (p && (IDENT.test(p) || ")]}\"'`".includes(p)) && (q >= n || (IDENT.test(src[q]) && !/^(?:in|instanceof|as|satisfies)$/.test(wordAt(q))))) return i;
+      }
+    }
+    return n;
+  };
+
+  /**
+   * The function whose expression starts at `i` (`async`, `function`, `(`, `<T>(`, or `x =>`), as
+   * { open, params, to }, or null.
+   */
+  const functionAt = (i) => {
+    i = skip(i);
+    let w = wordAt(i);
+    if (w === "async" && !/^\s*(?:=>|[,;)=])/.test(src.slice(i + 5, i + 40))) {
+      i = skip(i + 5);
+      w = wordAt(i);
+    }
+    if (w === "function") {
+      i = skip(i + 8);
+      if (src[i] === "*") i = skip(i + 1);
+      const own = wordAt(i);
+      i = skip(i + own.length);
+      if (src[i] === "<") i = afterGenerics(i);
+      if (src[i] !== "(") return null;
+      const body = afterParams(close.get(i) + 1, false);
+      return body < 0 ? null : { open: i, own, inner: [i + 1, close.get(i)], to: close.get(body) + 1 };
+    }
+    if (w) {
+      const a = skip(i + w.length);
+      if (src[a] !== "=" || src[a + 1] !== ">" || RESERVED.has(w)) return null;
+      return { open: i, own: "", inner: [i, i + w.length], to: arrowEnd(a) };
+    }
+    if (src[i] === "<") i = afterGenerics(i);
+    if (src[i] !== "(") return null;
+    const a = afterParams(close.get(i) + 1, true);
+    if (a < 0) {
+      // `((x) => ...) as Handler`: the function in the brackets, unless they are called or read from.
+      const inner = src[skip(i + 1)] === ")" ? null : functionAt(i + 1);
+      const next = src[skip(close.get(i) + 1)];
+      return inner && next !== "(" && next !== "." && /^\s*(?:(?:as|satisfies)\s[^()]*)?$/.test(src.slice(inner.to, close.get(i))) ? inner : null;
+    }
+    return a < 0 ? null : { open: i, own: "", inner: [i + 1, close.get(i)], to: arrowEnd(a) };
+  };
+  const arrowEnd = (a) => {
+    const b = skip(a + 2);
+    return src[b] === "{" ? close.get(b) + 1 : expressionEnd(b);
+  };
+  const afterGenerics = (i) => {
+    let angle = 0;
+    for (const stop = Math.min(n, i + 1000); i < stop; i++) {
+      if (close.has(i)) i = close.get(i);
+      else if (src[i] === "<") angle++;
+      else if (src[i] === ">" && src[i - 1] !== "=" && --angle === 0) return skip(i + 1);
+      else if (src[i] === ";") return n;
+    }
+    return n;
+  };
+  /** Before the type parameters that end at `p`, a `>`; or -1. */
+  const beforeGenerics = (p) => {
+    let angle = 0;
+    for (const stop = Math.max(0, p - 1000); p > stop; p--) {
+      if (openOf.has(p)) p = openOf.get(p);
+      else if (src[p] === ">" && src[p - 1] !== "=") angle++;
+      else if (src[p] === "<" && --angle === 0) return back(p - 1);
+      else if (src[p] === ";") return -1;
+    }
+    return -1;
+  };
+  const paramsOf = ([a, b]) =>
+    splitTop(src.slice(a, b))
+      .map(([x, y]) => text.slice(a + x, a + y).trim())
+      // TypeScript's `this` parameter is a type, not an argument.
+      .filter((p) => !/^this\s*:/.test(p));
+
+  // --- functions, and the bindings their parameters make --------------------------------------------
+  // `exports.run = (x) => ...` after `const run =`: the value is the function, under both names.
+  const pastChain = (i) => {
+    for (let m; (m = /^\s*(?:module\s*\.\s*exports|exports|this)(?:\s*\.\s*[\w$]+)*\s*=(?![=>])/.exec(src.slice(i, i + 200))); ) i += m[0].length;
+    return i;
+  };
+  const functions = [];
+  const bindings = new Map();
+  const bind = (name, b) => (bindings.get(name) || bindings.set(name, []).get(name)).push(b);
+  const lineStarts = [0];
+  for (let i = src.indexOf("\n"); i >= 0; i = src.indexOf("\n", i + 1)) lineStarts.push(i + 1);
+  const lineOf = (at) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= at) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+  const classAround = (at) => {
+    for (let o = enclosing(at); o >= 0; o = around.get(o)) if (classBodies.has(o)) return classBodies.get(o);
+    return null;
+  };
+  /** The block a declaration at `at` is visible in: the nearest `{`, or the file. */
+  const blockAround = (at) => {
+    let o = enclosing(at);
+    while (o >= 0 && src[o] !== "{") o = around.get(o);
+    return o < 0 ? [0, n] : [o, close.get(o)];
+  };
+
+  // Every function's extent, by where its parameters open: named or not, its parameters bind names in it.
+  const extents = new Map();
+  const ends = new Set();
+  const extent = (f) => {
+    if (extents.has(f.open)) return;
+    extents.set(f.open, f);
+    ends.add(f.to);
+    for (const [a, b] of splitTop(src.slice(...f.inner))) {
+      for (const { name } of boundNames(src.slice(f.inner[0] + a, f.inner[0] + b))) bind(name, { type: "param", from: f.open, to: f.to });
+    }
+  };
+  const define = (name, kind, offset, f) => {
+    extent(f);
+    const fn = { name, kind, offset, line: lineOf(offset), params: paramsOf(f.inner), cls: classAround(offset), ofClass: classBodies.has(enclosing(offset)), from: f.open, to: f.to, top: enclosing(offset) < 0 };
+    functions.push(fn);
+    return fn;
+  };
+
+  // Functions that are not under a name: arrows, by their `=>`, and `function` expressions.
+  for (const o of opens) {
+    if (src[o] !== "(" || inType(o)) continue;
+    const a = afterParams(close.get(o) + 1, true);
+    if (a >= 0) extent({ open: o, own: "", inner: [o + 1, close.get(o)], to: arrowEnd(a) });
+  }
+  for (const m of src.matchAll(new RegExp(`(?<![\\w$.\\u0080-\\uffff])(${NAME})\\s*=>`, "g"))) {
+    if (!RESERVED.has(m[1])) extent({ open: m.index, own: "", inner: [m.index, m.index + m[1].length], to: arrowEnd(m.index + m[0].length - 2) });
+  }
+
+  // `function f(...) {...}`: a declaration where a statement begins, else an expression whose own name
+  // is seen inside it only.
+  for (const m of src.matchAll(/(?<![\w$.])function(?![\w$])/g)) {
+    const f = functionAt(m.index);
+    if (!f) continue;
+    extent(f);
+    if (!f.own) continue;
+    let p = back(m.index - 1);
+    if (src.slice(wordStart(p), p + 1) === "async") p = back(wordStart(p) - 1);
+    const before = src.slice(wordStart(p), p + 1);
+    const declared = p < 0 || src[p] === ";" || src[p] === "}" || src[p] === "{" || src[p] === ")" || /^(?:export|default|else|do)$/.test(before) || (/\n/.test(src.slice(p + 1, m.index)) && !"=(,[:?&|!+".includes(src[p]));
+    const at = src.indexOf(f.own, m.index + 8);
+    const fn = define(f.own, "name", at, f);
+    const [from, to] = declared ? blockAround(m.index) : [f.open, f.to];
+    fn.top &&= declared;
+    fn.exported = declared;
+    bind(f.own, { type: "function", fn, from, to });
+  }
+
+  // `f(...) {...}` in a class or an object.
+  for (const o of opens) {
+    if (src[o] !== "(") continue;
+    let p = back(o - 1);
+    if (src[p] === ">") {
+      p = beforeGenerics(p);
+      if (p < 0) continue;
+    }
+    const s = wordStart(p);
+    const name = src.slice(s, p + 1);
+    if (!name || !/^[A-Za-z_$\u0080-\uffff]/.test(name)) continue;
+    const holder = enclosing(s);
+    if (STATEMENT.has(name) && !classBodies.has(holder)) continue;
+    if (holder < 0 || src[holder] !== "{" || typeBodies.has(holder)) continue;
+    let q = back(s - 1);
+    if (src[q] === "#" || src[q] === "*") q = back(q - 1);
+    const lead = src.slice(Math.max(0, q - 60), q + 1);
+    if (!"{},;".includes(src[q]) && !MODIFIER.test(lead) && !(src[q] === ")" && classBodies.has(holder))) {
+      // A class member needs no separator before it: a line of its own is enough.
+      if (!classBodies.has(holder) || !/\n/.test(src.slice(q + 1, s))) continue;
+    }
+    const body = afterParams(close.get(o) + 1, false);
+    if (body < 0) continue;
+    define(name, "method", s, { open: o, own: "", inner: [o + 1, close.get(o)], to: close.get(body) + 1 });
+  }
+
+  // --- declarations and assignments -----------------------------------------------------------------
+  const memberOther = new Set();
+  const memberSame = [];
+  const assigned = [];
+  const declared = new Set();
+  const specifier = (i) => {
+    const m = /^(?:await\s+)?(?:require|import)\s*\(\s*(["'`])/.exec(src.slice(i, i + 200));
+    if (!m) return null;
+    const at = i + m[0].length;
+    const end = src.indexOf(m[1], at);
+    if (end < 0) return null;
+    // `require("./db").run` is what it exports as `run`; `require("./db")(app)` is what a call gives.
+    const next = skip(skip(end + 1) + 1);
+    if (src[next] === "(") return null;
+    if (src[next] !== ".") return { spec: text.slice(at, end), member: null };
+    const member = wordAt(skip(next + 1));
+    return !member || src[skip(skip(next + 1) + member.length)] === "(" ? null : { spec: text.slice(at, end), member };
+  };
+  const value = (name, from, eq, scope) => {
+    const f = functionAt(pastChain(eq + 1));
+    if (f) {
+      const at = scope.at;
+      const fn = define(name, "name", at, f);
+      fn.top = scope.top;
+      fn.exported = true;
+      return bind(name, { type: "function", fn, from: scope.from, to: scope.to });
+    }
+    const req = specifier(skip(eq + 1));
+    bind(name, req ? { type: "import", spec: req.spec, imported: req.member || from, from: scope.from, to: scope.to } : { type: "value", from: scope.from, to: scope.to });
+  };
+
+  // `const a = ..., { b, c: d } = ...;`: each declarator, to the end of the statement.
+  for (const m of src.matchAll(/(?<![\w$.])(const|let|var|using)(?=[\s{[])/g)) {
+    let i = skip(m.index + m[1].length);
+    if (!(src[i] === "{" || src[i] === "[" || IDENT.test(src[i] || ""))) continue;
+    if (wordAt(i) === "enum") continue;
+    let [from, to] = blockAround(m.index);
+    if (m[1] === "var") {
+      // `var` belongs to the function around it, not to the block.
+      let o = enclosing(m.index);
+      while (o >= 0 && !(src[o] === "{" && ends.has(close.get(o) + 1))) o = around.get(o);
+      [from, to] = o < 0 ? [0, n] : [o, close.get(o)];
+    }
+    else if (src[enclosing(m.index)] === "(") {
+      // `for (const f of fs) ...`: seen in the loop, and nowhere after it.
+      from = enclosing(m.index);
+      const body = skip(close.get(from) + 1);
+      to = src[body] === "{" ? close.get(body) + 1 : expressionEnd(body);
+    }
+    const top = enclosing(m.index) < 0;
+    for (let guard = 0; guard < 10000; guard++) {
+      const at = i;
+      let left;
+      if (src[i] === "{" || src[i] === "[") {
+        left = [i, close.get(i) + 1];
+        i = left[1];
+      } else {
+        const w = wordAt(i);
+        if (!w) break;
+        left = [i, i + w.length];
+        i = left[1];
+      }
+      // Past a type to the `=`, `,` or the end of the statement.
+      i = skip(i);
+      if (src[i] === "!") i = skip(i + 1);
+      if (src[i] === ":") {
+        let angle = 0;
+        for (i++; i < n; i++) {
+          const c = src[i];
+          if (c === "(" || c === "[" || c === "{") i = close.get(i);
+          else if (c === "<") angle++;
+          else if (c === ">" && src[i - 1] !== "=") angle--;
+          else if ((c === "=" && src[i + 1] !== ">") || c === ";" || c === ")" || c === "}" || (c === "," && angle <= 0)) break;
+        }
+      }
+      const names = boundNames(src.slice(...left));
+      const scope = { from, to, top, at };
+      if (src[i] === "=") {
+        declared.add(i);
+        const destructured = src[left[0]] === "{" || src[left[0]] === "[";
+        for (const b of names) {
+          if (!destructured) value(b.name, b.name, i, scope);
+          else {
+            const req = specifier(skip(i + 1));
+            bind(b.name, req && !req.member ? { type: "import", spec: req.spec, imported: b.from, from, to } : { type: "value", from, to });
+          }
+        }
+        const f = functionAt(i + 1);
+        i = f ? f.to : expressionEnd(i + 1);
+      } else {
+        // `let f;` holds nothing yet; `for (const f of fs)` holds a value.
+        const of = /^(?:of|in)$/.test(wordAt(i));
+        for (const b of names) bind(b.name, { type: of ? "value" : "empty", from, to });
+        if (of) break;
+      }
+      i = skip(i);
+      if (src[i] !== ",") break;
+      i = skip(i + 1);
+    }
+  }
+
+  // `import a, { b, c as d } from "x"`, `import * as e from "x"`.
+  for (const m of src.matchAll(/(?<![\w$.])import\s+(?:type\s+)?([^;"'`()]*?)\s*(?<![\w$])from\s*(["'])/g)) {
+    const at = m.index + m[0].length;
+    const spec = text.slice(at, src.indexOf(m[2], at));
+    const clause = m[1];
+    const brace = clause.indexOf("{");
+    const outside = brace < 0 ? clause : clause.slice(0, brace);
+    const star = new RegExp(`\\*\\s*as\\s+(${NAME})`).exec(outside);
+    if (star) bind(star[1], { type: "value", from: 0, to: n });
+    const def = new RegExp(`^\\s*(${NAME})`).exec(outside);
+    if (def) bind(def[1], { type: "import", spec, imported: def[1], from: 0, to: n });
+    if (brace >= 0) {
+      for (const part of clause.slice(brace + 1, clause.lastIndexOf("}")).split(",")) {
+        const p = new RegExp(`^\\s*(?:type\\s+)?(${NAME})(?:\\s+as\\s+(${NAME}))?\\s*$`).exec(part);
+        if (p) bind(p[2] || p[1], { type: "import", spec, imported: p[1], from: 0, to: n });
+      }
+    }
+  }
+  for (const [at, name] of classBodies) {
+    if (!name) continue;
+    const [from, to] = blockAround(at);
+    bind(name, { type: "value", from, to });
+  }
+  for (const m of src.matchAll(/(?<![\w$.])catch\s*\(/g)) {
+    const o = m.index + m[0].length - 1;
+    const b = skip(close.get(o) + 1);
+    if (src[b] === "{") for (const { name } of boundNames(src.slice(o + 1, close.get(o)))) bind(name, { type: "param", from: o, to: close.get(b) + 1 });
+  }
+
+  // `f = ...`, `this.f = ...`, `exports.f = ...`, a class field, and `f: ...` in an object.
+  for (let i = src.indexOf("="); i >= 0; i = src.indexOf("=", i + 1)) {
+    if (src[i + 1] === "=" || src[i + 1] === ">") {
+      while (src[i + 1] === "=") i++;
+      continue;
+    }
+    if (declared.has(i)) continue;
+    let p = i - 1;
+    if ("<>!=+-*/%&|^?".includes(src[p] || " ")) {
+      // `||=`, `??=` and `&&=` can change what a name holds; `+=` and a comparison are not a function.
+      if (!/(?:\|\||&&|\?\?)$/.test(src.slice(Math.max(0, i - 2), i))) continue;
+      p = i - 3;
+    }
+    p = back(p);
+    if (src[p] === "}" || src[p] === "]") {
+      // `({ run } = tools)`, `[run] = tools`: not `list[run] = 1`, which assigns to no name.
+      const o = openOf.get(p);
+      const d = back(o - 1);
+      if (src[p] === "]" && (IDENT.test(src[d] || "") || ")]".includes(src[d] || " "))) continue;
+      if (/^(?:const|let|var|using)$/.test(src.slice(wordStart(d), d + 1))) continue;
+      for (const { name } of boundNames(src.slice(o, p + 1))) assigned.push({ name, at: o, eq: i, pattern: true });
+      continue;
+    }
+    // A class field with its type: `run: (x: string) => Promise<void> = async (x) => ...`.
+    const holder = enclosing(i);
+    if (classBodies.has(holder)) {
+      const from = Math.max(holder, src.lastIndexOf(";", i)) + 1;
+      const field = [...src.slice(from, i).matchAll(FIELD)].at(-1);
+      if (field && enclosing(from + field.index + field[0].length - 1) === holder) {
+        const f = functionAt(i + 1);
+        if (f) define(field[1], "member", from + field.index + field[0].indexOf(field[1]), f);
+        else memberOther.add(field[1]);
+        continue;
+      }
+    }
+    if (!IDENT.test(src[p] || "")) continue;
+    const s = wordStart(p);
+    const name = src.slice(s, p + 1);
+    const d = back(s - 1);
+    if (!name || (RESERVED.has(name) && src[d] !== "." && !classBodies.has(enclosing(s)))) continue;
+    if (src[d] === "." || (src[d] === "#" && classBodies.has(enclosing(s)))) {
+      const f = functionAt(pastChain(i + 1));
+      if (f) define(name, "member", s, f);
+      else {
+        // `exports.run = run` holds what the name does; anything else is something that is not read.
+        const v = skip(i + 1);
+        const same = wordAt(v) === name && (/[;,)}]/.test(src[skip(v + name.length)] || ";") || /\n/.test(src.slice(v + name.length, skip(v + name.length))));
+        // `this.run = this.run.bind(this)` is the method it was, and `exports.run = exports.go = f` is read at `f`.
+        const bound = /^this\s*\.\s*([\w$]+)\s*\.\s*bind\s*\(\s*this\s*\)\s*(?:[;,}\n]|$)/.exec(src.slice(v, v + name.length + 80));
+        if (same) memberSame.push({ name, at: s });
+        else if (bound?.[1] !== name) memberOther.add(name);
+      }
+      continue;
+    }
+    if (classBodies.has(enclosing(s))) {
+      const f = functionAt(i + 1);
+      if (f) define(name, "member", s, f);
+      else memberOther.add(name);
+      continue;
+    }
+    // A declaration's own `=` was read above, and a parameter's default belongs to its parameter.
+    if (/(?:^|[^\w$.])(?:const|let|var|using|type|enum)\s*$/.test(src.slice(Math.max(0, d - 10), s))) continue;
+    if (enclosing(s) >= 0 && src[enclosing(s)] !== "{" && src[d] !== "(" && src[d] !== ",") continue;
+    assigned.push({ name, at: s, eq: i });
+  }
+  for (const m of src.matchAll(new RegExp(`(?<![\\w$.\\u0080-\\uffff])(${NAME})\\s*:(?!:)`, "g"))) {
+    const holder = enclosing(m.index);
+    if (holder < 0 || src[holder] !== "{" || !"{,".includes(src[back(m.index - 1)]) || inType(m.index)) continue;
+    const v = m.index + m[0].length;
+    const f = functionAt(v);
+    if (f) define(m[1], "member", m.index, f);
+    // `module.exports = { run: wrap(run) }` gives an importer something else under the name.
+    else if (/(?:^|[^\w$.])(?:(?:module\s*\.\s*)?exports\s*=|export\s+default)\s*$/.test(src.slice(Math.max(0, holder - 60), holder))) {
+      const w = skip(v);
+      if (wordAt(w) !== m[1] || !/[,}]/.test(src[skip(w + m[1].length)] || "")) memberOther.add(m[1]);
+    }
+  }
+
+  const visible = (name, at) => {
+    const all = (bindings.get(name) || []).filter((b) => b.from <= at && at < b.to);
+    if (!all.length) return [];
+    const size = Math.min(...all.map((b) => b.to - b.from));
+    return all.filter((b) => b.to - b.from === size);
+  };
+  // An assignment changes the binding in sight of it, wherever it stands.
+  const known = new Set();
+  for (const f of functions) known.add(f.offset);
+  for (const a of assigned) {
+    if (known.has(a.at)) continue;
+    const at = visible(a.name, a.at)[0];
+    // A parameter given a default, or a declarator already read.
+    if (at?.type === "param" && extents.has(at.from) && a.at < extents.get(at.from).inner[1] && a.at >= at.from) continue;
+    if (enclosing(a.at) >= 0 && src[enclosing(a.at)] === "(" && (!at || at.type === "param")) continue;
+    const f = a.pattern ? null : functionAt(pastChain(a.eq + 1));
+    const scope = at ? { from: at.from, to: at.to } : { from: 0, to: n };
+    if (f) {
+      const fn = define(a.name, "name", a.at, f);
+      fn.exported = true;
+      bind(a.name, { type: "function", fn, ...scope });
+    } else bind(a.name, { type: "value", ...scope });
+  }
+
+  functions.sort((a, b) => a.offset - b.offset);
+  return {
+    functions,
+    visible: (name, at) => {
+      const bs = visible(name, at);
+      // `let f;` and then `f = (x) => ...`: the declaration itself holds nothing.
+      const held = bs.filter((b) => b.type !== "empty");
+      return held.length ? held : bs;
+    },
+    members: (name) => {
+      const held = functions.filter((f) => f.name === name && f.kind !== "name");
+      let other = memberOther.has(name);
+      for (const m of memberSame) {
+        if (m.name !== name) continue;
+        const seen = visible(name, m.at).filter((b) => b.type !== "empty");
+        if (seen.length && seen.every((b) => b.type === "function")) held.push(...seen.map((b) => b.fn));
+        else other = true;
+      }
+      return { functions: held, other };
+    },
+    calleeAt: (name, at) => {
+      for (let o = enclosing(at); o >= 0; o = around.get(o)) {
+        if (src[o] !== "(") continue;
+        let p = back(o - 1);
+        // `run<string>(x)` and `run?.(x)`.
+        if (src[p] === ">" && src[p - 1] !== "=") {
+          p = beforeGenerics(p);
+          if (p < 0) continue;
+        }
+        if (src[p] === "." && src[p - 1] === "?") p = back(p - 2);
+        const s = wordStart(p);
+        if (src.slice(s, p + 1) !== name) continue;
+        p = back(s - 1);
+        if (src[p] === "#") p = back(p - 1);
+        if (src[p] === "?" || src[p] === ".") {
+          const q = back(src[p - 1] === "?" ? p - 2 : p - 1);
+          const r = wordStart(q);
+          return { form: src.slice(r, q + 1) === "this" && src[back(r - 1)] !== "." ? "this" : "receiver", at: s };
+        }
+        return { form: "bare", at: s };
+      }
+      return null;
+    },
+    declares: (at) => inType(at) || (classBodies.has(enclosing(at)) && !/[=(,?:&|]/.test(src[back(at - 1)])),
+  };
+}

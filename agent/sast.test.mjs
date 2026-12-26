@@ -934,6 +934,21 @@ test("a helper pass semgrep does not finish names the files whose calls to helpe
   );
 });
 
+test("a helper pass scans only files in a language the helper can be called from", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "calls.py": "from lib import helper\nhelper(x)\n",
+    "page.js": "helper(x);\n",
+    "page.rb": "helper(x)\n",
+  };
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      assert.equal(sastFailures(dir).couldNotRun, undefined);
+      assert.deepEqual(calls(), [4, "hop 2"]);
+    })
+  );
+});
+
 test("a call stopped by a signal that is not the timeout is retried, and named by its signal, not as slow", () => {
   // As the kernel's out-of-memory killer would: SIGKILL, at once, from outside. A smaller batch may
   // fit, so it is split like a timeout; what is still killed alone is not called slow.

@@ -258,3 +258,37 @@ scanner("a helper defined after a literal semgrep was given without its text is 
     });
   }
 });
+
+// Semgrep gives a result's offset in bytes: past enough characters outside ASCII, the sink in the first
+// run() read as one in the second.
+scanner("a helper in C is followed from C++, and one in a header from C", () => {
+  const helper = (name) => `#include <stdlib.h>\nvoid ${name}(char *cmd) { system(cmd); }\n`;
+  const caller = (name) => `#include <stdlib.h>\nint main(void) {\n  ${name}(getenv("QUERY_STRING"));\n  return 0;\n}\n`;
+  within({ "run.c": helper("run_c"), "main.cpp": caller("run_c"), "run.hpp": helper("run_hpp"), "other.c": caller("run_hpp") }, (d) => {
+    const { failures } = sastFailures(d);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /main\.cpp:3 \(via run_c\(\)/);
+    assert.match(failures[0], /other\.c:3 \(via run_hpp\(\)/);
+  });
+});
+
+scanner("two helpers of one name are told apart below text that is not ASCII", () => {
+  const app = `# ${"é".repeat(300)}
+import os
+from flask import request
+class A:
+    def run(self, x):
+        os.system(x)
+    @app.route('/')
+    def h(self):
+        self.run(request.args['a'])
+class B:
+    def run(self, x):
+        os.system("b " + x)
+`;
+  within({ "app.py": app }, (d) => {
+    const { failures } = sastFailures(d);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /app\.py:9 \(via run\(\) at app\.py:5\)/);
+  });
+});

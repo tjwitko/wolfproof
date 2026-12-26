@@ -1,0 +1,203 @@
+// Injection through a JavaScript or TypeScript helper, however the helper is written (sast-hops.mjs,
+// js-functions.mjs). One project and one scan for all of them: each case is a directory of its own,
+// and RUN in it becomes a name no other case has.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { spawnSync } from "child_process";
+import { tmpdir } from "os";
+import path from "path";
+
+import { sastScan } from "./sast.mjs";
+import { setting } from "../lib/settings.mjs";
+
+const haveSemgrep = spawnSync("semgrep", ["--version"], { env: { ...process.env, SEMGREP_ENABLE_VERSION_CHECK: "0" } }).status === 0;
+const required = setting(process.env, "REQUIRE_SCANNERS") === "1";
+const scanner = (name, fn) =>
+  test(name, { skip: !haveSemgrep && !required && "semgrep not installed" }, () => {
+    assert.ok(haveSemgrep, "WOLFPROOF_REQUIRE_SCANNERS is set and semgrep is not on PATH");
+    fn();
+  });
+
+const HEAD = 'const { exec } = require("child_process");\n';
+const ESM = 'import { exec } from "child_process";\n';
+const route = (call) => `app.get("/x", (req, res) => { ${call} });\n`;
+const CALL = route("RUN(req.query.a);");
+const one = (helper, call = CALL, ext = "js") => ({ [`a.${ext}`]: `${HEAD}${helper}\n${call}` });
+
+const BLOCKS = {
+  declaration: one("function RUN(x) { exec(x); }"),
+  "async declaration": one("async function RUN(x) { exec(x); }"),
+  arrow: one("const RUN = (x) => exec(x);"),
+  "arrow, one bare parameter": one("const RUN = x => exec(x);"),
+  "async arrow": one("const RUN = async (x) => { await exec(x); };"),
+  "function expression": one("const RUN = function (x) { exec(x); };"),
+  "declared, then assigned": one("let RUN;\nRUN = (x) => exec(x);"),
+  "typed arrow": one("const RUN = async (x: string, n: Map<string, number> = new Map()): Promise<void> => { exec(x); };", CALL, "ts"),
+  "annotated arrow": one("const RUN: (x: string) => void = (x) => { exec(x); };", CALL, "ts"),
+  overloads: one("function RUN(x: string): void;\nfunction RUN(x: any) { exec(x); }", CALL, "ts"),
+  "brackets in defaults": one("const RUN = (o = f(1, (2)), x = g(3, 4)) => exec(x);", route("RUN(1, req.query.a);")),
+  destructured: one("const RUN = ({ x }) => exec(x);", route("RUN({ x: req.query.a });")),
+  "a $ in the name": one("const $RUN = (x) => exec(x);", route("$RUN(req.query.a);")),
+  "text that is not ASCII above it": one("// ééééé 😀😀😀😀😀😀\nconst RUN = (x) => exec(x);\nconst other = (x) => x;"),
+  "JSX in the file": one("const RUN = (x) => exec(x);\nconst T = () => <p title=\"it's\">don't {a && <b/>}</p>;", CALL, "jsx"),
+  "a callback after it": one("function RUN(x) { exec(x); }", route("RUN(req.query.a, (e) => { res.send(e); });")),
+  "a callback to an arrow": one("const RUN = (x, cb) => { exec(x, cb); };", route("RUN(req.query.a, (e, o) => { res.send(o); });")),
+  "an optional call": one("const RUN = (x) => exec(x);", route("RUN?.(req.query.a);")),
+  "a call with type arguments": one("function RUN<T>(x: T) { exec(x); }", route("RUN<string>(req.query.a);"), "ts"),
+  "this, a method": one("class A { RUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
+  "this, a method bound to itself": one("class A { constructor() { this.RUN = this.RUN.bind(this); }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
+  "this, a private method": one("class A { #RUN(x) { exec(x); }\nh(req, res) { this.#RUN(req.query.a); } }", ""),
+  "this, a function set on it": one("function A() { this.RUN = (x) => { exec(x); };\nthis.h = (req, res) => { this.RUN(req.query.a); }; }", ""),
+  "this, a property of the object": one("const o = { RUN: async (x) => { exec(x); }, h(req, res) { this.RUN(req.query.a); } };", ""),
+  "helper of a helper": one("const RUN = (x) => exec(x);\nconst outerRUN = async (y) => { RUN(y); };", route("outerRUN(req.query.a);")),
+  "another scope's own name": one("const RUN = (x) => exec(x);\nfunction k() { const RUN = 1; return RUN; }"),
+  "from TypeScript, a JavaScript helper": { "lib.js": `${ESM}export const RUN = (x) => { exec(x); };\n`, "a.ts": `import { RUN } from "./lib";\n${CALL}` },
+  imported: { "lib.js": `${ESM}export const RUN = async (x) => { exec(x); };\n`, "a.js": `import { RUN } from "./lib.js";\n${CALL}` },
+  "required from exports": { "lib.js": `${HEAD}exports.RUN = (x) => exec(x);\n`, "a.js": `const { RUN } = require("./lib");\n${CALL}` },
+  "required from an object": { "lib/index.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`, "a.js": `const { RUN } = require("./lib");\n${CALL}` },
+  "imported, the name defined in another file too": {
+    "lib.js": `${ESM}export const RUN = (x) => exec(x);\n`,
+    "web.js": "export const RUN = (x) => x;\n",
+    "a.js": `import { RUN } from "./lib.js";\n${CALL}`,
+  },
+  "imported from a package of the workspace": {
+    "package.json": '{ "dependencies": { "pkg": "workspace:*" } }',
+    "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`,
+    "a.js": `const { RUN } = require("pkg");\n${CALL}`,
+  },
+  "imported by a path alias": { "lib.ts": `${ESM}export const RUN = (x) => exec(x);\n`, "a.ts": `import { RUN } from "@/lib";\n${CALL}` },
+};
+
+const ADVISES = {
+  reassigned: one("let RUN = (x) => exec(x);\nRUN = safe;"),
+  "reassigned in another function": one("let RUN = (x) => exec(x);\nfunction mock() { RUN = () => {}; }"),
+  "reassigned by a pattern": one("let RUN = (x) => exec(x);\n({ RUN } = tools);"),
+  "declared twice": one("function RUN(x) { exec(x); }\nfunction RUN(x) { return x; }"),
+  "shadowed by a parameter": one("const RUN = (x) => exec(x);", "app.get('/x', (req, res, RUN) => { RUN(req.query.a); });\n"),
+  "shadowed by a pattern": one("const RUN = (x) => exec(x);", route("const { RUN } = tools; RUN(req.query.a);")),
+  "shadowed by a second function": one("const RUN = (x) => exec(x);", route("const RUN = (x) => x; RUN(req.query.a);")),
+  "a loop's own name": one("const RUN = (x) => exec(x);", route("for (const RUN of fns) { RUN(req.query.a); }")),
+  "a method, called bare": one("class A { RUN(x) { exec(x); } }\nconst RUN = make();"),
+  "this, two classes": one("class A { RUN(x) { exec(x); } }\nclass B { RUN(x) { return x; }\nh(req, res) { this.RUN(req.query.a); } }", ""),
+  "this, replaced": one("class A { constructor(o) { this.RUN = o.RUN; }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
+  "through an object": one("const o = { RUN: (x) => exec(x) };", route("o.RUN(req.query.a);")),
+  "through exports": one("exports.RUN = (x) => exec(x);", route("exports.RUN(req.query.a);")),
+  "imported from the other file": {
+    "lib.js": `${ESM}export const RUN = (x) => exec(x);\n`,
+    "web.js": "export const RUN = (x) => x;\n",
+    "a.js": `import { RUN } from "./web.js";\n${CALL}`,
+  },
+  "exported wrapped": { "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN: wrap(RUN) };\n`, "a.js": `const { RUN } = require("./lib");\n${CALL}` },
+  "imported by an alias, only a method has the name": { "lib.ts": `${ESM}export class A { RUN(x) { exec(x); } }\n`, "a.ts": `import { RUN } from "@/tools";\n${CALL}` },
+  "imported under another name than it has": { "lib.js": `${HEAD}exports.RUN = (x) => exec(x);\n`, "a.js": `const { other: RUN } = require("./lib");\n${CALL}` },
+  "from a module of Node's": { "lib.js": `${HEAD}exports.RUN = (x) => exec(x);\n`, "a.js": `const { RUN } = require("node:util");\n${CALL}` },
+  "imported, but only inside another function": { "lib.js": `${HEAD}module.exports = function () { const RUN = (x) => exec(x); return RUN; };\n`, "a.js": `const { RUN } = require("./lib");\n${CALL}` },
+  "imported by an alias, only inside another function": { "lib.ts": `${HEAD}export function make() { const RUN = (x) => exec(x); return RUN; }\n`, "a.ts": `import { RUN } from "@/tools";\n${CALL}` },
+  "from a package of the same name": {
+    "package.json": '{ "dependencies": { "pkg": "^1.0.0" } }',
+    "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`,
+    "a.js": `const { RUN } = require("pkg");\n${CALL}`,
+  },
+};
+
+// The value goes to a parameter that reaches no sink.
+const QUIET = {
+  "the other parameter": one("const RUN = (o = f(1, (2)), x) => exec(x);", route("RUN(req.query.a, 1);")),
+  "a constant": one("const RUN = (x) => exec(x);", route("RUN('ls');")),
+  "overwritten first": one("const RUN = (x) => { x = 'ls'; exec(x); };"),
+};
+
+function scan(groups, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), "sast-js-"));
+  try {
+    const cases = groups.flatMap((g, k) => Object.entries(g).map(([name, files], i) => ({ name, files, group: k, id: `g${k}c${i}` })));
+    for (const { id, files } of cases)
+      for (const [rel, body] of Object.entries(files)) {
+        const at = path.join(dir, id, rel);
+        mkdirSync(path.dirname(at), { recursive: true });
+        writeFileSync(at, body.replaceAll("RUN", `run_${id}`));
+      }
+    const r = sastScan(dir);
+    fn(r, cases, (id) => r.findings.filter((f) => f.via && f.at.startsWith(`${id}/`)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+scanner("request data passed to a JavaScript or TypeScript helper blocks, however the helper is written, when the name means that helper", () => {
+  scan([BLOCKS, ADVISES, QUIET], (r, cases, found) => {
+    assert.equal(r.couldNotRun, undefined);
+    assert.deepEqual(r.unparsed, []);
+    const got = Object.fromEntries(cases.map((c) => [`${c.group} ${c.name}`, found(c.id).some((f) => f.blocking) ? "blocks" : found(c.id).length ? "advises" : "quiet"]));
+    const want = Object.fromEntries(cases.map((c) => [`${c.group} ${c.name}`, ["blocks", "advises", "quiet"][c.group]]));
+    assert.deepEqual(got, want);
+    const nonAscii = cases.find((c) => c.name.startsWith("text that is not ASCII"));
+    assert.match(found(nonAscii.id)[0].via, /a\.js:3$/);
+  });
+});
+
+// A regular expression after `if (...)` is one the reader takes for a division, and the quote in it
+// for a string that does not end. Semgrep reads the file.
+scanner("a helper whose definition could not be read is named as not checked, and a declaration beside it is still followed", () => {
+  const odd = "if (a) /'/.test(b);\n";
+  scan([{ arrow: { "a.js": `${HEAD}${odd}const RUN = (x) => exec(x);\n${CALL}` } }], (r, [c], found) => {
+    assert.deepEqual(found(c.id), []);
+    assert.equal(r.couldNotRun.length, 1);
+    assert.match(r.couldNotRun[0], new RegExp(`^1 file\\(s\\) define a helper that is called and whose definition could not be read, so request data passed to it was not checked: run_${c.id} in ${c.id}/a\\.js\\.$`));
+  });
+  // Only where a call could mean the helper: not where nothing calls it, or the name is something else's.
+  const lib = `${HEAD}${odd}const RUN = (x) => exec(x);\n`;
+  const other = 'export function RUN(x) { return x; }\n';
+  const ts = "interface Cache { RUN(key: string): string; }\nabstract class Base { abstract RUN(key: string): string; }\n";
+  const not = {
+    "nothing's": { "b.js": "class A { RUN(x) { return x; } }\nfunction RUN(x) { return x; }\nexport { RUN };\n" },
+    "a global's": { "a.js": `${HEAD}${odd}const fetch = (x) => exec(x);\n`, "b.js": route("fetch(req.query.a);") },
+    "an object's": { "b.js": "const o = { RUN(x) { return x; } };\n" },
+    "after a dot on the line above": { "b.js": route("app.locals.db.\n    RUN(req.query.a);") },
+    "a folder's": { "lib/index.js": other, "b.js": `import { RUN } from "./lib";\n${CALL}` },
+    "in a file already named as not parsed": { "a.js": `${lib}${CALL}function broken( { = ;\n` },
+    "a map's": { "b.js": route("cache.RUN(req.query.a); cache?.RUN(req.query.a); app.locals.db\n    .RUN(req.query.a);") },
+    "in its own file, a map's": { "a.js": `${lib}${route("cache.RUN(req.query.a);")}` },
+    "the file's own": { "b.js": `${other}${CALL}` },
+    "a parameter": { "b.js": "module.exports = (RUN) => { app.get('/x', (req, res) => RUN(req.query.a)); };\n" },
+    "another file's": { "lib.js": other, "b.js": `import { RUN } from "./lib";\n${CALL}` },
+    "a package's": { "package.json": '{"dependencies":{"lodash":"4"}}', "b.js": `import { RUN } from "lodash";\n${CALL}` },
+    "a built-in module's": { "b.js": `import { RUN } from "node:fs";\n${CALL}` },
+    "the class's own": { "b.js": "class A { RUN(x) { return x; } b(req) { return this.RUN(req.query.a); } }\n" },
+    "a signature": { "b.ts": ts },
+    "a function with no name, exported": { "a.js": `${ESM}export default (x) => exec(x);\n`, "b.js": `import RUN from "./a";\n${CALL}` },
+    "an operator that is written like a call": { "a.js": `${HEAD}${odd}const o = { delete: (x) => exec(x) };\ndelete (o.b);\n` },
+    "with no argument": { "b.js": 'import { RUN } from "./a";\nRUN();\n' },
+    "in a comment": { "b.js": "// RUN(x) and\n/*\n * RUN(y)\n */\n" },
+  };
+  const withLib = (cases) => Object.fromEntries(Object.entries(cases).map(([name, files]) => [name, { "a.js": lib, ...files }]));
+  scan([withLib(not)], (r) => assert.equal(r.couldNotRun, undefined));
+  const its = {
+    "in its own file": { "a.js": `${lib}${CALL}` },
+    "in its own file, where the name was read and the function was not": { "a.js": "", "a.ts": `${HEAD}const RUN = (x: string): { ${"a: string; ".repeat(200)} } => { return exec(x); };\n${CALL}` },
+    "through this, in a class of another file": { "b.js": "class B extends A { b(req) { return this.RUN(req.query.a); } }\n" },
+    imported: { "b.js": `import { RUN } from "./a";\n${CALL}` },
+    required: { "b.js": `const { RUN } = require("./a");\n${CALL}` },
+    "handed on by another file": { "index.js": 'export * from "./a";\n', "b.js": `import { RUN } from "./index";\n${CALL}` },
+    "as a script's global": { "b.js": CALL },
+    "in a class's field": { "b.js": "class A { v = RUN(q); }\n" },
+    "where the caller could not be read either": { "b.js": `${odd}${CALL}` },
+  };
+  scan([withLib(its)], (r, cases) => {
+    const [line, ...rest] = r.couldNotRun;
+    assert.deepEqual(rest, []);
+    assert.deepEqual(cases.filter((c) => !new RegExp(`run_${c.id} in ${c.id}/a\\.[jt]s\\b`).test(line)).map((c) => c.name), []);
+  });
+  const words = {
+    delete: { "a.js": `${HEAD}${odd}const o = { delete: (x) => exec(x), b(req) { return this.delete(req.query.a); } };\n` },
+    of: { "a.js": `${HEAD}${odd}const of = (x) => exec(x);\n${route("of(req.query.a);")}` },
+  };
+  scan([words], (r, cases) => {
+    for (const c of cases) assert.match(r.couldNotRun[0], new RegExp(`[:;] ${c.name} in ${c.id}/a\\.js[.;]`));
+  });
+  scan([{ declaration: { "a.js": `${HEAD}${odd}function RUN(x) { exec(x); }\n${CALL}` } }], (r, [c], found) => {
+    assert.equal(r.couldNotRun, undefined);
+    assert.equal(found(c.id)[0]?.blocking, true);
+  });
+});

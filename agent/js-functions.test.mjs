@@ -1,0 +1,222 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { readJs, boundNames } from "./js-functions.mjs";
+import { maskedJs, literalSpans } from "./literals.mjs";
+
+const fns = (text, o) => readJs(text, o).functions.map((f) => `${f.name}/${f.kind}(${f.params.join(" | ")})`);
+/** What the last `run(` in the text calls: the kinds of the bindings its name has there. */
+const seen = (text, o) => {
+  const js = readJs(text, o);
+  const at = text.lastIndexOf("run(");
+  return [...new Set(js.visible("run", at).map((b) => (b.type === "function" ? `line ${b.fn.line}` : b.type)))];
+};
+
+test("every way of writing a function under a name is read, with its parameters in order", () => {
+  for (const [text, want] of [
+    ["function run(a, b) {}", "run/name(a | b)"],
+    ["export default async function run(a) {}", "run/name(a)"],
+    ["function* run(a) {}", "run/name(a)"],
+    ["const run = (a) => go(a);", "run/name(a)"],
+    ["const run = a => go(a)", "run/name(a)"],
+    ["const run = async a => { go(a); }", "run/name(a)"],
+    ["const run = async (a) => { go(a); }", "run/name(a)"],
+    ["const run = function (a) {}", "run/name(a)"],
+    ["let run; run = (a) => a;", "run/name(a)"],
+    ["exports.run = (a) => a;", "run/member(a)"],
+    ["this.run = async (a) => a;", "run/member(a)"],
+    ["Query.prototype.run = function (a) {};", "run/member(a)"],
+    ["const o = { run: (a) => a };", "run/member(a)"],
+    ["const o = { async run(a) {} };", "run/method(a)"],
+    ["class A { static async run(a) {} }", "run/method(a)"],
+    ["class A { #run(a) {} }", "run/method(a)"],
+    ["class A { run = (a) => a; }", "run/member(a)"],
+    // Words of the language can name a member.
+    ["const o = { delete(a) {} };", "delete/method(a)"],
+    ["class A { async delete(a) {} }", "delete/method(a)"],
+    ["class A { catch(a) {} }", "catch/method(a)"],
+    ["exports.delete = (a) => a;", "delete/member(a)"],
+    ["const o = { delete: (a) => a };", "delete/member(a)"],
+    ["class A { run: Handler = (a) => a; }", "run/member(a)"],
+    ["const run: Handler = (a) => a;", "run/name(a)"],
+    // Brackets, commas and arrows that are not the parameter list's own.
+    ["const run = (o = f(1, (2)), x = g(3, [4, 5])) => x;", "run/name(o = f(1, (2)) | x = g(3, [4, 5]))"],
+    ["const run = (x, cb = (e, f) => {}) => x;", "run/name(x | cb = (e, f) => {})"],
+    ["const run = ({ a, b: { c } }, ...rest) => c;", "run/name({ a, b: { c } } | ...rest)"],
+    ["const run = (s = ')', t = /[)]/) => s;", "run/name(s = ')' | t = /[)]/)"],
+    ["const run = (a /* ) */, b) => a;", "run/name(a /* ) */ | b)"],
+  ])
+    assert.deepEqual(fns(text), [want], text);
+  for (const [text, want] of [
+    ["const run = (a: string, m: Map<string, number> = new Map()): Promise<void> => {};", "run/name(a: string | m: Map<string, number> = new Map())"],
+    ["const run: (x: string) => void = (a) => {};", "run/name(a)"],
+    ["const run = async <T,>(a: T): Promise<T> => a;", "run/name(a: T)"],
+    ["function run<T extends { a: string }>(a: T): { b: T } { return { b: a }; }", "run/name(a: T)"],
+    ["const run = ((a: string) => a) as unknown as Handler;", "run/name(a: string)"],
+    ["const run = ((a) => a) satisfies Handler;", "run/name(a)"],
+    ["const run = <T extends { a?: string; b: (c: string) => T }>(a: T) => a;", "run/name(a: T)"],
+    ["function run<T extends { a: string; b: string | null }>(a: T, b: T[]) {}", "run/name(a: T | b: T[])"],
+    ["class A { run<T extends (...x: never[]) => unknown, P extends Q<T>>(a: T): R<T> { return a; } }", "run/method(a: T)"],
+    ["class A {\n  b = 1\n  private run: (x: string) => Promise<void> = async (a) => { const c: D = 1; };\n}", "run/member(a)"],
+    ["function run(this: Db, a: string) {}", "run/name(a: string)"],
+    ["class A { private run(a: string): void {} }", "run/method(a: string)"],
+  ])
+    assert.deepEqual(fns(text), [want], text);
+});
+
+test("what only looks like a function is not read as one", () => {
+  for (const text of [
+    "run(a, (b) => { go(b); });",
+    "run(a, function () {});",
+    "if (run(a)) { go(); }",
+    "{ if (a) { go(); } for (const b of c) { go(); } while (a) { go(); } switch (a) { } }",
+    "try { go(); } catch (e) { go(); }",
+    "obj.run(a);\n{ go(); }",
+    "const s = 'function run(a) {}'; // const run = (a) => a;\n/* function run(a) {} */",
+    "const s = `function run(a) {}`;",
+    "const re = /function run(a) {}/;",
+    "interface Q { run(a: string): void; run: (a: string) => void }",
+    "type Q = { run(a: string): void; run: (a: string) => void };",
+    "declare function run(a: string): void;",
+    "const run = make((a) => a);",
+    "const run = ((a) => a)(1);",
+    "const run = ((a) => a).bind(b);",
+    "class A { run: Handler = make(); }",
+    "const run = cond ? 1 : 2;",
+  ])
+    assert.deepEqual(fns(text), [], text);
+});
+
+test("a name means what the nearest scope says it does", () => {
+  const def = "const run = (x) => x;\n";
+  assert.deepEqual(seen(`${def}run(a);`), ["line 1"]);
+  assert.deepEqual(seen(`${def}function h() { if (a) { run(a); } }`), ["line 1"]);
+  assert.deepEqual(seen(`${def}function k() { const run = 1; }\nrun(a);`), ["line 1"], "another function's own name");
+  assert.deepEqual(seen(`${def}for (const run of fs) { go(run); }\nrun(a);`), ["line 1"], "after the loop");
+  assert.deepEqual(seen(`${def}const k = (run) => run;\nrun(a);`), ["line 1"]);
+  assert.deepEqual(seen(`${def}function h() { const run = (y) => y; run(a); }`), ["line 2"]);
+  // Shadowed.
+  for (const [body, type] of [
+    ["function h(run) { run(a); }", "param"],
+    ["const h = ({ run }) => run(a);", "param"],
+    ["const h = ({ b: [run] }) => { run(a); };", "param"],
+    ["const h = run => run(a);", "param"],
+    ["class A { h(run) { run(a); } }", "param"],
+    ["try {} catch (run) { run(a); }", "param"],
+    ["function h() { const run = make(); run(a); }", "value"],
+    ["function h() { const { run } = tools; run(a); }", "value"],
+    ["function h() { const { go: run = 1 } = tools; run(a); }", "value"],
+    ["function h() { class run {} run(a); }", "value"],
+    ["for (const run of fs) { run(a); }", "value"],
+    ["function h() { if (b) { var run = 1; } run(a); }", "value"],
+  ])
+    assert.deepEqual(seen(def + body), [type], body);
+  // Given a second value, here or in any function that sees the same name.
+  for (const [body, types] of [
+    ["let run = (x) => x;\nrun = other;\nrun(a);", ["line 1", "value"]],
+    ["let run = (x) => x;\nrun ||= other;\nrun(a);", ["line 1", "value"]],
+    ["let run = (x) => x;\n({ run } = tools);\nrun(a);", ["line 1", "value"]],
+    ["let run = (x) => x;\n[run] = tools;\nrun(a);", ["line 1", "value"]],
+    ["let run = (x) => x;\nfunction k() { run = (y) => y; }\nrun(a);", ["line 1", "line 2"]],
+    ["function run(x) {}\nfunction run(y) {}\nrun(a);", ["line 1", "line 2"]],
+  ])
+    assert.deepEqual(seen(body), types, body);
+  // These say nothing about it.
+  assert.deepEqual(seen(`${def}list[run] = 1;\no.run = 2;\nif (run == 1) {}\nrun(a);`), ["line 1"]);
+  assert.deepEqual(seen("let run;\nrun = (x) => x;\nrun(a);"), ["line 2"]);
+});
+
+test("an import is known by its module and the name it was exported under", () => {
+  const b = (text) => readJs(text).visible("run", text.length - 1).map((x) => [x.type, x.imported, x.spec]);
+  for (const text of [
+    'import { run } from "./db.js";\n',
+    'import x, { a, run } from "./db.js";\n',
+    'const { run } = require("./db.js");\n',
+    'const { run } = await import("./db.js");\n',
+  ])
+    assert.deepEqual(b(text), [["import", "run", "./db.js"]], text);
+  assert.deepEqual(b('import { go as run } from "./db.js";\n'), [["import", "go", "./db.js"]]);
+  assert.deepEqual(b('const { go: run } = require("./db.js");\n'), [["import", "go", "./db.js"]]);
+  assert.deepEqual(b('import * as run from "./db.js";\n'), [["value", undefined, undefined]]);
+  assert.deepEqual(b('const run = require("./db.js").go;\n'), [["import", "go", "./db.js"]]);
+  for (const text of ['const run = require("./db.js")(app);\n', 'const run = require("util").promisify(go);\n', 'const { run } = require("./db.js").tools;\n'])
+    assert.deepEqual(b(text).map((x) => x[0]), ["value"], text);
+});
+
+test("a property's functions, and whether anything else is held under its name", () => {
+  const m = (text) => {
+    const r = readJs(text).members("run");
+    return [r.functions.map((f) => f.line), r.other];
+  };
+  assert.deepEqual(m("class A { run(x) {} }"), [[1], false]);
+  assert.deepEqual(m("class A { run(x) {} }\nclass B { run(x) {} }"), [[1, 2], false]);
+  assert.deepEqual(m("class A { constructor() { this.run = this.run.bind(this); }\nrun(x) {} }"), [[2], false]);
+  assert.deepEqual(m("const run = (x) => x;\nexports.run = run;"), [[1], false]);
+  assert.deepEqual(m("const run = (x) => x;\nfunction A(run) { this.run = run; }"), [[], true]);
+  assert.deepEqual(m("class A { constructor(o) { this.run = o.run; }\nrun(x) {} }"), [[2], true]);
+  assert.deepEqual(m("const run = (x) => x;\nmodule.exports = { run: wrap(run) };"), [[], true]);
+  assert.deepEqual(m("const run = (x) => x;\nmodule.exports = { run: run };"), [[], false]);
+});
+
+test("a call is bare, through this, or through something else", () => {
+  const form = (text) => readJs(text).calleeAt("run", text.indexOf("ARG"))?.form;
+  for (const [text, want] of [
+    ["run(ARG)", "bare"],
+    ["await run(1, { a: [ARG] })", "bare"],
+    ["run<Map<string, T>>(ARG)", "bare"],
+    ["run?.(ARG)", "bare"],
+    ["this.run(ARG)", "this"],
+    ["this?.run(ARG)", "this"],
+    ["this\n  .run(ARG)", "this"],
+    ["this.#run(ARG)", "this"],
+    ["o.run(ARG)", "receiver"],
+    ["o.this.run(ARG)", "receiver"],
+    ["exports.run(ARG)", "receiver"],
+    ["make().run(ARG)", "receiver"],
+  ])
+    assert.equal(form(text), want, text);
+  assert.equal(form("other(ARG)"), undefined);
+});
+
+test("a source that cannot be followed gives null, and JSX can be", () => {
+  for (const text of ["function run(x) {", "const s = 'open;\n", "run(]);", "const s = `open"]) assert.equal(readJs(text), null, text);
+  const page = `const run = (x) => { go(x); };
+const T = () => <>
+  <Row<Item> title="it's" // don't
+    onClick={(e) => { run(e); }} render={() => <b>{"}"}</b>} />
+  isn't {items.map((i) => <Li key={i}>{i.a /* ' */}</Li>)} a /b
+</>;
+const less = a < b && c > d;
+function after(y) {}
+`;
+  assert.equal(readJs(page), null, "a .ts file has no elements");
+  assert.deepEqual(fns(page, { jsx: true }), ["run/name(x)", "T/name()", "after/name(y)"]);
+  assert.deepEqual(fns("const run = <T,>(x: T) => x;\nconst b = <T extends object>(x: T) => x;", { jsx: true }), ["run/name(x: T)", "b/name(x: T)"]);
+  const masked = maskedJs(page, { jsx: true });
+  assert.equal(masked.length, page.length);
+  assert.deepEqual([...masked.matchAll(/\n/g)].map((m) => m.index), [...page.matchAll(/\n/g)].map((m) => m.index));
+  assert.ok(!/don|isn|title/.test(masked));
+  // Reading a file over the size limit is as it was: an element is not followed there.
+  assert.equal(literalSpans(page, "js"), null);
+});
+
+test("boundNames reads a pattern's own names, and where each is taken from", () => {
+  assert.deepEqual(boundNames("{ a, b: c, d = f(1, 2), e: { g }, ...h }: T"), [
+    { name: "a", from: "a" },
+    { name: "c", from: "b" },
+    { name: "d", from: "d" },
+    { name: "g", from: "e" },
+    { name: "h", from: "h" },
+  ]);
+  assert.deepEqual(boundNames("[a, , b = 1]").map((b) => b.name), ["a", "b"]);
+  assert.deepEqual(boundNames("private readonly db: Db"), [{ name: "db", from: "db" }]);
+});
+
+test("a large file is read in one pass", () => {
+  // One line of nested functions, as a bundle is written: reading it once per name took minutes.
+  const one = "function(e,t,n){var r=n(1);t.run=function(e){return r(e)};var o=(e,t)=>{r(e,t)}},";
+  const bundle = `!function(m){}([${one.repeat(8000)}]);`;
+  const start = process.hrtime.bigint();
+  assert.equal(readJs(bundle).functions.length, 16000);
+  assert.ok(Number(process.hrtime.bigint() - start) / 1e9 < 10);
+});

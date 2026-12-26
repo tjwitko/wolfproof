@@ -27,6 +27,7 @@
 // defect in another form.
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
+import { isBuiltin } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
 import { tmpdir } from "os";
@@ -38,7 +39,8 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, loadTaintRules, summaryRules, hopRules, toSummary, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, hopRules, toSummary, charOffset, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
@@ -540,6 +542,13 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
     couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
     // could-not-run: sast-incomplete
     couldNotRun.push(...ownFailureLines(projectDir, hops.failed, (n) => `request data ${n} file(s) pass to a project helper was not checked`));
+    // A file semgrep did not parse whole is named for that already.
+    const unplaced = [...hops.unplaced].filter(([f]) => !unparsed.has(path.relative(projectDir, f)));
+    if (unplaced.length) {
+      const named = unplaced.map(([f, names]) => `${[...names].join(", ")} in ${path.relative(projectDir, f)}`);
+      // could-not-run: sast-incomplete
+      couldNotRun.push(`${unplaced.length} file(s) define a helper that is called and whose definition could not be read, so request data passed to it was not checked: ${named.slice(0, 10).join("; ")}${named.length > 10 ? `; +${named.length - 10} more` : ""}.`);
+    }
   }
   const helperFindings = hops.error ? [] : hops.findings;
 
@@ -625,16 +634,28 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     }
     return texts.get(f);
   };
+  // JavaScript and TypeScript as functions and scopes, each file once, or null (js-functions.mjs).
+  const scripts = new Map();
+  const jsOf = (f) => {
+    if (!scripts.has(f)) {
+      const text = JS_LANGS.has(LANG_OF_EXT[path.extname(f)]) ? readText(f) : null;
+      scripts.set(f, text == null ? null : readJs(text, { jsx: !/\.[cm]?ts$/.test(f) }));
+    }
+    return scripts.get(f);
+  };
   const rel = (f) => path.relative(projectDir, f);
   const summaries = new Map();
   let fresh = [];
+  // Files with a helper semgrep found and js-functions.mjs did not: calls to it are not followed.
+  const unplaced = new Map();
+  const noPlace = (f, name) => (unplaced.get(f) || unplaced.set(f, new Set()).get(f)).add(name);
   const add = (s) => {
     if (s && !summaries.has(s.key)) {
       summaries.set(s.key, s);
       fresh.push(s);
     }
   };
-  for (const x of summaryResults) add(toSummary(x, String(x.check_id).split(".").pop().replace(/--summary$/, ""), null, readText));
+  for (const x of summaryResults) add(toSummary(x, String(x.check_id).split(".").pop().replace(/--summary$/, ""), null, readText, jsOf, noPlace));
 
   // Which definitions of a name are summarised sinks, for deciding whether a call resolves.
   const summarisedAt = (s) =>
@@ -648,13 +669,76 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       for (const f of files) {
         if (!langs.has(LANG_OF_EXT[path.extname(f)])) continue;
         const text = readText(f);
-        if (text && text.includes(s.name)) for (const d of definitionsIn(text, s.name)) defs.push(`${f}|${d.offset}`);
+        if (!text || !text.includes(s.name)) continue;
+        const js = jsOf(f);
+        // In a script a function is told by where its parameters open: two names can hold one.
+        for (const at of js ? reachable(js, s.name).map((d) => d.from) : definitionsIn(text, s.name).map((d) => d.offset)) defs.push(`${f}|${at}`);
       }
-      defsInProject.set(k, defs);
+      defsInProject.set(k, [...new Set(defs)]);
     }
     return defsInProject.get(k);
   };
-  const resolves = (s, form, callFile) => {
+  /** The functions of that name another file could mean: not one inside another function. */
+  const reachable = (js, name) => js.functions.filter((d) => d.name === name && (d.kind !== "name" || (d.top && d.exported)));
+  // A name imported from a package the project depends on is that package's, not a function of the
+  // project's that has the same name. A path alias (`@/lib/run`) and a workspace's own package are not.
+  const manifests = new Map();
+  const fromPackage = (callFile, spec) => {
+    const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
+    for (let dir = path.dirname(callFile); ; dir = path.dirname(dir)) {
+      if (!manifests.has(dir)) {
+        let deps = {};
+        try {
+          const p = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
+          deps = { ...p.peerDependencies, ...p.optionalDependencies, ...p.devDependencies, ...p.dependencies };
+        } catch {
+          // No package.json here, or not one that reads: nothing says the name is a package's.
+        }
+        manifests.set(dir, deps);
+      }
+      const wanted = Object.hasOwn(manifests.get(dir), name) ? manifests.get(dir)[name] : null;
+      if (wanted != null) return !/^(?:workspace|file|link|portal):/.test(String(wanted));
+      if (dir === projectDir || dir === path.dirname(dir)) return false;
+    }
+  };
+  const once = (s, done) => {
+    const all = projectDefs(s);
+    return all.length === 1 && done.has(all[0]);
+  };
+  /** Whether the relative import `spec` in `callFile` names `file`. */
+  const imports = (callFile, spec, file) => {
+    const target = path.resolve(path.dirname(callFile), spec);
+    const stem = (p) => p.replace(/\.[cm]?[jt]sx?$/, "");
+    return [stem(target), path.join(target, "index")].includes(stem(file));
+  };
+  // What a call means in JavaScript and TypeScript, where the name is a binding like any other: the
+  // nearest scope that has it decides, and it counts only when that is the summarised function itself,
+  // or an import of it. A parameter, a value or a second definition of the name is something else.
+  const resolvesJs = (s, js, callFile, at) => {
+    const done = summarisedAt(s);
+    const isDone = (f, d) => done.has(`${f}|${d.from}`);
+    const call = js.calleeAt(s.name, at);
+    if (!call || call.form === "receiver") return false;
+    if (call.form === "this") {
+      const { functions: own, other } = js.members(s.name);
+      if (other) return false;
+      return own.length ? own.every((d) => isDone(callFile, d)) : once(s, done);
+    }
+    // A class's method is not what a bare name in another file is.
+    const elsewhere = () => !s.ofClass && once(s, done);
+    const seen = js.visible(s.name, call.at);
+    if (!seen.length) return elsewhere();
+    if (seen.every((b) => b.type === "function")) return seen.every((b) => isDone(callFile, b.fn));
+    if (seen.length > 1 || seen[0].type !== "import" || seen[0].imported !== s.name) return false;
+    const { spec } = seen[0];
+    if (isBuiltin(spec)) return false;
+    if (!spec.startsWith(".")) return !fromPackage(callFile, spec) && elsewhere();
+    const there = imports(callFile, spec, s.file) ? jsOf(s.file) : null;
+    if (!there) return elsewhere();
+    const own = reachable(there, s.name);
+    return own.length > 0 && !there.members(s.name).other && own.every((d) => isDone(s.file, d));
+  };
+  const resolves = (s, form, callFile, at) => {
     if (form === "receiver") return false;
     // SSRF through a helper is an advisory, whatever the call. SSRF is about who controls the host,
     // and a helper that takes a whole URL cannot tell whether its caller fixed one. Measured on the
@@ -663,6 +747,8 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     // database row the request picked -- and most of the advisories, against one real finding,
     // WebGoat's SSRF lesson, which stays reported as an advisory.
     if (s.category === "SSRF") return false;
+    const js = jsOf(callFile);
+    if (js) return resolvesJs(s, js, callFile, charOffset(readText(callFile), at));
     const done = summarisedAt(s);
     const inFile = projectDefs(s).filter((d) => d.startsWith(`${s.file}|`));
     const fileClean = inFile.length > 0 && inFile.every((d) => done.has(d));
@@ -679,8 +765,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       return fileClean && under.every((d) => done.has(d));
     }
     if (callFile === s.file && fileClean) return true;
-    const all = projectDefs(s);
-    return all.length === 1 && done.has(all[0]);
+    return once(s, done);
   };
   const chain = (s) => {
     const names = [];
@@ -701,12 +786,20 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     fresh = [];
     const { rules, meta } = hopRules(current, byId, hop);
     if (!rules.length) break;
-    const names = [...new Set(current.map((s) => s.name))];
-    const mention = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*\\(`);
+    // By language: a rule made from a helper reads only files its own rule does.
+    const mentions = new Map();
+    const mention = (lang) => {
+      if (!mentions.has(lang)) {
+        const names = [...new Set(current.filter((s) => byId.get(s.base).languages.includes(lang)).map((s) => s.name))];
+        mentions.set(lang, names.length ? new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*(?:<[^;{}]*>\\s*)?(?:\\?\\.\\s*)?\\(`) : null);
+      }
+      return mentions.get(lang);
+    };
     const targets = files.filter((f) => {
       if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || failed.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
-      const text = readText(f);
-      return text != null && mention.test(text);
+      const called = mention(LANG_OF_EXT[path.extname(f)]);
+      const text = called && readText(f);
+      return text != null && called.test(text);
     });
     if (!targets.length) break;
     let config = writeRules(rules);
@@ -753,8 +846,8 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
         if (id.endsWith("--summary")) {
           // A helper of a helper is only as sure as the call that links them: through an overloaded
           // or twice-defined name, the inner function may not be the one that injects.
-          const next = toSummary(x, m.summary.base, m.summary, readText);
-          if (next) next.sure = m.summary.sure !== false && resolves(m.summary, m.form, x.path);
+          const next = toSummary(x, m.summary.base, m.summary, readText, jsOf, noPlace);
+          if (next) next.sure = m.summary.sure !== false && resolves(m.summary, m.form, x.path, x.start.offset);
           add(next);
           continue;
         }
@@ -762,7 +855,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
         findings.push({
           rule: `${s.base}--via-helper`,
           category: s.category,
-          blocking: s.sure !== false && resolves(s, m.form, x.path),
+          blocking: s.sure !== false && resolves(s, m.form, x.path, x.start.offset),
           message: `${byId.get(s.base).message}, through a call to a project helper`,
           at: `${rel(x.path)}:${x.start.line}`,
           via: chain(s),
@@ -771,7 +864,42 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       }
     }
   }
-  return { findings, failed, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
+  // A helper that could not be read leaves something unchecked only where a call with an argument could
+  // mean it. `cache.get(x)` is another object's, and a name the calling file defines itself, takes as a
+  // parameter or imports from elsewhere is not the helper either.
+  const couldMean = (name, home, f, text, m) => {
+    const js = jsOf(f);
+    const open = m.index + m[0].length - 1;
+    if (js?.functions.some((d) => d.from === open) || js?.declares(m.index) || /^\s*\)/.test(text.slice(open + 1, open + 200))) return false;
+    const line = text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index);
+    if (/(?:^|\s)\/\/|^\s*\/?\*/.test(line)) return false;
+    const own = /\bthis\s*(?:\?\s*)?\.\s*#?$/.test(line);
+    // Semgrep calls a function with no name that is exported `default`.
+    if (!own && isKeyword(name)) return false;
+    if (!own && /\.\s*$/.test(text.slice(Math.max(0, m.index - 200), m.index))) return false;
+    // In the helper's own file what was read is not to be relied on, nor where the reader saw no call.
+    if (f === home || !js?.calleeAt(name, open + 1)) return true;
+    if (own) return !js.members(name).functions.length;
+    const seen = js.visible(name, m.index);
+    if (!seen.length) return !Object.hasOwn(globalThis, name);
+    const [{ spec, imported }] = seen;
+    if (imported !== name || isBuiltin(spec)) return false;
+    if (!spec.startsWith(".")) return !fromPackage(f, spec);
+    // The file imported can be the helper's own, or hand it on from there.
+    return !files.some((p) => imports(f, spec, p) && jsOf(p) && reachable(jsOf(p), name).length);
+  };
+  const called = (name, home) => {
+    const call = new RegExp(`(?<![\\w$])(?<!function\\s*\\*?\\s*)${name.replace(/\$/g, "\\$")}\\s*(?:<[^;{}]*>\\s*)?(?:\\?\\.\\s*)?\\(`, "g");
+    return files.some((f) => {
+      const text = JS_LANGS.has(LANG_OF_EXT[path.extname(f)]) ? readText(f) : null;
+      return Boolean(text?.includes(name)) && [...text.matchAll(call)].some((m) => couldMean(name, home, f, text, m));
+    });
+  };
+  for (const [f, names] of unplaced) {
+    for (const name of names) if (!called(name, f)) names.delete(name);
+    if (!names.size) unplaced.delete(f);
+  }
+  return { findings, unplaced, failed, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
 }
 
 export function sastFailures(projectDir, { taskText = "", reviews = [], limits } = {}) {

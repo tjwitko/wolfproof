@@ -2455,6 +2455,43 @@ project are could-not-run. Inside the image, and nowhere else, the Go build uses
 (`WOLFPROOF_SANDBOX=1` and a file only the image has); a `go.mod` asking for a newer one is
 could-not-run, naming both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
 
+### After v1.26.0
+
+**After v1.26.0: JavaScript and TypeScript helpers are followed however they are written.** Request
+data passed to a helper of the project's that runs it in a shell, SQL, an evaluator or a file path
+now blocks when the helper is an arrow function, async or not, a typed one or a function expression,
+as it does for a `function` declaration, and when it is set on `this` and called through `this` in the
+same file. A callback passed in the same call no longer makes that call an advisory. **A project that
+passed can fail on this.** The finding names the call and the helper; pass the value as a parameter or
+an argument list, or check it before the call.
+What a name means is now read from its scope: a call through a parameter or variable that has the
+helper's name, a name given a second value, or one imported from a package the project depends on is
+an advisory, where the same name could block before; and a helper imported from the file that defines
+it blocks when another file has a function of the same name. A helper that is
+called, and whose definition could not be read, is reported as not checked (exit 3).
+Measured on 40 pinned projects: no advisory became a blocking finding, and none was added or lost. The
+scans took about 2% longer in all, 100 minutes where it was 98, and more in projects with many scripts:
+
+| Project | v1.26.0 | Now |
+|---|---|---|
+| CTFd | 154 s | 229 s |
+| redash | 165 s | 222 s |
+| WebGoat | 112 s | 137 s |
+| Outline | 436 s | 465 s |
+| Bitwarden | 1364 s | 1404 s |
+| BookStack | 537 s | 433 s |
+
+No other project took more than 6 seconds longer. The longest single Semgrep call was 127 seconds, in
+CTFd, where the gate stops one at 5 minutes; v1.26.0's longest there was 110. → [What it does not check](checks.md#what-it-does-not-check)
+
+**After v1.26.0: two helpers of one name are told apart in a file with characters outside ASCII, in
+every language.** When a file defines a helper's name more than once, as two classes with a `run`
+method do, and has accented letters or other characters outside ASCII above them, a call could be
+reported as an advisory that named the wrong definition. It now names the right one, and blocks where
+the same file without those characters already did. **A project that passed can fail on this.**
+On the same projects: no blocking finding changed, and two advisories were added, both in Bitwarden's
+server and both false.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
