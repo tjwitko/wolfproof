@@ -8,7 +8,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 ```text
 $ ./node_modules/.bin/wolfproof --version
 wolfproof 1.26.0
-  terraform-guard  v1.3.0  node_modules @tjwitko/terraform-guard-mcp
+  terraform-guard  v1.4.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
   identity-guard   v1.0.5  node_modules @tjwitko/identity-guard-mcp
@@ -2469,6 +2469,25 @@ PHP's `unserialize($x, ['allowed_classes' => false])`, which builds no object, n
 any class allowed it does.
 On the 16 pinned projects in these languages, no finding changed and the scans took as long as before.
 → [What it does not check](checks.md#what-it-does-not-check)
+
+**After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
+terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
+blocked in `aws_security_group` and `aws_vpc_security_group_ingress_rule`, and passed the plan rules
+written another way. It now blocks as well in:
+
+| resource | what blocks |
+|---|---|
+| `aws_security_group_rule` | an ingress rule open to everyone |
+| `aws_default_security_group` | an `ingress` block open to everyone |
+| `aws_lightsail_instance_public_ports` | a `port_info` block open to everyone, or with no address range set |
+| `aws_gamelift_fleet` | an `ec2_inbound_permission` block open to everyone |
+| `aws_eks_node_group` | `remote_access` with an `ec2_ssh_key` and no `source_security_group_ids`: AWS opens SSH on the nodes to `0.0.0.0/0` |
+
+**A project that passed can fail on this.** The finding names the resource and the fix: restrict the
+range, or name a security group as the source. The other way, an open UDP range blocks only when it
+holds 3389 or covers every port: the other ports on the list are TCP services, so a media server's UDP
+range that happens to contain a database port's number no longer does.
+→ [terraform-guard v1.4.0](https://github.com/tjwitko/terraform-guard-mcp/releases/tag/v1.4.0)
 
 ## Keeping current
 
