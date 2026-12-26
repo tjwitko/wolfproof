@@ -9,16 +9,17 @@ your machine. `wolfproof sandbox` runs the same gate inside a container built fr
 [`sandbox/Dockerfile`](../sandbox/Dockerfile). The container has the project read-only, no network unless
 you ask for it, no home directory, no Docker socket and none of your environment.
 
-## Build the image once
+## Build the image once per release
 
-Nothing is published. You build the image from this repository:
+Nothing is published. You build the image, about 1.5 GB, from this repository:
 
 ```sh
 git clone --depth 1 --branch v<version> https://github.com/tjwitko/wolfproof wolfproof-src
 docker build -t wolfproof-sandbox:<version> -f wolfproof-src/sandbox/Dockerfile wolfproof-src
 ```
 
-Use the tag of the wolfproof you run. Building from a checkout of this repository works the same way,
+Use the tag of the wolfproof you run. Each release looks for the image of its own version, so build it
+again after an upgrade; `docker rmi` removes the old one. Building from a checkout of this repository works the same way,
 with the checkout as the last argument. The first build downloads the base image, Node, Go, the
 scanners and their Python packages. Each download is checked against a checksum in the Dockerfile.
 

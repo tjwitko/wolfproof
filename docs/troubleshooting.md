@@ -124,6 +124,22 @@ image is several hundred megabytes; pull it once by hand (`docker pull golang:<v
 the line names) or raise `WOLFPROOF_DOCKER_TIMEOUT_MS`. Pulling by hand is also how to move a tag
 such as `golang:1.27` to its newest patch release on this machine. Both lines block the pre-commit hook, as they do in CI.
 
+**`exit 3` and "sandbox: the image wolfproof-sandbox:… is not on this machine"** — `wolfproof sandbox`
+never builds or pulls its image. Run the `docker build` command the line gives, once per wolfproof
+release: after an upgrade it looks for the new version's image. See [Running it in a
+container](sandbox.md#build-the-image-once-per-release).
+
+**`exit 3` from `wolfproof sandbox`, and "check_dependencies: dep-audit could not scan"** — the
+container has no network, and the dependency scan has to look advisories up. `terraform init` for a root
+with providers, and the Go build for modules not in the project, could not run for the same reason. The
+other checks ran, and their findings stand. `--network=full` runs these too, and lets the project's code
+reach the network. See [Network](sandbox.md#network).
+
+**`exit 3` and any other line starting `sandbox:`** — the container did not start or did not finish, so
+the project was not fully checked. The line says which: Docker is not running, the project has a file
+the container's user cannot read, the run used its memory or its time (`WOLFPROOF_SANDBOX_TIMEOUT`, in
+seconds), or it was stopped. See [the exit code](sandbox.md#the-report-and-the-exit-code).
+
 **`go BUILD ERRORS`: "cannot load module … listed in go.work file", or "the go.work lists no
 modules"** — with a `go.work` at the root, the Go build builds each module it uses, as `go list -m`
 lists them, inside a copy of the project. The gate builds only what is inside the project: a `use`

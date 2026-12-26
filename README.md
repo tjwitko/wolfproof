@@ -63,8 +63,8 @@ non-interactive shell, installs whatever it finds without asking.
 
 To track `main` instead of a release, drop the `#v1.25.2`. `main` moves.
 
-**On a project you did not write, run it in CI, not on your machine.** Some checks run the project's
-code: [on a project you did not write](#on-a-project-you-did-not-write).
+**On a project you did not write, run it in CI or with `wolfproof sandbox`, not directly on your machine.**
+Some checks run the project's code: [on a project you did not write](#on-a-project-you-did-not-write).
 
 ---
 
@@ -454,7 +454,9 @@ So that a clean verdict is read for what it is:
   `setup.py`, is named above the verdict as not checked by it.
 - **Requirements nobody stated.**
 - **Protection from the project it checks.** Some checks run the project's code
-  ([which](docs/checks.md#what-runs-the-projects-code)). Run it on a project you did not write in CI.
+  ([which](docs/checks.md#what-runs-the-projects-code)). Run it on a project you did not write in CI, or
+  with [`wolfproof sandbox`](docs/sandbox.md), which limits what that code can reach and does not make
+  the verdict on a hostile project trustworthy.
 
 → [What it checks, in full](docs/checks.md): languages and frameworks, the four controls, how the
 injection rules are calibrated, and every known blind spot.
