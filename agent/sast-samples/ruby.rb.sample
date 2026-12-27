@@ -63,6 +63,25 @@ class UsersController < ApplicationController
     render plain: eval(params[:expr]).to_s
   end
 
+  def state
+    # ruleid: ruby-code-injection
+    Marshal.load(Base64.decode64(request.headers["X-State"]))
+    # ruleid: ruby-code-injection
+    Marshal.restore(request.query_parameters[:state])
+    # ruleid: ruby-code-injection
+    ::Marshal.load(cookies[:state])
+    # ruleid: ruby-code-injection
+    YAML.unsafe_load(request.request_parameters[:state])
+    # ruleid: ruby-code-injection
+    ::YAML.unsafe_load(params[:state], symbolize_names: true)
+    # ok: ruby-code-injection
+    YAML.safe_load(params[:state], permitted_classes: [Date])
+    # ok: ruby-code-injection
+    JSON.parse(request.headers["X-State"])
+    # ok: ruby-code-injection
+    Marshal.load(File.binread("tmp/state"))
+  end
+
   def model
     # ruleid: ruby-code-injection
     klass = params[:type].constantize

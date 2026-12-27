@@ -183,6 +183,36 @@ function restore() {
     return unserialize($_COOKIE['state']);
 }
 
+function restoreNoObjects() {
+    // ok: php-code-injection
+    $a = unserialize($_COOKIE['state'], ['allowed_classes' => false]);
+    // ok: php-code-injection
+    $b = unserialize($_COOKIE['state'], array('allowed_classes' => false));
+    // ok: php-code-injection
+    $c = unserialize($_COOKIE['state'], ['allowed_classes' => []]);
+    // ok: php-code-injection
+    $d = unserialize($_COOKIE['state'], ['max_depth' => 10, 'allowed_classes' => false]);
+    // ok: php-code-injection
+    $e = unserialize($_COOKIE['state'], options: ['allowed_classes' => FALSE]);
+    return [$a, $b, $c, $d, $e];
+}
+
+function restoreSomeObjects($options) {
+    // ruleid: php-code-injection
+    $a = unserialize($_COOKIE['state'], ['allowed_classes' => true]);
+    // ruleid: php-code-injection
+    $b = unserialize($_COOKIE['state'], ['allowed_classes' => [Cart::class]]);
+    // ruleid: php-code-injection
+    $c = unserialize($_COOKIE['state'], ['max_depth' => 10]);
+    // ruleid: php-code-injection
+    $d = unserialize($_COOKIE['state'], $options);
+    // ruleid: php-code-injection
+    $e = unserialize($_COOKIE['state'], ['allowed_classes' => false, ...$options]);
+    // ruleid: php-code-injection
+    $f = unserialize($_COOKIE['state'], ['allowed_classes' => false, 'allowed_classes' => true]);
+    return [$a, $b, $c, $d, $e, $f];
+}
+
 function page() {
     // Local and remote file inclusion: the named file runs as PHP.
     // ruleid: php-code-injection
