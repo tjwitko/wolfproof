@@ -449,7 +449,7 @@
       "expected": {
         "files": 5860,
         "blocking": 0,
-        "advisory": 34,
+        "advisory": 36,
         "byRule": {
           "csharp-path-traversal--via-helper": {
             "blocking": 0,
@@ -465,7 +465,7 @@
           },
           "csharp-ssrf--via-helper": {
             "blocking": 0,
-            "advisory": 23
+            "advisory": 25
           }
         }
       }
