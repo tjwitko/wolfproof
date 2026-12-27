@@ -2457,14 +2457,21 @@ could-not-run, naming both. The gate run outside the sandbox does not change. â†
 
 ### After v1.26.0
 
-**After v1.26.0: the unsafe forms of the YAML and Marshal loaders block, and `unserialize` with no
-class allowed does not.** Request data now blocks when it reaches PyYAML's `yaml.load` or
-`yaml.load_all` with `Loader`, `UnsafeLoader`, `CLoader` or `CUnsafeLoader`, however the loader is
-imported, or `yaml.unsafe_load_all`; and Ruby's `YAML.unsafe_load` and `Marshal.restore`, or any of
-its loaders written with a leading `::`. In Ruby, `request.headers`, `request.query_parameters` and
-`request.request_parameters` are request data to the code-injection check, as they are to the other
-injection checks. **A project that passed can fail on this.** Use `yaml.safe_load` or
-`Loader=yaml.SafeLoader`, `YAML.safe_load`, or JSON: `Marshal` has no safe form.
+**After v1.26.0: more forms of the unsafe YAML and Marshal loaders block, and `unserialize` with no
+class allowed does not.** Request data now blocks when it reaches one of these:
+
+- **Python:** `yaml.load` or `yaml.load_all` with `Loader`, `UnsafeLoader`, `CLoader` or
+  `CUnsafeLoader`, imported from `yaml` or from the module in it that defines them; `yaml.load_all`
+  with no loader; `yaml.unsafe_load_all`; and any of these, `yaml.load` or `yaml.unsafe_load` given the
+  data as `stream=`.
+- **Ruby:** `YAML.unsafe_load`, `YAML.load_stream`, `Marshal.restore`, the YAML loaders called on
+  `Psych`, and all of them written with a leading `::`. `request.headers`, `request.query_parameters`
+  and `request.request_parameters` are request data to the code-injection check, as they are to the
+  other injection checks.
+- **PHP:** `\unserialize($x)`, and `unserialize` given the data by name, as `data: $x`.
+
+**A project that passed can fail on this.** Use `yaml.safe_load` or `Loader=yaml.SafeLoader`,
+`YAML.safe_load`, or JSON: `Marshal` has no safe form.
 PHP's `unserialize($x, ['allowed_classes' => false])`, which builds no object, no longer blocks; with
 any class allowed it does.
 On the 16 pinned projects in these languages, no finding changed and the scans took as long as before.

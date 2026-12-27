@@ -112,10 +112,18 @@ rules:
               - pattern: Marshal.restore($X, ...)
               - pattern: YAML.load($X, ...)
               - pattern: YAML.unsafe_load($X, ...)
+              - pattern: YAML.load_stream($X, ...)
+              - pattern: Psych.load($X, ...)
+              - pattern: Psych.unsafe_load($X, ...)
+              - pattern: Psych.load_stream($X, ...)
               - pattern: "::Marshal.load($X, ...)"
               - pattern: "::Marshal.restore($X, ...)"
               - pattern: "::YAML.load($X, ...)"
               - pattern: "::YAML.unsafe_load($X, ...)"
+              - pattern: "::YAML.load_stream($X, ...)"
+              - pattern: "::Psych.load($X, ...)"
+              - pattern: "::Psych.unsafe_load($X, ...)"
+              - pattern: "::Psych.load_stream($X, ...)"
               - pattern: Object.const_get($X, ...)
               - pattern: $O.send($X, ...)
               - pattern: $O.public_send($X, ...)

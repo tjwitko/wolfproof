@@ -261,19 +261,23 @@ rules:
               # With no class allowed it gives arrays and scalars, and runs nothing. The options are
               # written out whole: a second allowed_classes, or a spread, could allow one again.
               - patterns:
-                  - pattern: unserialize($X, ...)
-                  - pattern-not: "unserialize($Y, ['allowed_classes' => false])"
-                  - pattern-not: "unserialize($Y, ['allowed_classes' => []])"
-                  - pattern-not: "unserialize($Y, ['allowed_classes' => false, 'max_depth' => $N])"
-                  - pattern-not: "unserialize($Y, ['max_depth' => $N, 'allowed_classes' => false])"
-                  - pattern-not: "unserialize($Y, ['allowed_classes' => [], 'max_depth' => $N])"
-                  - pattern-not: "unserialize($Y, ['max_depth' => $N, 'allowed_classes' => []])"
-                  - pattern-not: "unserialize($Y, options: ['allowed_classes' => false])"
-                  - pattern-not: "unserialize($Y, options: ['allowed_classes' => []])"
-                  - pattern-not: "unserialize($Y, options: ['allowed_classes' => false, 'max_depth' => $N])"
-                  - pattern-not: "unserialize($Y, options: ['max_depth' => $N, 'allowed_classes' => false])"
-                  - pattern-not: "unserialize($Y, options: ['allowed_classes' => [], 'max_depth' => $N])"
-                  - pattern-not: "unserialize($Y, options: ['max_depth' => $N, 'allowed_classes' => []])"
+                  - pattern-either:
+                      - pattern: "unserialize($X, ...)"
+                      - pattern: "unserialize(..., data: $X, ...)"
+                      - pattern: "\\unserialize($X, ...)"
+                      - pattern: "\\unserialize(..., data: $X, ...)"
+                  - pattern-not: "$F(..., ['allowed_classes' => false], ...)"
+                  - pattern-not: "$F(..., ['allowed_classes' => false, 'max_depth' => $N], ...)"
+                  - pattern-not: "$F(..., ['max_depth' => $N, 'allowed_classes' => false], ...)"
+                  - pattern-not: "$F(..., ['allowed_classes' => []], ...)"
+                  - pattern-not: "$F(..., ['allowed_classes' => [], 'max_depth' => $N], ...)"
+                  - pattern-not: "$F(..., ['max_depth' => $N, 'allowed_classes' => []], ...)"
+                  - pattern-not: "$F(..., options: ['allowed_classes' => false], ...)"
+                  - pattern-not: "$F(..., options: ['allowed_classes' => false, 'max_depth' => $N], ...)"
+                  - pattern-not: "$F(..., options: ['max_depth' => $N, 'allowed_classes' => false], ...)"
+                  - pattern-not: "$F(..., options: ['allowed_classes' => []], ...)"
+                  - pattern-not: "$F(..., options: ['allowed_classes' => [], 'max_depth' => $N], ...)"
+                  - pattern-not: "$F(..., options: ['max_depth' => $N, 'allowed_classes' => []], ...)"
               - pattern: call_user_func($X, ...)
               - pattern: call_user_func_array($X, ...)
               - pattern: include $X
