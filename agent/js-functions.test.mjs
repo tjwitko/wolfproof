@@ -205,13 +205,19 @@ test("a name given a module's member is an import of it, where the module and th
   const one = {
     "const run = lib.run;": "run", "const run = lib . run": "run", "const { run } = lib;": "run", "const { a, run } = lib;": "run", "const { go: run } = lib;": "go", "const run = lib.go;": "go",
     "const run = lib.run.bind(lib);": "run", "const run = lib.run as Fn;": "run", "let run;\nrun = lib.run;": "run", "let run;\ntry { run = lib.run; } catch (e) {}\n": "run", "let run;\n({ run } = lib);": "run",
+    'const run = lib["run"];': "run", "const run = lib [ 'run' ].bind(lib);": "run", "const run = (lib.run);": "run", "const run = ((lib).run);": "run", "const run = (lib as any).run;": "run", "const run = lib.run!;": "run", "const run = lib!.run;": "run", "const run = lib?.run;": "run", 'const run = lib?.["run"];': "run",
+    "const own = lib;\nconst run = own.run;": "run", "const own = lib, { run } = own;": "run", "let own;\nown = (lib);\nconst run = own.run;": "run",
   };
   for (const lib of libs) for (const [text, name] of Object.entries(one)) assert.deepEqual(b(lib + text), [`${name} of ./lib`], lib + text);
-  for (const text of ['const run = require("./lib").run.bind(null);', 'let run;\nrun = require("./lib").run;', 'let run;\n({ run } = require("./lib"));']) assert.deepEqual(b(text), ["run of ./lib"], text);
-  const not = ["const run = lib.run(1);", "const run = lib.run.go;", "const run = lib.run || go;", "const run = lib.run\n  || go;", "const run = lib.run.bind(lib, 1);", "const run = lib.run.bind(lib)(1);", "const run = lib;", "const [run] = lib;", "const { run } = lib.tools;", "const { run } = lib || go;", "const run = other.run;", "const run = this.run;", "let run;\n[run] = lib;"];
+  for (const text of ['const run = require("./lib").run.bind(null);', 'const run = require("./lib")["run"];', 'const run = (require("./lib")).run;', 'const run = (await import("./lib")).run;', 'const run = require("./lib")!.run!;', 'const { run } = (require("./lib"));', 'let run;\nrun = require("./lib").run;', 'let run;\n({ run } = require("./lib"));']) assert.deepEqual(b(text), ["run of ./lib"], text);
+  const not = ["const run = lib.run(1);", "const run = lib.run.go;", "const run = lib.run || go;", "const run = lib.run\n  || go;", "const run = lib[name];", "const run = lib.bind(o).run;", "const run = null;", "const run = lib['run' + a];", "const run = lib['run'].go;", "const run = (lib.run || go);", "const run = (lib, go).run;", "const run = (lib.run)(1);", "const run = lib.run != go;", "const own = lib.tools;\nconst run = own.run;", "const own = own2, own2 = own;\nconst run = own.run;", "const run = run.run;", "const run = lib.run.bind(lib, 1);", "const run = lib.run.bind(lib)(1);", "const [run] = lib;", "const { run } = lib.tools;", "const { run } = lib || go;", "const run = other.run;", "const run = this.run;", "let run;\n[run] = lib;"];
   for (const text of not) assert.deepEqual(b(libs[0] + text), ["value"], text);
-  for (const text of ['const run = require("./lib").run.go;', 'const run = require("./lib").run.bind(null, 1);', 'const [run] = require("./lib");']) assert.deepEqual(b(text), ["value"], text);
+  for (const text of ['const run = require("./lib").run.go;', 'const run = require("./lib")[name];', 'const run = require("./lib").bind(o).run;', 'const run = require("./lib").run.bind(null, 1);', 'const [run] = require("./lib");']) assert.deepEqual(b(text), ["value"], text);
   assert.deepEqual(b('let lib = require("./lib");\nlib = other;\nconst run = lib.run;'), ["value"]);
+  // The module itself is what a file's only export is called by.
+  assert.deepEqual([b(`${libs[0]}const run = lib;`), b('const run = require("./lib");')], [["run of ./lib"], ["run of ./lib"]]);
+  assert.deepEqual(b('const { go } = require("./lib");\nconst run = go;'), ["go of ./lib"]);
+  assert.deepEqual(b(`${libs[0]}let own = lib;\nown = go;\nconst run = own.run;`), ["value"]);
   assert.deepEqual(b('const { lib } = require("./all");\nconst run = lib.run;'), ["value"]);
   assert.deepEqual(b("let run = null;\nrun = lib.run;"), ["value", "value"]);
   assert.deepEqual(b(`${libs[0]}const { run = go } = lib;`), ["run of ./lib", "value"]);

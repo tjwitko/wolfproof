@@ -521,57 +521,71 @@ export function readJs(text, { jsx = false } = {}) {
   // What a property of that name is given at `at`: `run`, or `run.bind(this)`, is what the name `run` is,
   // and `lib.run` what a name given it would be.
   const hold = (name, at) => {
-    const v = skip(at);
-    if (wordAt(v) === name && endsAt(unbound(v + name.length))) return memberSame.push({ name, at: v });
-    const b = holding(name, v);
-    if (b.type === "import" || b.of?.member) memberSame.push({ name, at: v, given: b });
+    const b = holding(name, skip(at));
+    if (b.of?.object === name && !b.of.member) memberSame.push({ name, at: b.of.at });
+    else if (b.type === "import" || b.of) memberSame.push({ name, at, given: b });
     else memberOther.add(name);
   };
   const assigned = [];
   const declared = new Set();
-  const specifier = (i) => {
-    const m = /^(?:await\s+)?(?:require|import)\s*\(\s*(["'`])/.exec(src.slice(i, i + 200));
-    if (!m) return null;
-    const at = i + m[0].length;
-    const end = src.indexOf(m[1], at);
-    if (end < 0) return null;
-    // `require("./db").run` is what it exports as `run`; `require("./db")(app)` is what a call gives.
-    const next = skip(skip(end + 1) + 1);
-    if (src[next] === "(") return null;
-    const spec = text.slice(at, end);
-    if (src[next] !== ".") return { spec, member: null };
-    const word = skip(next + 1);
-    const member = wordAt(word);
-    const after = skip(word + member.length);
-    return !member || src[after] === "(" || (src[after] === "." && !endsAt(unbound(after))) ? null : { spec, member };
-  };
-  /** After the `.bind(o)` at `i`, or `i`. With a second argument the parameters are not the function's. */
-  const unbound = (i) => {
-    const m = /^\s*\.\s*bind\s*\(/.exec(src.slice(i, i + 80));
-    const o = m ? i + m[0].length - 1 : -1;
-    return m && topIndex(src.slice(o + 1, close.get(o)), (c) => c === ",") < 0 ? close.get(o) + 1 : i;
-  };
   /** Whether the value read up to `i` is the whole of what is given there. */
   const endsAt = (i) => {
     const next = skip(i);
     return /[;,)}]/.test(src[next] || ";") || /^as(?![\w$])/.test(src.slice(next, next + 3)) || (/\n/.test(src.slice(i, next)) && /[\w$@#]/.test(src[next]));
   };
-  // `lib.run`, `lib.run.bind(o)`, and `lib` alone: a module's export where `lib` is a module.
-  const ofObject = (i) => {
-    const object = wordAt(i);
-    if (!object || RESERVED.has(object)) return null;
-    const dot = skip(i + object.length);
-    if (src[dot] !== ".") return endsAt(i + object.length) ? { object, member: null, at: i } : null;
-    const word = skip(dot + 1);
-    const member = wordAt(word);
-    return member && endsAt(unbound(word + member.length)) ? { object, member, at: i } : null;
+  /**
+   * The value at `i` where it is a module or a name, or a member of one: `require("./lib")`, `lib`, `lib.run`,
+   * `lib["run"]`, any of them bound to an object, in brackets of its own or with a TypeScript `!`. As
+   * { spec } or { object, at }, with `member`, `bound` and where it ends, or null.
+   */
+  const read = (i) => {
+    let v;
+    if (src[i] === "(") {
+      v = read(skip(i + 1));
+      const next = v && skip(v.end);
+      if (!v || (next !== close.get(i) && !/^as(?![\w$])/.test(src.slice(next, next + 3)))) return null;
+      v.end = close.get(i) + 1;
+    } else {
+      const m = /^(?:await\s+)?(?:require|import)\s*\(\s*(["'`])/.exec(src.slice(i, i + 200));
+      const at = i + (m?.[0].length || 0);
+      const quote = m ? src.indexOf(m[1], at) : -1;
+      const object = m ? "" : wordAt(i);
+      if (m ? quote < 0 : !object) return null;
+      v = m ? { spec: text.slice(at, quote), end: skip(quote + 1) + 1 } : { object, at: i, end: i + object.length };
+    }
+    for (;;) {
+      const next = skip(v.end);
+      const optional = src[next] === "?" && src[next + 1] === ".";
+      const dot = src[next] === "." || optional;
+      const o = optional ? skip(next + 2) : next;
+      if (src[next] === "!") v.end = next + 1;
+      else if (dot && /^\.\s*bind\s*\(/.test(src.slice(next, next + 80))) {
+        // With a second argument the parameters are not the function's.
+        const open = src.indexOf("(", next);
+        if (topIndex(src.slice(open + 1, close.get(open)), (c) => c === ",") >= 0) return null;
+        v.bound = true;
+        v.end = close.get(open) + 1;
+      } else if (v.member || v.bound) return dot || src[next] === "(" ? null : v;
+      else if (src[o] === "[") {
+        const m = /^\s*(["'`])([\w$]+)\1\s*$/.exec(text.slice(o + 1, close.get(o)));
+        if (!m) return null;
+        v.member = m[2];
+        v.end = close.get(o) + 1;
+      } else if (dot) {
+        const word = skip(next + (optional ? 2 : 1));
+        v.member = wordAt(word);
+        if (!v.member) return null;
+        v.end = word + v.member.length;
+      } else return src[next] === "(" ? null : v;
+    }
   };
   /** What a name holds that is given the value at `i`: `from` is the property a pattern takes of it. */
   const holding = (name, i, from = null) => {
-    const req = specifier(i);
-    if (req) return from && req.member ? { type: "value" } : { type: "import", spec: req.spec, imported: req.member || from || name, whole: !req.member && !from };
-    const of = ofObject(i);
-    return of && Boolean(of.member) !== Boolean(from) ? { type: "value", of: { ...of, member: of.member || from } } : { type: "value" };
+    const v = read(i);
+    if (!v || (from && (v.member || v.bound)) || (v.object && !endsAt(v.end))) return { type: "value" };
+    const member = v.member || from;
+    if (v.object) return { type: "value", of: { name, object: v.object, member, at: v.at } };
+    return { type: "import", spec: v.spec, imported: member || name, whole: !member };
   };
   const value = (name, eq, scope) => {
     const f = functionAt(pastChain(eq + 1));
@@ -802,11 +816,15 @@ export function readJs(text, { jsx = false } = {}) {
       bind(a.name, { type: "function", fn, ...scope });
     } else bind(a.name, { ...(a.pattern && !a.from ? { type: "value" } : holding(a.name, skip(a.eq + 1), a.from)), ...scope });
   }
-  // A name given `lib.run` is the import `run` of the module `lib` holds, where it holds nothing else.
-  const settled = (b) => {
-    if (!b.of) return b;
-    const [m, second] = visible(b.of.object, b.of.at).filter((x) => x.type !== "empty");
-    return m?.whole && !second ? { type: "import", spec: m.spec, imported: b.of.member, from: b.from, to: b.to } : b;
+  // A name given `lib.run` is the import `run` of the module `lib` holds, where it holds nothing else, and
+  // `lib` can be given the module by another name. A name can be given itself in a round, so few are followed.
+  const settled = (b, names = 0) => {
+    if (!b.of || names > 4) return b;
+    const [given, second] = visible(b.of.object, b.of.at).filter((x) => x.type !== "empty");
+    const m = given && !second && settled(given, names + 1);
+    if (!m?.spec || (b.of.member && !m.whole)) return b;
+    if (b.of.member) return { type: "import", spec: m.spec, imported: b.of.member, from: b.from, to: b.to };
+    return { ...m, ...(m.whole && m.imported ? { imported: b.of.name } : {}), from: b.from, to: b.to };
   };
 
   functions.sort((a, b) => a.offset - b.offset);
@@ -817,7 +835,7 @@ export function readJs(text, { jsx = false } = {}) {
     visible: (name, at) => {
       const bs = visible(name, at);
       // `let f;` and then `f = (x) => ...`: the declaration itself holds nothing.
-      const given = bs.filter((b) => b.type !== "empty").map(settled);
+      const given = bs.filter((b) => b.type !== "empty").map((b) => settled(b));
       return given.length ? given : bs;
     },
     members: (name) => {
@@ -827,7 +845,7 @@ export function readJs(text, { jsx = false } = {}) {
       let other = memberOther.has(name);
       for (const m of memberSame) {
         if (m.name !== name) continue;
-        const seen = m.given ? [settled(m.given)] : visible(name, m.at).filter((b) => b.type !== "empty").map(settled);
+        const seen = m.given ? [settled(m.given)] : visible(name, m.at).filter((b) => b.type !== "empty").map((b) => settled(b));
         if (seen.length && seen.every((b) => b.type === "function")) own.push(...seen.map((b) => b.fn));
         else if (seen.length === 1 && seen[0].type === "import") imports.push(seen[0]);
         else other = true;
