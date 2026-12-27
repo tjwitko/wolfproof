@@ -187,6 +187,8 @@ scanner("a helper whose definition could not be read is named as not checked, an
     "in its own file": { "a.js": `${lib}${CALL}` },
     "in its own file, where the name was read and the function was not": { "a.js": "", "a.ts": `${HEAD}const RUN = (x: string): { ${"a: string; ".repeat(200)} } => { return exec(x); };\n${CALL}` },
     "through this, in a class of another file": { "b.js": "class B extends A { b(req) { return this.RUN(req.query.a); } }\n" },
+    "after a comment on its line": { "b.js": route("/* x */ RUN(req.query.a);") },
+    "after a string that looks like a comment": { "b.js": route('const u = "a // b"; RUN(req.query.a);') },
     "through this, on the line above": { "b.js": "class B extends A { b(req) { return this\n  .RUN(req.query.a); } }\n" },
     "in a file nested too deep to follow": { "a.js": `${HEAD}const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nconst RUN = function (x) { exec(x); };\nmodule.exports = { RUN };\n`, "b.js": `const { RUN } = require("./a");\n${CALL}` },
     "set on this, in a file nested too deep to follow": { "a.js": `${HEAD}const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nclass A { constructor() { this.RUN = (x) => { exec(x); }; }\nb(req) { this.RUN(req.query.a); } }\n` },

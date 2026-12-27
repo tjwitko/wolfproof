@@ -826,21 +826,57 @@ export function readJs(text, { jsx = false } = {}) {
  */
 export function callsOf(text, name) {
   const calls = [];
+  const commented = comments(text);
   let types = null;
-  let read = 0;
-  let comment = false;
   for (const m of text.matchAll(new RegExp(`(?<![\\w$])(?<!function\\s*\\*?\\s*)${name.replace(/\$/g, "\\$")}\\s*(?:\\?\\.\\s*)?([(<])`, "g"))) {
-    // What is new since the last one, on this one's line.
-    const line = text.slice(read, m.index).split("\n");
-    if (line.length > 1 || !read) comment = /^\s*\/?\*/.test(line.at(-1));
-    comment ||= /(?:^|\s)\/\//.test(line.at(-1));
-    read = m.index;
-    if (comment) continue;
+    if (commented(m.index)) continue;
     const at = m.index + m[0].length - 1;
     const open = m[1] === "(" ? at : (types ||= typeCalls(text))(at);
     if (open >= 0) calls.push({ index: m.index, open });
   }
   return calls;
+}
+
+/**
+ * Whether a place in `text`, asked for from left to right, is surely in a comment. In text that is not
+ * followed a `//` or a `/*` can stand in a string, a template or JSX, and a comment can close before the
+ * place, so it is one only where nothing before it on the line can end it or can hold it: a comment taken
+ * for a call is named as not checked, and a call taken for a comment would be missed.
+ */
+function comments(text) {
+  let line = 0;
+  let read = 0;
+  // Whether the line starts in a comment whose own lines each start with `*`.
+  let doc = false;
+  let inside, starred, slash, unsure, braces;
+  let end;
+  const begin = () => {
+    [inside, starred, slash, unsure, braces] = [false, false, false, false, 0];
+    end = text.indexOf("\n", line);
+  };
+  begin();
+  return (at) => {
+    while (end >= 0 && end < at) {
+      const whole = text.slice(line, end);
+      const open = doc ? /^\s*\*/.test(whole) : /^\s*\/\*/.test(whole);
+      doc = open && !/\*\//.test(whole) && whole.split("`").length % 2 === 1;
+      line = read = end + 1;
+      begin();
+    }
+    let part = text.slice(read, at);
+    if (doc && /^\s*\*/.test(part)) inside = starred = true;
+    // An apostrophe is only text in a line of such a comment. A lone carriage return ends a line too.
+    unsure ||= (starred ? /`|<\/|\/>|\*\// : /['"`\r\u2028\u2029]|<\/|\/>|\*\//).test(part);
+    if (!inside) {
+      const first = slash ? -1 : part.indexOf("/");
+      slash ||= first >= 0;
+      inside = first >= 0 && /^\/[/*]/.test(part.slice(first, first + 2));
+      part = part.slice(first + 2);
+    }
+    if (inside) for (const c of part) braces += c === "{" ? 1 : c === "}" ? -1 : 0;
+    read = at;
+    return inside && !unsure && braces <= 0;
+  };
 }
 
 /**

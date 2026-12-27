@@ -295,8 +295,12 @@ test("the calls a text could hold are found without following it", () => {
   const args = (text) => callsOf(text, "run").map((c) => [text.slice(c.index, c.index + 3), text.slice(c.open, c.open + 3)].join(" "));
   for (const text of ["run(x)", "run (x)", "run?.(x)", "run<T>(x)", "run<Map<K, V>>(x)", "run<(a: A) => B>(x)", "run<{ a: A; b: B }>(x)", "run<T>?.(x)", "run<'<'>(x)", "o.run(x)", "const run2 = 1; run<T>(x)", "f(a < b); run<T>(x)"])
     assert.deepEqual(args(text), ["run (x)"], text);
-  for (const text of ["run<(a: A) => B, { c: D }>(x)", "// a\nrun(x)", "// run(a)\nrun(x)", "'http://a' + run(x)", "run(x); // run(y)", " * a\n run(x)"]) assert.deepEqual(args(text), ["run (x)"], text);
-  for (const text of ["run", "run<T>", "run < 3; f(x)", "if (run < 3) { a > (b); }", "function run(x) {}", "function* run(x) {}", "rerun(x)", "run<T; a>(x)", "a > (b) && run < 3", "// run(x) run(y)", "a; // b run(x)", "/* run(x)\n * run(y)", "  * run(x)", "run<T extends (a) => (b)"]) assert.deepEqual(args(text), [], text);
+  for (const text of ["run<(a: A) => B, { c: D }>(x)", "// a\nrun(x)", "// run(a)\nrun(x)", "'http://a' + run(x)", "run(x); // run(y)", " * a\n run(x)",
+    // What only looks like a comment around it: closed before it, or in a string, a template or JSX.
+    "/* a */ run(x)", "/** @type {any} */ run(x)", "/**\n * a\n */ run(x)", "/* a\n * b */ run(x)", "/* a // b */ run(x)", "const u = 'a // b'; run(x)", 'const u = "/* a"; run(x)',
+    "a\n  * run(x)", "const g = 'a/*';\nb\n * run(x)", "`\n// a` + run(x)", "`\n // ${run(x)}`", "`\n/*\n* a`\n* run(x)", "<p> // {run(x)}</p>", "<p> // </p>; run(x)", "a / b // c\nrun(x)", "/[/*]/.test(a); run(x)", "// { a\nrun(x)", "// a\rrun(x)", "`\n/*\n* a`; run(x)", "b\n/* a */\n * run(x)"]) assert.deepEqual(args(text), ["run (x)"], text);
+  assert.deepEqual(args("/run(x)[//]/; run(y)"), ["run (x)", "run (y)"], "in a regular expression");
+  for (const text of ["run", "run<T>", "run < 3; f(x)", "if (run < 3) { a > (b); }", "function run(x) {}", "function* run(x) {}", "rerun(x)", "run<T; a>(x)", "a > (b) && run < 3", "// run(x) run(y)", "a; // b run(x)", "if (a) { // run(x)", "/* run(x)\n * run(y)", "/**\n * @param {A} a\n * don't run(x)\n   * go({ a: 1 }); run(x) */", "run<T extends (a) => (b)"]) assert.deepEqual(args(text), [], text);
   assert.deepEqual(callsOf("$r(x)", "$r"), [{ index: 0, open: 2 }]);
   assert.equal(callsOf("run(a); run<T>(b); run(c)", "run").length, 3);
 });
