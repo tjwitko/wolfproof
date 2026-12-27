@@ -2502,6 +2502,26 @@ reported as an advisory that named the wrong definition. It now names the right 
 the same file without those characters already did. **A project that passed can fail on this.**
 On the same projects it added and removed nothing.
 
+**After v1.26.0: more forms of the unsafe YAML and Marshal loaders block, and `unserialize` with no
+class allowed does not.** Request data now blocks when it reaches one of these:
+
+- **Python:** `yaml.load` or `yaml.load_all` with `Loader`, `UnsafeLoader`, `CLoader` or
+  `CUnsafeLoader`, imported from `yaml` or from the module in it that defines them; `yaml.load_all`
+  with no loader; `yaml.unsafe_load_all`; and any of these, `yaml.load` or `yaml.unsafe_load` given the
+  data as `stream=`.
+- **Ruby:** `YAML.unsafe_load`, `YAML.load_stream`, `Marshal.restore`, the YAML loaders called on
+  `Psych`, and all of them written with a leading `::`. `request.headers`, `request.query_parameters`
+  and `request.request_parameters` are request data to the code-injection check, as they are to the
+  other injection checks.
+- **PHP:** `\unserialize($x)`, and `unserialize` given the data by name, as `data: $x`.
+
+**A project that passed can fail on this.** Use `yaml.safe_load` or `Loader=yaml.SafeLoader`,
+`YAML.safe_load`, or JSON: `Marshal` has no safe form.
+PHP's `unserialize($x, ['allowed_classes' => false])`, which builds no object, no longer blocks; with
+any class allowed it does.
+On the 16 pinned projects in these languages, no finding changed and the scans took as long as before.
+→ [What it does not check](checks.md#what-it-does-not-check)
+
 **After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
 terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
 blocked in `aws_security_group` and `aws_vpc_security_group_ingress_rule`, and passed the plan rules

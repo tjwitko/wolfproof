@@ -54,6 +54,33 @@ def calc():
     return str(eval(request.json["expr"]))
 
 
+@app.post("/state")
+def state():
+    # ruleid: python-code-injection
+    a = yaml.load(request.data, Loader=yaml.Loader)
+    # ruleid: python-code-injection
+    b = yaml.load(request.data, yaml.UnsafeLoader)
+    # ruleid: python-code-injection
+    c = yaml.load(stream=request.data, Loader=yaml.CLoader)
+    # ruleid: python-code-injection
+    d = yaml.load_all(request.data, Loader=yaml.CUnsafeLoader)
+    # ruleid: python-code-injection
+    e = yaml.unsafe_load_all(request.data)
+    # ok: python-code-injection
+    f = yaml.load(request.data, Loader=yaml.SafeLoader)
+    # ok: python-code-injection
+    g = yaml.load(request.data, yaml.CSafeLoader)
+    # ok: python-code-injection
+    h = yaml.load_all(request.data, Loader=yaml.BaseLoader)
+    # ok: python-code-injection
+    i = yaml.load(request.data, Loader=yaml.FullLoader)
+    # ok: python-code-injection
+    j = yaml.safe_load(request.data)
+    # ok: python-code-injection
+    k = yaml.load(open("defaults.yml"), Loader=yaml.Loader)
+    return str([a, b, c, d, e, f, g, h, i, j, k])
+
+
 @api.get("/items")
 async def items(q: str):
     # ruleid: python-sql-injection, python-sql-string-built, python-sql-text-built

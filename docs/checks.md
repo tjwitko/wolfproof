@@ -1425,12 +1425,14 @@ Listed so that a clean verdict is read for what it is.
   bindings from a value, or an Arel predicate, can be summarised as a sink.
 - **Other classes of injection.** Shell, SQL, evaluators, SSRF and path traversal are covered, and
   an XML parser configured to resolve external entities is an advisory. The evaluators include the
-  loaders that run what they load (`pickle.loads`, `yaml.load`, Ruby's `Marshal.load` and
-  `YAML.load`, PHP's `unserialize`, Kotlin's `ObjectInputStream`), and the calls that choose a
+  loaders that run what they load (`pickle.loads`; PyYAML's `yaml.load` and `yaml.load_all` with no
+  loader named or with `Loader`, `UnsafeLoader` or their C versions, and `yaml.unsafe_load` and
+  `yaml.unsafe_load_all`, but not `FullLoader`, which builds no arbitrary object since PyYAML 5.4 (the
+  dependency check reports the older versions); Ruby's `Marshal.load` and `Marshal.restore`, and `load`, `unsafe_load` and
+  `load_stream` of `YAML` or `Psych`; PHP's `unserialize`, unless its options allow no class; Kotlin's
+  `ObjectInputStream`), and the calls that choose a
   method or class by name in Ruby (`send`, `public_send`, `Object.const_get`, `constantize`), C#
-  (`Type.GetType`) and PHP (`call_user_func`). `yaml.load` with `FullLoader` is not counted: since
-  PyYAML 5.4 that loader builds no arbitrary object, and the dependency check reports the older
-  versions. Cross-site scripting is not covered: templates escape
+  (`Type.GetType`) and PHP (`call_user_func`). Cross-site scripting is not covered: templates escape
   by default, so what is worth checking is the escape hatches (`|safe`, `Markup()`,
   `dangerouslySetInnerHTML`, `html_safe`), and that is not written yet. Neither is server-side
   template injection, LDAP injection, open redirect, deserialization by other loaders, or:
