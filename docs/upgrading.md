@@ -2473,21 +2473,26 @@ member of `this` that is only given the helper, as in `const run = lib.run` or
 outside one, however its version is written. A helper imported from the file that defines it blocks when
 another file has a function of the same name. A helper that is called, and whose definition could not be
 read, is reported as not checked (exit 3).
+Several Python modules named after keywords, such as `lambda.py` or `import.py`, could end the helper
+check with exit 3; the helpers in them are now followed.
 Measured on 40 pinned projects, with the two changes below: no advisory became a blocking finding, and
 no blocking finding was added or lost. The only new advisories, two, come from the next change. The
-scans took 2% longer in all, 100 minutes where it was 98, and more in projects with many scripts:
+scans take longer in projects with many scripts, since more helpers are followed. Timed back to back on
+one machine, wolfproof's own repository as the middle of three runs and the others once:
 
-| Project | v1.26.0 | Now |
+| Project | Before | Now |
 |---|---|---|
-| CTFd | 154 s | 214 s |
-| redash | 165 s | 223 s |
-| WebGoat | 112 s | 137 s |
-| Outline | 436 s | 459 s |
-| Bitwarden | 1364 s | 1404 s |
-| BookStack | 537 s | 434 s |
+| wolfproof | 92 s | 196 s |
+| CTFd | 156 s | 202 s |
+| redash | 166 s | 215 s |
+| WebGoat | 114 s | 146 s |
+| Jellyfin | 434 s | 489 s |
+| Outline | 438 s | 463 s |
+| Bitwarden | 1379 s | 1451 s |
+| BookStack | 545 s | 443 s |
 
-No other project took more than 6 seconds longer. The longest single Semgrep call was 128 seconds, in
-CTFd, where the gate stops one at 5 minutes; v1.26.0's longest there was 110. → [What it does not check](checks.md#what-it-does-not-check)
+The longest single Semgrep call was 124 seconds, in CTFd, where the gate stops one at 5 minutes;
+the longest there was 110 before. → [What it does not check](checks.md#what-it-does-not-check)
 
 **After v1.26.0: a helper called with type arguments is followed.** In C#, Kotlin, C++, Rust and
 TypeScript, a file whose only calls to a helper carried type arguments, such as `Run<int>(x)` or Rust's

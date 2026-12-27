@@ -39,7 +39,7 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, hopRules, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
 import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 
@@ -52,6 +52,8 @@ const LANGUAGE = {
 };
 // Exported for agent/coverage.mjs, which says which files this scan read and the 512 KB checks did not.
 export const MAX_FILE_BYTES = 1024 * 1024;
+// A helper pass gives Semgrep no more rules than this at once, so that no one call grows with the helpers.
+const RULES_PER_CALL = 150;
 // Files go to Semgrep in batches, and a call that does not finish is stopped (inBatches). A stopped
 // batch is split in half and each half tried again, down to minBatch files, and the rest of that pass
 // goes in batches no larger than the halves. Files that still do not finish at the smallest size are
@@ -137,7 +139,8 @@ function run(files, configs, timeoutMs, copies = null) {
      "--disable-nosem", "--no-git-ignore", "--timeout", "30", "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
     // SIGKILL, not the default SIGTERM: spawnSync waits for the child to exit after signalling it, and
     // a wedged child that ignores SIGTERM made a timeout bound nothing once already (#5).
-    { encoding: "utf8", env: semgrepEnv(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }
+    // The output holds the source text of every argument a helper pass reports (sast-hops.mjs).
+    { encoding: "utf8", env: semgrepEnv(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 512 * 1024 * 1024 }
   );
   // Not installed is found by running the scan, not by a `semgrep --version` first: each probe was a
   // full Python start-up, about 2.3s of CPU, and in the unit suite 51 of them were 117s of roughly 412s.
@@ -159,7 +162,8 @@ function run(files, configs, timeoutMs, copies = null) {
   // level "warn" and are reported separately below.
   if (given !== files) {
     const back = new Map(files.map((f, i) => [given[i], f]));
-    for (const x of [...(doc.results || []), ...(doc.errors || [])]) if (x.path && back.has(x.path)) x.path = back.get(x.path);
+    const places = (doc.time?.fixpoint_timeouts || []).map((e) => e.location || {});
+    for (const x of [...(doc.results || []), ...(doc.errors || []), ...places]) if (x.path && back.has(x.path)) x.path = back.get(x.path);
   }
   const fatal = (doc.errors || []).filter((e) => e.level === "error");
   // A target semgrep will not scan -- a file gone since the walk, a path it refuses -- fails the whole
@@ -167,9 +171,15 @@ function run(files, configs, timeoutMs, copies = null) {
   const named = r.status !== 0 && fatal.length ? refusedRoot(fatal[0].message || "", given) : null;
   const refused = named && files[given.indexOf(named)];
   if (refused) return { refused };
-  if (r.status !== 0 && fatal.length) return { error: `semgrep failed: ${fatal[0].message?.slice(0, 300)}` };
+  if (r.status !== 0 && fatal.length) {
+    const unparsable = fatal.map((e) => e.message || "").filter((m) => m.startsWith("Rule parse error"));
+    return { error: `semgrep failed: ${fatal[0].message?.slice(0, 300)}`, ...(unparsable.length ? { unparsable } : {}) };
+  }
   return { doc };
 }
+
+// The files with a function Semgrep stopped following for the time it took.
+const slowFiles = (doc) => (doc.time?.fixpoint_timeouts || []).map((e) => e.location?.path).filter(Boolean);
 
 // Which of `files` an "Invalid scanning root: <path>" error names, or null: the longest one the
 // message names whole, so `a.py` is not taken for `a.py.py`.
@@ -529,7 +539,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   if (helperError) hops = { error: helperError };
   else {
     try {
-      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies });
+      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies, slow: new Set(first.docs.flatMap(slowFiles)) });
     } catch (e) {
       if (!(e instanceof TempDirError)) throw e;
       hops = { error: e.message };
@@ -619,7 +629,7 @@ function identify(projectDir, findings) {
  * files a pass could not scan (see inBatches) -- or { error } when a pass could not run at all. Both
  * are reported as could-not-run, never as a pass, like the first.
  */
-function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies }) {
+function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies, slow }) {
   const byId = new Map(taint.map((r) => [r.id, r]));
   const texts = new Map();
   // The text semgrep scanned: a file's copy without its literals (writeCopies) when it has one, so
@@ -819,11 +829,12 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   // Files semgrep could not check in a helper pass for a failure of its own (semgrepOwnFailure): their
   // calls to a helper were not checked, and they are not given to a later pass.
   const failed = new Map();
+  const leftOut = (f) => unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || failed.has(f) || [...killed.values()].some((k) => k.has(f));
   for (let hop = 1; hop <= MAX_HOPS && fresh.length; hop++) {
     const current = fresh;
     fresh = [];
-    const { rules, meta } = hopRules(current, byId, hop);
-    if (!rules.length) break;
+    let entries = hopEntries(current, byId, hop);
+    if (!entries.length) break;
     // By language: a rule made from a helper reads only files its own rule does.
     const mentions = new Map();
     const mention = (lang) => {
@@ -831,72 +842,76 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       return mentions.get(lang);
     };
     const targets = files.filter((f) => {
-      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || failed.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
+      if (leftOut(f)) return false;
       const called = mention(LANG_OF_EXT[path.extname(f)]);
       const text = called && readText(f);
       return text != null && called.test(text);
     });
     if (!targets.length) break;
-    let config = writeRules(rules);
-    let pass;
-    try {
-      pass = inBatches(
-        targets,
-        (batch, timeoutMs) => {
-          let r = run(batch, [config.file], timeoutMs, copies);
-          // A generated rule Semgrep cannot parse -- a helper named in a way no pattern can spell -- is
-          // dropped and the pass re-run, rather than failing the whole check over one helper. Found on
-          // NetBox, whose Django migration modules are named 0096_multi_protocol_services.
-          for (let retry = 0; retry < 5 && r.error && /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.test(r.error); retry++) {
-            const bad = /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.exec(r.error)[1];
-            const kept = rules.filter((x) => x.id !== bad);
-            if (kept.length === rules.length) break;
-            rules.splice(0, rules.length, ...kept);
-            config.done();
-            config = writeRules(rules);
-            r = run(batch, [config.file], timeoutMs, copies);
-          }
-          return r;
-        },
-        limits,
-        spent
-      );
-    } finally {
-      config.done();
-    }
-    if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
-    for (const f of pass.timedOut) timedOut.add(f);
-    for (const f of pass.notReached) notReached.add(f);
-    for (const f of pass.refused) refused.add(f);
-    for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
-    for (const doc of pass.docs) {
-      for (const e of doc.errors || []) {
-        const own = e.path ? semgrepOwnFailure(e) : null;
-        if (own && !failed.has(e.path)) failed.set(e.path, own);
-      }
-      for (const x of doc.results || []) {
-        const id = String(x.check_id).split(".").pop();
-        const m = meta.get(id);
-        if (!m) continue;
-        if (id.endsWith("--summary")) {
-          // A helper of a helper is only as sure as the call that links them: through an overloaded
-          // or twice-defined name, the inner function may not be the one that injects.
-          const next = toSummary(x, m.summary.base, m.summary, readText, jsOf, noPlace);
-          if (next) next.sure = m.summary.sure !== false && resolves(m.summary, m.form, x.path, x.start.offset);
-          add(next);
-          continue;
+    // One Semgrep call after another over `paths`, with `perRule` helpers to a rule. A call to a helper
+    // that Semgrep cannot parse as a pattern -- one named in a way no pattern can spell -- is dropped and
+    // the pass run again without it, rather than failing the whole check over one helper. Found on NetBox,
+    // whose Django migration modules are named 0096_multi_protocol_services. Semgrep reads every rule
+    // before any file, so nothing has been scanned by then.
+    const scan = (paths, perRule) => {
+      const { rules, sinks } = hopRules(entries, perRule);
+      const found = [];
+      for (let i = 0; i < rules.length; i += RULES_PER_CALL) {
+        const config = writeRules(rules.slice(i, i + RULES_PER_CALL));
+        let pass;
+        try {
+          pass = inBatches(paths.filter((f) => !leftOut(f)), (batch, timeoutMs) => run(batch, [config.file], timeoutMs, copies), limits, spent);
+        } finally {
+          config.done();
         }
-        const s = m.summary;
-        findings.push({
-          rule: `${s.base}--via-helper`,
-          category: s.category,
-          blocking: s.sure !== false && resolves(s, m.form, x.path, x.start.offset),
-          message: `${byId.get(s.base).message}, through a call to a project helper`,
-          at: `${rel(x.path)}:${x.start.line}`,
-          via: chain(s),
-          viaAt: `${rel(s.file)}:${s.defLine}`,
-        });
+        const kept = pass.unparsable && withoutRefused(entries, pass.unparsable);
+        if (kept) {
+          entries = kept;
+          return scan(paths, perRule);
+        }
+        if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
+        for (const f of pass.timedOut) timedOut.add(f);
+        for (const f of pass.notReached) notReached.add(f);
+        for (const f of pass.refused) refused.add(f);
+        for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
+        for (const doc of pass.docs) {
+          found.push(...(doc.results || []));
+          for (const f of slowFiles(doc)) slow.add(f);
+          for (const e of doc.errors || []) {
+            const own = e.path ? semgrepOwnFailure(e) : null;
+            if (own && !failed.has(e.path)) failed.set(e.path, own);
+          }
+        }
       }
+      return { found: hopResults(found, sinks) };
+    };
+    // Semgrep allows a function so much time under each rule, and a rule for forty helpers asks more of it
+    // than a rule for one. So a file with a function that has used it up, in this pass or one before, is
+    // read with a rule for each helper.
+    const shared = scan(targets.filter((f) => !slow.has(f)), SINKS_PER_RULE);
+    if (shared.error) return { error: shared.error };
+    const apart = scan(targets.filter((f) => slow.has(f)), 1);
+    if (apart.error) return { error: apart.error };
+    const found = [...shared.found.filter(({ x }) => !slow.has(x.path)), ...apart.found];
+    for (const { x, entry: m } of found.sort((a, b) => (a.x.path < b.x.path ? -1 : a.x.path > b.x.path ? 1 : 0))) {
+      if (m.next) {
+        // A helper of a helper is only as sure as the call that links them: through an overloaded
+        // or twice-defined name, the inner function may not be the one that injects.
+        const next = toSummary(x, m.summary.base, m.summary, readText, jsOf, noPlace);
+        if (next) next.sure = m.summary.sure !== false && resolves(m.summary, m.form, x.path, x.start.offset);
+        add(next);
+        continue;
+      }
+      const s = m.summary;
+      findings.push({
+        rule: `${s.base}--via-helper`,
+        category: s.category,
+        blocking: s.sure !== false && resolves(s, m.form, x.path, x.start.offset),
+        message: `${byId.get(s.base).message}, through a call to a project helper`,
+        at: `${rel(x.path)}:${x.start.line}`,
+        via: chain(s),
+        viaAt: `${rel(s.file)}:${s.defLine}`,
+      });
     }
   }
   // A helper that could not be read leaves something unchecked only where a call with an argument could

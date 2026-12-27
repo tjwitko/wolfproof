@@ -10,7 +10,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { sastFailures } from "./sast.mjs";
-import { mentionOf } from "./sast-hops.mjs";
+import { mentionOf, loadTaintRules, hopEntries, hopRules, hopResults, withoutRefused } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
 
 const haveSemgrep = spawnSync("semgrep", ["--version"], { env: { ...process.env, SEMGREP_ENABLE_VERSION_CHECK: "0" } }).status === 0;
@@ -327,4 +327,119 @@ class B:
     assert.equal(failures.length, 1);
     assert.match(failures[0], /app\.py:9 \(via run\(\) at app\.py:5\)/);
   });
+});
+
+// Semgrep follows request data through a file again for every rule. With a rule for each helper, the
+// helper passes over this repository's own files grew past the time a gate run allows them.
+const base = new Map(loadTaintRules().map((r) => [r.id, r]));
+const helper = (name, more = {}) => ({ base: "javascript-command-injection", lang: "javascript", name, param: "x", index: 0, shift: 0, cls: null, file: "/p/a.js", ...more });
+const inRule = (rules, id) => rules.find((r) => r.id === id);
+
+test("a pass's rules do not grow with its helpers, and every way of calling each helper is a sink once", () => {
+  const entries = hopEntries(Array.from({ length: 120 }, (_, i) => helper(`run${i}`)), base, 1);
+  const { rules, sinks } = hopRules(entries);
+  assert.equal(entries.length, 360);
+  assert.equal(rules.length, 9, "120 helpers, 40 to a rule, in the three things a pass looks for");
+  assert.deepEqual([...sinks.values()].flat(2).map((e) => e.id).sort(), entries.map((e) => e.id).sort());
+  for (const [id, list] of sinks) {
+    assert.equal(inRule(rules, id)["pattern-sinks"].length, list.length);
+    assert.equal(new Set(list.flat().map((e) => `${e.form} ${e.next}`)).size, 1);
+  }
+  const mixed = hopEntries([helper("a"), helper("b")], base, 1).filter((e) => !e.next && e.form === (e.summary.name === "a" ? "bare" : "receiver"));
+  assert.deepEqual(hopRules(mixed).rules.map((r) => r.severity), ["ERROR", "WARNING"], "a call on an object is not in a rule with a bare one");
+  const py = (name, base) => helper(name, { base, lang: "python", file: "/p/db.py" });
+  const kinds = hopRules(hopEntries([py("run", "python-command-injection"), py("ask", "python-sql-injection")], base, 1));
+  assert.equal(kinds.rules.length, 10, "a rule for each of two injections, called bare, by module, and on an object, and two of those for the next pass");
+  assert.deepEqual(new Set(rules.map((r) => `${r.severity} ${/--summary$/.test(r.id)}`)), new Set(["ERROR false", "WARNING false", "INFO true"]));
+});
+
+test("two helpers that one call's argument could be for are not sinks of one rule; two called alike are one sink", () => {
+  const together = (a, b) => {
+    const { sinks } = hopRules(hopEntries([a, b], base, 1).filter((e) => e.form === "bare" && !e.next));
+    return [sinks.size, [...sinks.values()].flat().length];
+  };
+  assert.deepEqual(together(helper("run"), helper("run", { file: "/p/b.js" })), [1, 1], "alike in two files");
+  assert.deepEqual(together(helper("run"), helper("run", { index: 1 })), [1, 2], "another argument");
+  assert.deepEqual(together(helper("run"), helper("run", { hidden: true })), [2, 2], "a private method of the name");
+  const py = (more) => helper("run", { base: "python-command-injection", lang: "python", file: "/p/a.py", ...more });
+  assert.deepEqual(together(py(), py({ index: 1 })), [2, 2], "run(1, x=v) names the argument either could mean");
+  assert.deepEqual(together(py(), { ...py({ index: 1 }), name: "go" }), [1, 2]);
+  const [{ "pattern-sinks": calls }] = hopRules(hopEntries([helper("a$X")], base, 1)).rules;
+  assert.equal(calls[0].patterns[0]["pattern-either"][0].pattern, "a$X($HOPARG_00, ...)");
+});
+
+// Semgrep refuses every rule over one such pattern, and names one of a rule's at a time.
+scanner("helpers in many modules no pattern can name are all followed, and so are the others beside them", () => {
+  const modules = ["lambda", "class", "import", "global", "with", "yield", "async"];
+  const files = Object.fromEntries(modules.map((m) => [`app/${m}.py`, `import os\ndef run_${m}(x):\n    os.system("ls " + x)\n`]));
+  const calls = [...modules, "plain"].map((m) => `    run_${m}(request.args["v"])\n`).join("");
+  files["app/views.py"] = `import os\nfrom flask import request\ndef run_plain(x):\n    os.system("ls " + x)\n@app.route("/")\ndef view():\n${calls}`;
+  const r = within(files, (d) => sastFailures(d));
+  assert.equal(r.couldNotRun, undefined, JSON.stringify(r.couldNotRun));
+  for (const m of [...modules, "plain"]) assert.match(r.failures.join("\n"), new RegExp(`via run_${m}\\(\\)`), m);
+});
+
+test("a call no pattern can spell is dropped wherever it is a sink, and nothing else is", () => {
+  const py = (name, more) => helper(name, { base: "python-command-injection", lang: "python", ...more });
+  const entries = hopEntries([py("run", { file: "/p/lambda.py" }), py("go", { file: "/p/b.py" }), py("run", { file: "/p/c.py" })], base, 1);
+  const refused = (pattern) => withoutRefused(entries, [`Rule parse error in rule tmp.hop-3:\n Invalid pattern for Python: Stdlib.Parsing.Parse_error\n----- pattern -----\n${pattern}\n----- end pattern -----\n`]);
+  const kept = refused("lambda.run($HOPARG_07, ...)");
+  assert.deepEqual(entries.filter((e) => !kept.includes(e)).map((e) => `${e.summary.file} ${e.form} ${e.next}`), ["/p/lambda.py qualified false", "/p/lambda.py qualified true"]);
+  assert.equal(refused("other.run($HOPARG_07, ...)"), null);
+  assert.equal(withoutRefused(entries, ["Rule parse error in rule tmp.hop-3: something else"]), null);
+});
+
+test("a result is read back to the helper it is for, in the order a rule for each helper gave", () => {
+  const summaries = [helper("a", { index: 1 }), helper("b"), helper("a"), helper("b", { file: "/p/b.js" })];
+  const entries = hopEntries(summaries, base, 1).filter((e) => e.next);
+  const { rules, sinks } = hopRules(entries);
+  assert.equal(rules.length, 1);
+  const { id, message } = rules[0];
+  const said = (n, value, param = "p") => {
+    const name = `$HOPARG_${String(n).padStart(2, "0")}`;
+    assert.ok(message.includes(name));
+    return message.replace("$F", "f").replace("$P", param).replace(name, () => value);
+  };
+  const at = (path, start, end, text) => ({ check_id: `tmp.${id}`, path, start: { offset: start }, end: { offset: end }, extra: { message: text } });
+  const read = (list) => hopResults(list, sinks).map(({ x, entry }) => `${x.path}:${x.start.offset} ${entry.summary.name}${entry.summary.index} ${entry.summary.file}`);
+  // The argument's own text can hold what the message is put together with.
+  for (const value of ["v", "v~~w", "", "~~$HOPARG_02", "f(() => {\n  g();\n})"]) assert.deepEqual(read([at("/q/z.js", 5, 6, said(0, value))]), ["/q/z.js:5 a1 /p/a.js"], value);
+  assert.deepEqual(read([at("/q/z.js", 9, 10, said(2, "v")), at("/q/z.js", 5, 6, said(1, "v")), at("/q/z.js", 5, 7, said(0, "v")), at("/q/z.js", 3, 20, said(2, "v")), at("/q/b.js", 7, 8, said(0, "v"))]), [
+    "/q/z.js:3 a0 /p/a.js",
+    // Semgrep orders its rules' names as text: hop1-10 before hop1-4.
+    "/q/z.js:5 b0 /p/b.js",
+    "/q/z.js:5 b0 /p/a.js",
+    "/q/z.js:5 a1 /p/a.js",
+    "/q/z.js:9 a0 /p/a.js",
+    "/q/b.js:7 a1 /p/a.js",
+  ]);
+  const params = (list) => hopResults(list, sinks).map(({ x }) => x.extra.message.split("~~")[2]);
+  assert.deepEqual(params([at("/q/z.js", 5, 6, said(0, "v", "ab")), at("/q/z.js", 5, 6, said(0, "v", "a"))]), ["a", "ab"]);
+  assert.equal(read([at("/q/z.js", 5, 6, said(0, "$HOPARG_00"))]).length, 4, "an argument written like one of the names could be any of them");
+  assert.deepEqual(read([{ ...at("/q/z.js", 5, 6, said(0, "v")), check_id: "tmp.other" }]), []);
+});
+
+scanner("calls inside calls, and to many helpers at once, are each followed to their own helper", () => {
+  const many = Array.from({ length: 45 }, (_, i) => `function run${i}(x) { exec("ls " + x); }`);
+  const files = {
+    "app.js": [
+      `const { exec } = require("child_process");`, // 1
+      `function outer(a, b) { exec("ls " + a); return b; }`, // 2
+      `function inner(a, b) { exec("ls " + b); return a; }`, // 3
+      `const a$X = (x) => { exec("ls " + x); };`, // 4
+      `app.get("/a", (req, res) => { outer(inner(1, req.query.a), 2); });`, // 5
+      `app.get("/b", (req, res) => { inner(req.query.a, 2); });`, // 6
+      `app.get("/c", (req, res) => { a$X(req.query.a); });`, // 7
+      `app.get("/d", (req, res) => { run44(req.query.a); });`, // 8
+      `app.get("/e", (req, res) => { outer(1, req.query.a); });`, // 9
+      ...many,
+    ].join("\n"),
+  };
+  const r = within(files, (d) => sastFailures(d));
+  assert.equal(r.couldNotRun, undefined, JSON.stringify(r.couldNotRun));
+  const found = r.failures.join("\n");
+  assert.match(found, /app\.js:5 \(via (?:inner\(\) at app\.js:3|outer\(\) at app\.js:2)\)/);
+  assert.match(found, /app\.js:7 \(via a\$X\(\) at app\.js:4\)/);
+  assert.match(found, /app\.js:8 \(via run44\(\) at app\.js:54\)/);
+  assert.doesNotMatch(found, /app\.js:[69] /);
 });

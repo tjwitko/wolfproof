@@ -306,45 +306,125 @@ export function qualifierOf(s) {
   return s.cls;
 }
 
-const sinkOf = (patterns) => [{ patterns: [{ "pattern-either": patterns.map((p) => ({ pattern: p })) }, { "focus-metavariable": "$X" }] }];
-
 /**
- * The rules for one pass after the first: for every new summary, request data reaching a call to it
- * (a finding), and a function's parameter reaching a call to it (the next pass's summary).
+ * What one pass after the first looks for: for every new summary, request data reaching a call to it (a
+ * finding), and a function's parameter reaching a call to it (the next pass's summary). One entry for
+ * each way of calling it, and `id` keeps the order results are read in.
  */
-export function hopRules(summaries, taintRulesById, hop) {
-  const rules = [];
-  const meta = new Map();
-  let n = 0;
-  for (const s of summaries) {
-    const base = taintRulesById.get(s.base);
+export function hopEntries(summaries, taintRulesById, hop) {
+  const entries = [];
+  for (const summary of summaries) {
+    const base = taintRulesById.get(summary.base);
     if (!base) continue;
-    const forms = callForms(s.lang, s);
-    for (const [form, patterns] of Object.entries(forms)) {
+    for (const [form, patterns] of Object.entries(callForms(summary.lang, summary))) {
       if (!patterns.length) continue;
-      const id = `hop${hop}-${n++}`;
-      meta.set(id, { summary: s, form });
-      rules.push({
-        id,
-        mode: "taint",
-        languages: base.languages,
-        severity: form === "receiver" ? "WARNING" : "ERROR",
-        message: "helper call",
-        metadata: { category: base.metadata?.category },
-        "pattern-sources": base["pattern-sources"],
-        "pattern-sinks": sinkOf(patterns),
-        ...(base["pattern-sanitizers"] ? { "pattern-sanitizers": base["pattern-sanitizers"] } : {}),
-      });
+      entries.push({ id: `hop${hop}-${entries.length}`, base, summary, form, patterns, next: false });
       // Helpers of helpers follow only calls that resolve: a summary built on `$obj.query(x)` would
       // make every caller of every `query` a sink.
-      if (form !== "receiver") {
-        const sid = `hop${hop}-${n++}--summary`;
-        meta.set(sid, { summary: s, form });
-        rules.push(summaryRule(sid, base, sinkOf(patterns)));
+      if (form !== "receiver") entries.push({ id: `hop${hop}-${entries.length}--summary`, base, summary, form, patterns, next: true });
+    }
+  }
+  return entries;
+}
+
+// Semgrep follows request data through a file again for every rule, and a rule for each helper made a
+// pass cost what its helpers did: 615 rules over 208 files of this repository took 150 s, and the same
+// calls as the sinks of 18 rules take 26 s. Not all in one rule: the message
+// names every sink (sinkArgument), and it is written out with each result.
+export const SINKS_PER_RULE = 40;
+
+// The argument each sink of a rule looks at has a name of its own, and the rule's message ends with all
+// of them. Semgrep writes the source text for the one that matched and leaves the others as they are,
+// which is what says which sink a result is for.
+const sinkArgument = (i) => `$HOPARG_${String(i).padStart(2, "0")}`;
+const ARGUMENT = /(?<![\w$])\$X(?![\w$])/g; // and not in a helper's name, which can hold a `$`
+
+/**
+ * The entries as Semgrep rules, those that differ only in the call they look for as sinks of one rule,
+ * `perRule` at most, which has the `id` of the first.
+ * `sinks` maps a rule's id to its sinks in order, each a list of the entries it stands for: helpers of
+ * one name in two files are called alike.
+ */
+export function hopRules(entries, perRule = SINKS_PER_RULE) {
+  const groups = new Map();
+  for (const e of entries) {
+    const key = JSON.stringify([e.base.id, e.form, e.next]);
+    const group = groups.get(key) || groups.set(key, new Map()).get(key);
+    const calls = JSON.stringify(e.patterns);
+    (group.get(calls) || group.set(calls, []).get(calls)).push(e);
+  }
+  const rules = [];
+  const sinks = new Map();
+  for (const group of groups.values()) {
+    // Two sinks that can match one argument are not put in one rule, which would report one of them:
+    // the same position of the same name, or, where an argument can be given by name, the same name.
+    const parts = [];
+    for (const same of group.values()) {
+      const { name, index, lang } = same[0].summary;
+      const argument = NAMED_ARGUMENT[lang] ? name : `${name} ${index}`;
+      let part = parts.find((p) => p.sinks.length < perRule && !p.has.has(argument));
+      if (!part) parts.push((part = { sinks: [], has: new Set() }));
+      part.sinks.push(same);
+      part.has.add(argument);
+    }
+    for (const { sinks: list } of parts) {
+      const { id, base, form, next } = list[0][0];
+      const calls = list.map(([{ patterns }], i) => ({
+        patterns: [{ "pattern-either": patterns.map((p) => ({ pattern: p.replace(ARGUMENT, () => sinkArgument(i)) })) }, { "focus-metavariable": sinkArgument(i) }],
+      }));
+      const names = list.map((_, i) => SEP + sinkArgument(i)).join("");
+      sinks.set(id, list);
+      if (next) {
+        const rule = summaryRule(id, base, calls);
+        rules.push({ ...rule, message: rule.message + names });
+      } else {
+        rules.push({
+          id,
+          mode: "taint",
+          languages: base.languages,
+          severity: form === "receiver" ? "WARNING" : "ERROR",
+          message: `helper call${names}`,
+          metadata: { category: base.metadata?.category },
+          "pattern-sources": base["pattern-sources"],
+          "pattern-sinks": calls,
+          ...(base["pattern-sanitizers"] ? { "pattern-sanitizers": base["pattern-sanitizers"] } : {}),
+        });
       }
     }
   }
-  return { rules, meta };
+  return { rules, sinks };
+}
+
+/**
+ * The entries without those that hold a pattern one of these rule parse errors quotes, or null when they
+ * quote none of them. Semgrep refuses every rule over one pattern it cannot read.
+ */
+export function withoutRefused(entries, errors) {
+  const quoted = errors.map((error) => /-{5} pattern -{5}\n([\s\S]*?)\n-{5} end pattern -{5}/.exec(error)?.[1].replace(/\$HOPARG_\d+/g, "$X"));
+  const kept = entries.filter((e) => !e.patterns.some((p) => quoted.includes(p)));
+  return kept.length < entries.length ? kept : null;
+}
+
+/**
+ * Each result with the entries it is for, in the order Semgrep gives results from a rule for each
+ * entry: by place, then by rule. The first of two results for one helper decides how it was reached.
+ */
+export function hopResults(results, sinks) {
+  const files = new Map();
+  for (const x of results) {
+    const list = sinks.get(String(x.check_id).split(".").pop());
+    if (!list) continue;
+    let rest = String(x.extra?.message || "");
+    let i = list.length - 1;
+    for (; i >= 0 && rest.endsWith(SEP + sinkArgument(i)); i--) rest = rest.slice(0, -(SEP + sinkArgument(i)).length);
+    // None left out: the argument is itself written like one of the names, and could be any of them.
+    for (const entry of i < 0 ? list.flat() : list[i]) (files.get(x.path) || files.set(x.path, []).get(x.path)).push({ x, entry });
+  }
+  const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const said = (x) => String(x.extra?.message || "").split(SEP).slice(0, 3).join(SEP); // without the arguments
+  return [...files.values()].flatMap((found) =>
+    found.sort((a, b) => a.x.start.offset - b.x.start.offset || a.x.end.offset - b.x.end.offset || order(a.entry.id, b.entry.id) || order(said(a.x), said(b.x)))
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
