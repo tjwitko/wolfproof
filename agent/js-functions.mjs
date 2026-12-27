@@ -29,34 +29,46 @@ const CONTEXTUAL = new Set(["of", "async", "let", "yield", "await"]);
 export const isKeyword = (name) => RESERVED.has(name) && !CONTEXTUAL.has(name);
 // A class field and the colon of its type, at the start of a line or of what is left of one.
 const FIELD = new RegExp(`^[ \\t]*(?:(?:static|public|private|protected|readonly|override|declare|accessor)\\s+)*#?(${NAME})\\s*[?!]?\\s*:`, "gm");
+// One with no type, on a line after a field that has one and no value: `b: string` and then `run = ...`.
+const PLAIN_FIELD = new RegExp(`(?:[^\\s|&<>,:=.?(]|(?<!=)>)\\s*\\n\\s*(?:(?:static|public|private|protected|readonly|override|declare|accessor)\\s+)*#?${NAME}\\s*$`);
 // Those written as `word (...) {` in a block. Any word can name a method, `delete(id) {...}` among them,
 // and in a class these can too.
 const STATEMENT = new Set(["if", "for", "while", "switch", "catch", "with", "function"]);
 // What may stand before a method's name in a class or an object.
+// Brackets nested deeper than any source that is read: past it the file is not followed.
+const MAX_DEPTH = 1000;
+// A blank stretch this long, as a comment leaves, is stepped over whole.
+const GAP = 64;
 const MODIFIER = /(?:^|[^\w$.])(?:async|static|get|set|public|private|protected|readonly|override|abstract|declare|accessor)\s*$/;
 
 /**
- * Whether the `<` at `at` in a parameter list opens type arguments (`new Map<K, V>()`) or compares.
- * It opens them where its `>` follows: a `>` that is not the close of one comes after a comma only in
- * another parameter's default, so past an `=`. Where no value stands before the `<` it compares nothing,
- * and type parameters can have defaults: `<T = A>(x: T) => x`.
+ * Where a `<` in a parameter list opens type arguments (`new Map<K, V>()`); the others compare. It opens
+ * them where its `>` follows: a `>` that is not the close of one comes after a comma only in another
+ * parameter's default, so past an `=`. Where no value stands before the `<` it compares nothing, and type
+ * parameters can have defaults: `<T = A>(x: T) => x`.
  */
-function opensTypes(text, at) {
-  const before = text.slice(0, at).trimEnd();
-  const sure = !/[\w$)\]}'"`/\u0080-\uffff]$/.test(before) || GENERIC.test(before);
+function typeOpeners(text) {
+  const found = new Set();
+  const open = [];
   let depth = 0;
-  let angle = 0;
-  for (let k = at; k < text.length; k++) {
+  let last = -1;
+  let assigned = -1;
+  for (let k = 0; k < text.length; k++) {
     const c = text[k];
+    if (/\s/.test(c)) continue;
     if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) depth--;
     else if (depth) continue;
     else if (c === "=" && text[k + 1] === ">") k++;
-    else if (c === "=" && !sure) return false;
-    else if (c === "<") angle++;
-    else if (c === ">" && --angle === 0) return true;
+    else if (c === "=") assigned = k;
+    else if (c === "<") open.push({ at: k, sure: last < 0 || !/[\w$)\]}'"`/\u0080-\uffff]/.test(text[last]) || GENERIC.test(text.slice(Math.max(0, last - 200), last + 1)) });
+    else if (c === ">") {
+      while (open.length && !open.at(-1).sure && open.at(-1).at < assigned) open.pop();
+      if (open.length) found.add(open.pop().at);
+    }
+    last = k;
   }
-  return false;
+  return found;
 }
 const GENERIC = new RegExp(`(?<![\\w$.])(?:async|function(?:\\s*\\*)?|(?:function(?:\\s*\\*\\s*|\\s+)|class\\s+)${NAME})$`);
 
@@ -66,6 +78,7 @@ const GENERIC = new RegExp(`(?<![\\w$.])(?:async|function(?:\\s*\\*)?|(?:functio
  */
 function splitTop(text) {
   const out = [];
+  const types = text.includes("<") ? typeOpeners(text) : new Set();
   let depth = 0;
   let angle = 0;
   let start = 0;
@@ -75,7 +88,7 @@ function splitTop(text) {
     else if (")]}".includes(c)) depth--;
     else if (depth) continue;
     else if (c === "=" && text[k + 1] === ">") k++;
-    else if (c === "<" && opensTypes(text, k)) angle++;
+    else if (c === "<" && types.has(k)) angle++;
     else if (c === ">" && angle) angle--;
     else if (c === "," && !angle) {
       out.push([start, k]);
@@ -84,6 +97,18 @@ function splitTop(text) {
   }
   if (text.slice(start).trim()) out.push([start, text.length]);
   return out;
+}
+
+/** The index of the first in the sorted `list` that passes, where all after it do; or its length. */
+function firstAt(list, test) {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (test(list[mid])) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
 }
 
 /** Where `ch` first stands outside any bracket of `text`, or -1. */
@@ -162,7 +187,7 @@ export function readJs(text, { jsx = false } = {}) {
       if (c === "(" || c === "[" || c === "{") {
         around.set(i, stack.length ? stack.at(-1) : -1);
         opens.push(i);
-        stack.push(i);
+        if (stack.push(i) > MAX_DEPTH) return null;
       } else if (c === ")" || c === "]" || c === "}") {
         const o = stack.pop();
         if (o === undefined) return null;
@@ -188,13 +213,20 @@ export function readJs(text, { jsx = false } = {}) {
     while (o >= 0 && close.get(o) < at) o = around.get(o);
     return o;
   };
+  const gaps = [...src.matchAll(new RegExp(`\\s{${GAP},}`, "g"))].map((m) => [m.index, m.index + m[0].length]);
+  const gapAt = (i) => gaps[firstAt(gaps, (g) => g[1] > i)];
   const skip = (i) => {
-    while (i < n && /\s/.test(src[i])) i++;
+    for (const from = i; i < n && /\s/.test(src[i]); i++) if (i - from === GAP) return gapAt(i)[1];
     return i;
   };
   const back = (i) => {
-    while (i >= 0 && /\s/.test(src[i])) i--;
+    for (const from = i; i >= 0 && /\s/.test(src[i]); i--) if (from - i === GAP) return gapAt(i)[0] - 1;
     return i;
+  };
+  /** A function giving the first of `chars` at or after a place, or `n`. */
+  const nextOf = (chars) => {
+    const all = [...src.matchAll(chars)].map((m) => m.index);
+    return (i) => all[firstAt(all, (a) => a >= i)] ?? n;
   };
   const wordAt = (i) => {
     WORD.lastIndex = i;
@@ -206,15 +238,34 @@ export function readJs(text, { jsx = false } = {}) {
     return i + 1;
   };
 
+  /** After the type parameters that open at `i`, or `n`. */
+  const afterGenerics = (i) => {
+    let angle = 0;
+    for (const stop = Math.min(n, i + 1000); i < stop; i++) {
+      if (close.has(i)) i = close.get(i);
+      else if (src[i] === "<") angle++;
+      else if (src[i] === ">" && src[i - 1] !== "=" && --angle === 0) return skip(i + 1);
+      else if (src[i] === ";") return n;
+    }
+    return n;
+  };
+
   // `{` that opens a class, an interface or a type: found once, by its keyword.
   const classBodies = new Map();
   const typeBodies = new Set();
-  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])(class|interface)(?:\\s+(?!extends\\b|implements\\b)(${NAME}))?[^{};=()]*(?:\\([^()]*\\)[^{};=()]*)?\\{`, "g"))) {
-    const at = m.index + m[0].length - 1;
+  const afterHead = nextOf(/[{};=()]/g);
+  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])(class|interface)(?:\\s+(?!extends\\b|implements\\b)(${NAME}))?`, "g"))) {
+    let at = afterHead(m.index + m[0].length);
+    if (src[at] === "(") at = afterHead(close.get(at) + 1);
+    if (src[at] !== "{") continue;
     if (m[1] === "class") classBodies.set(at, m[2] || null);
     else typeBodies.add(at);
   }
-  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])type\\s+${NAME}\\s*(?:<[^={}]*>)?\\s*=\\s*\\{`, "g"))) typeBodies.add(m.index + m[0].length - 1);
+  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])type\\s+${NAME}`, "g"))) {
+    const p = skip(m.index + m[0].length);
+    const at = skip((src[p] === "<" ? afterGenerics(p) : p) + 1);
+    if (src[at] === "{") typeBodies.add(at);
+  }
   const inType = (at) => {
     for (let o = enclosing(at); o >= 0; o = around.get(o)) if (typeBodies.has(o)) return true;
     return false;
@@ -251,7 +302,17 @@ export function readJs(text, { jsx = false } = {}) {
 
   // The end of an arrow's body that is an expression: where a bracket around it closes, a comma or a
   // semicolon, or a line whose next begins another statement.
+  const spans = new Map();
   const expressionEnd = (i) => {
+    // The end does not depend on where in the expression the reading starts.
+    const around = enclosing(i);
+    const read = spans.get(around);
+    if (read && read[0] <= i && i < read[1]) return read[1];
+    const end = endFrom(i);
+    spans.set(around, [i, end]);
+    return end;
+  };
+  const endFrom = (i) => {
     for (; i < n; i++) {
       const c = src[i];
       if (c === "(" || c === "[" || c === "{") i = close.get(i);
@@ -306,16 +367,6 @@ export function readJs(text, { jsx = false } = {}) {
     const b = skip(a + 2);
     return src[b] === "{" ? close.get(b) + 1 : expressionEnd(b);
   };
-  const afterGenerics = (i) => {
-    let angle = 0;
-    for (const stop = Math.min(n, i + 1000); i < stop; i++) {
-      if (close.has(i)) i = close.get(i);
-      else if (src[i] === "<") angle++;
-      else if (src[i] === ">" && src[i - 1] !== "=" && --angle === 0) return skip(i + 1);
-      else if (src[i] === ";") return n;
-    }
-    return n;
-  };
   /** Before the type parameters that end at `p`, a `>`; or -1. */
   const beforeGenerics = (p) => {
     let angle = 0;
@@ -335,13 +386,36 @@ export function readJs(text, { jsx = false } = {}) {
 
   // --- functions, and the bindings their parameters make --------------------------------------------
   // `exports.run = (x) => ...` after `const run =`: the value is the function, under both names.
+  const chains = new Map();
   const pastChain = (i) => {
-    for (let m; (m = /^\s*(?:module\s*\.\s*exports|exports|this)(?:\s*\.\s*[\w$]+)*\s*=(?![=>])/.exec(src.slice(i, i + 200))); ) i += m[0].length;
-    return i;
+    const links = [];
+    for (let m; !chains.has(i) && (m = /^\s*(?:module\s*\.\s*exports|exports|this)(?:\s*\.\s*[\w$]+)*\s*=(?![=>])/.exec(src.slice(i, i + 200))); ) {
+      links.push(i);
+      i += m[0].length;
+    }
+    const end = chains.get(i) ?? i;
+    for (const l of links) chains.set(l, end);
+    return end;
   };
   const functions = [];
+  // By name, and in it by scope: { from, to, held }, the scope's bindings of that name.
   const bindings = new Map();
-  const bind = (name, b) => (bindings.get(name) || bindings.set(name, []).get(name)).push(b);
+  const bind = (name, { from, to, ...b }) => {
+    if (!bindings.has(name)) bindings.set(name, { scopes: new Map(), sorted: null });
+    const of = bindings.get(name);
+    const key = `${from}:${to}`;
+    if (!of.scopes.has(key)) {
+      of.scopes.set(key, { from, to, held: [], plain: new Set() });
+      of.sorted = null;
+    }
+    const scope = of.scopes.get(key);
+    // A value given twice says no more than one given once.
+    if (b.type === "value" || b.type === "empty" || b.type === "param") {
+      if (scope.plain.has(b.type)) return;
+      scope.plain.add(b.type);
+    }
+    scope.held.push({ from, to, ...b });
+  };
   const lineStarts = [0];
   for (let i = src.indexOf("\n"); i >= 0; i = src.indexOf("\n", i + 1)) lineStarts.push(i + 1);
   const lineOf = (at) => {
@@ -540,10 +614,17 @@ export function readJs(text, { jsx = false } = {}) {
   }
 
   // `import a, { b, c as d } from "x"`, `import * as e from "x"`.
-  for (const m of src.matchAll(/(?<![\w$.])import\s+(?:type\s+)?([^;"'`()]*?)\s*(?<![\w$])from\s*(["'])/g)) {
-    const at = m.index + m[0].length;
-    const spec = text.slice(at, src.indexOf(m[2], at));
-    const clause = m[1];
+  const afterImport = nextOf(/[;"'`()]/g);
+  let past = 0;
+  for (const m of src.matchAll(/(?<![\w$.])import\s+(?:type\s+)?/g)) {
+    if (m.index < past) continue;
+    const open = afterImport(m.index + m[0].length);
+    const end = back(open - 1) + 1;
+    if (!"\"'".includes(src[open] || " ") || src.slice(end - 4, end) !== "from") continue;
+    past = open;
+    const at = open + 1;
+    const spec = text.slice(at, src.indexOf(src[open], at));
+    const clause = src.slice(m.index + m[0].length, end - 4);
     const brace = clause.indexOf("{");
     const outside = brace < 0 ? clause : clause.slice(0, brace);
     const star = new RegExp(`\\*\\s*as\\s+(${NAME})`).exec(outside);
@@ -569,6 +650,8 @@ export function readJs(text, { jsx = false } = {}) {
   }
 
   // `f = ...`, `this.f = ...`, `exports.f = ...`, a class field, and `f: ...` in an object.
+  const semicolons = [...src.matchAll(/;/g)].map((m) => m.index);
+  const lastEq = new Map();
   for (let i = src.indexOf("="); i >= 0; i = src.indexOf("=", i + 1)) {
     if (src[i + 1] === "=" || src[i + 1] === ">") {
       while (src[i + 1] === "=") i++;
@@ -594,8 +677,9 @@ export function readJs(text, { jsx = false } = {}) {
     // A class field with its type: `run: (x: string) => Promise<void> = async (x) => ...`.
     const holder = enclosing(i);
     if (classBodies.has(holder)) {
-      const from = Math.max(holder, src.lastIndexOf(";", i)) + 1;
-      const field = [...src.slice(from, i).matchAll(FIELD)].at(-1);
+      const from = Math.max(holder, semicolons[firstAt(semicolons, (x) => x > i) - 1] ?? -1, lastEq.get(holder) ?? -1) + 1;
+      lastEq.set(holder, i);
+      const field = PLAIN_FIELD.test(src.slice(from, i)) ? null : [...src.slice(from, i).matchAll(FIELD)].at(-1);
       if (field && enclosing(from + field.index + field[0].length - 1) === holder) {
         const f = functionAt(i + 1);
         if (f) define(field[1], "member", from + field.index + field[0].indexOf(field[1]), f);
@@ -646,11 +730,23 @@ export function readJs(text, { jsx = false } = {}) {
     }
   }
 
+  // Scopes lie one in another or apart: the last to open before `at`, or the nearest around that one
+  // that is still open there.
   const visible = (name, at) => {
-    const all = (bindings.get(name) || []).filter((b) => b.from <= at && at < b.to);
-    if (!all.length) return [];
-    const size = Math.min(...all.map((b) => b.to - b.from));
-    return all.filter((b) => b.to - b.from === size);
+    const of = bindings.get(name);
+    if (!of) return [];
+    if (!of.sorted) {
+      of.sorted = [...of.scopes.values()].sort((a, b) => a.from - b.from);
+      const stack = [];
+      for (const s of of.sorted) {
+        while (stack.length && stack.at(-1).to <= s.from) stack.pop();
+        s.outer = stack.at(-1);
+        stack.push(s);
+      }
+    }
+    let s = of.sorted[firstAt(of.sorted, (x) => x.from > at) - 1];
+    while (s && s.to <= at) s = s.outer;
+    return s ? s.held : [];
   };
   // An assignment changes the binding in sight of it, wherever it stands.
   const known = new Set();
@@ -671,25 +767,31 @@ export function readJs(text, { jsx = false } = {}) {
   }
 
   functions.sort((a, b) => a.offset - b.offset);
+  const starts = new Set(functions.map((f) => f.from));
+  const held = new Map();
   return {
     functions,
     visible: (name, at) => {
       const bs = visible(name, at);
       // `let f;` and then `f = (x) => ...`: the declaration itself holds nothing.
-      const held = bs.filter((b) => b.type !== "empty");
-      return held.length ? held : bs;
+      const given = bs.filter((b) => b.type !== "empty");
+      return given.length ? given : bs;
     },
     members: (name) => {
-      const held = functions.filter((f) => f.name === name && f.kind !== "name");
+      if (held.has(name)) return held.get(name);
+      const own = functions.filter((f) => f.name === name && f.kind !== "name");
       let other = memberOther.has(name);
       for (const m of memberSame) {
         if (m.name !== name) continue;
         const seen = visible(name, m.at).filter((b) => b.type !== "empty");
-        if (seen.length && seen.every((b) => b.type === "function")) held.push(...seen.map((b) => b.fn));
+        if (seen.length && seen.every((b) => b.type === "function")) own.push(...seen.map((b) => b.fn));
         else other = true;
       }
-      return { functions: held, other };
+      held.set(name, { functions: own, other });
+      return held.get(name);
     },
+    /** Whether a function's parameters open at `at`. */
+    opensParams: (at) => starts.has(at),
     calleeAt: (name, at) => {
       for (let o = enclosing(at); o >= 0; o = around.get(o)) {
         if (src[o] !== "(") continue;
@@ -714,5 +816,60 @@ export function readJs(text, { jsx = false } = {}) {
       return null;
     },
     declares: (at) => inType(at) || (classBodies.has(enclosing(at)) && !/[=(,?:&|]/.test(src[back(at - 1)])),
+  };
+}
+
+/**
+ * Where JavaScript or TypeScript text, followed or not, could call `name`, outside a comment: [{ index,
+ * open }], the place of the name and of the bracket its arguments open. `run(x)`, `run?.(x)` and
+ * `run<Map<K, V>>(x)`.
+ */
+export function callsOf(text, name) {
+  const calls = [];
+  let types = null;
+  let read = 0;
+  let comment = false;
+  for (const m of text.matchAll(new RegExp(`(?<![\\w$])(?<!function\\s*\\*?\\s*)${name.replace(/\$/g, "\\$")}\\s*(?:\\?\\.\\s*)?([(<])`, "g"))) {
+    // What is new since the last one, on this one's line.
+    const line = text.slice(read, m.index).split("\n");
+    if (line.length > 1 || !read) comment = /^\s*\/?\*/.test(line.at(-1));
+    comment ||= /(?:^|\s)\/\//.test(line.at(-1));
+    read = m.index;
+    if (comment) continue;
+    const at = m.index + m[0].length - 1;
+    const open = m[1] === "(" ? at : (types ||= typeCalls(text))(at);
+    if (open >= 0) calls.push({ index: m.index, open });
+  }
+  return calls;
+}
+
+/**
+ * For a `<` in `text`, asked for from left to right, the `(` after the `>` that closes it, or -1. In text
+ * whose strings are not known a bracket in one can hide that `>`, and then it is the last `>(` before a
+ * `;` or a brace. The text is read once, however many are asked for.
+ */
+function typeCalls(text) {
+  const after = new Map([...text.matchAll(/(?<!=)>\s*(?:\?\.\s*)?\(/g)].map((m) => [m.index, m.index + m[0].length - 1]));
+  const closed = new Map();
+  const ends = [];
+  const stack = [];
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (";{}".includes(c)) ends.push(k);
+    if ("([{<".includes(c)) stack.push(k);
+    else if (c === ">" && text[k - 1] !== "=" && text[stack.at(-1)] === "<") closed.set(stack.pop(), k);
+    else if (";)]}".includes(c)) {
+      while (stack.length && text[stack.at(-1)] === "<") stack.pop();
+      if (c !== ";") stack.pop();
+    }
+  }
+  const closers = [...after.keys()];
+  let e = 0;
+  let c = 0;
+  return (at) => {
+    if (after.has(closed.get(at))) return after.get(closed.get(at));
+    while (e < ends.length && ends[e] < at) e++;
+    while (c < closers.length && closers[c] < (ends[e] ?? text.length)) c++;
+    return closers[c - 1] > at ? after.get(closers[c - 1]) : -1;
   };
 }

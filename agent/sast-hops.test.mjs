@@ -10,6 +10,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { sastFailures } from "./sast.mjs";
+import { mentionOf } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
 
 const haveSemgrep = spawnSync("semgrep", ["--version"], { env: { ...process.env, SEMGREP_ENABLE_VERSION_CHECK: "0" } }).status === 0;
@@ -270,6 +271,18 @@ scanner("a helper in C is followed from C++, and one in a header from C", () => 
   });
 });
 
+test("a file that could call a helper is found by the name and a bracket, in time that grows with the file", () => {
+  const holds = (lang, text) => mentionOf(["go", "run", "$r"], lang).test(text);
+  for (const text of ["run(x)", "run (x)", "run?.(x)", "$r(x)", "run<T>(x)", "run<{ a: b }>(x)", "run?.<T>(x)"]) assert.ok(holds("typescript", text), text);
+  assert.ok(holds("rust", "run::<T>(x)"));
+  for (const text of ["rerun(x)", "run.x(y)", "runs(x)", "$run(x)", "run = x", "run::go2(x)"]) assert.ok(!holds("typescript", text), text);
+  for (const lang of ["python", "ruby", "php", "go", "java"]) assert.deepEqual([holds(lang, "run(x)"), holds(lang, "run < x")], [true, false], lang);
+  assert.equal(mentionOf([], "go"), null);
+  const start = performance.now();
+  for (const text of ["run<", "run ", "run::", "run?.", `run${" ".repeat(500)}`]) assert.equal(mentionOf(["run"], "python").test(text.repeat(2e6 / text.length)), false);
+  assert.ok(performance.now() - start < 5000);
+});
+
 scanner("a helper called with type arguments, in a file that never calls it without, is followed", () => {
   const files = {
     "H.cs": 'public class H {\n  public static void RunCs<T>(string cmd) { Process.Start("sh", cmd); }\n}\n',
@@ -278,15 +291,19 @@ scanner("a helper called with type arguments, in a file that never calls it with
     "a.kt": 'fun doGet(request: HttpServletRequest) {\n  runKt<Map<String, Int>>(request.getParameter("a"))\n}\n',
     "h.cpp": "#include <cstdlib>\ntemplate <typename T> void runCpp(const char *cmd) { system(cmd); }\n",
     "a.cpp": '#include <cstdlib>\nint main() { runCpp<int>(getenv("QUERY_STRING")); return 0; }\n',
-    "h.ts": 'import { exec } from "child_process";\nexport function runTs<T>(x: string) { exec(x); }\n',
+    "b.h": '#include <cstdlib>\ninline int go() { runCpp<int>(getenv("QUERY_STRING")); return 0; }\n',
+    "h.rs": 'use std::process::Command;\npub fn run_rs<T>(cmd: String) { Command::new("sh").arg("-c").arg(cmd).output(); }\n',
+    "a.rs": "use axum::extract::Query;\nasync fn h(Query(q): Query<String>) { run_rs::<i32>(q); }\n",
+    "h.ts": 'import { exec } from "child_process";\nexport function runTs<T>(x: string) { exec(x); }\nexport function runObj<T>(x: string) { exec(x); }\n',
     "a.ts": 'import { runTs } from "./h";\napp.get("/x", (req, res) => { runTs<string>(req.query.a); });\n',
+    "b.ts": 'import { runObj } from "./h";\napp.get("/x", (req, res) => { runObj<{ a: string; b: number }>(req.query.a); });\n',
   };
   within(files, (d) => {
     const { failures } = sastFailures(d);
-    for (const at of ["A\\.cs:2 \\(via RunCs", "a\\.kt:2 \\(via runKt", "a\\.cpp:2 \\(via runCpp", "a\\.ts:2 \\(via runTs"]) assert.match(failures.join("\n"), new RegExp(at));
+    for (const at of ["A\\.cs:2 \\(via RunCs", "a\\.kt:2 \\(via runKt", "a\\.cpp:2 \\(via runCpp", "b\\.h:2 \\(via runCpp", "a\\.ts:2 \\(via runTs", "b\\.ts:2 \\(via runObj", "a\\.rs:2 \\(via run_rs"]) assert.match(failures.join("\n"), new RegExp(at));
   });
   // What is passed is not request data, so it is quiet.
-  within({ ...files, "A.cs": files["A.cs"].replace('Request.Query["a"]', '"ls"'), "a.kt": "", "a.cpp": "", "a.ts": "" }, (d) => assert.deepEqual(sastFailures(d).failures, []));
+  within({ ...files, "A.cs": files["A.cs"].replace('Request.Query["a"]', '"ls"'), "a.kt": "", "a.cpp": "", "b.h": "", "a.ts": "", "b.ts": "", "a.rs": "" }, (d) => assert.deepEqual(sastFailures(d).failures, []));
 });
 
 // Semgrep gives a result's offset in bytes: past enough characters outside ASCII, the sink in the first

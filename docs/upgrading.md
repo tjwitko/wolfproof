@@ -2485,11 +2485,11 @@ scans took about 2% longer in all, 100 minutes where it was 98, and more in proj
 No other project took more than 6 seconds longer. The longest single Semgrep call was 127 seconds, in
 CTFd, where the gate stops one at 5 minutes; v1.26.0's longest there was 110. → [What it does not check](checks.md#what-it-does-not-check)
 
-**After v1.26.0: a helper called with type arguments is followed.** In C#, Kotlin, C++ and TypeScript, a
-file whose only calls to a helper carried type arguments, such as `Run<int>(x)`, was not read for them,
-and request data passed that way was missed. It now blocks like `Run(x)`. **A project that passed can
-fail on this.** On the same projects it added two advisories, both in Bitwarden's server and both
-false.
+**After v1.26.0: a helper called with type arguments is followed.** In C#, Kotlin, C++, Rust and
+TypeScript, a file whose only calls to a helper carried type arguments, such as `Run<int>(x)` or Rust's
+`run::<i32>(x)`, was not read for them, and request data passed that way was missed. It now blocks like
+`Run(x)`. **A project that passed can fail on this.** On the same projects it added two advisories,
+both in Bitwarden's server and both false.
 
 **After v1.26.0: two helpers of one name are told apart in a file with characters outside ASCII, in
 every language.** When a file defines a helper's name more than once, as two classes with a `run`

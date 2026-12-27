@@ -71,6 +71,8 @@ const BLOCKS = {
     "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`,
     "a.js": `const { RUN } = require("pkg");\n${CALL}`,
   },
+  "called in a file nested too deep to follow": { "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`, "a.js": `const { RUN } = require("./lib");\nconst deep = ${"[".repeat(1100)}${"]".repeat(1100)};\n${CALL}` },
+  "a declaration in a file nested too deep to follow": one(`const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nfunction RUN(x) { exec(x); }`),
   "imported by a path alias": { "lib.ts": `${ESM}export const RUN = (x) => exec(x);\n`, "a.ts": `import { RUN } from "@/lib";\n${CALL}` },
 };
 
@@ -185,6 +187,9 @@ scanner("a helper whose definition could not be read is named as not checked, an
     "in its own file": { "a.js": `${lib}${CALL}` },
     "in its own file, where the name was read and the function was not": { "a.js": "", "a.ts": `${HEAD}const RUN = (x: string): { ${"a: string; ".repeat(200)} } => { return exec(x); };\n${CALL}` },
     "through this, in a class of another file": { "b.js": "class B extends A { b(req) { return this.RUN(req.query.a); } }\n" },
+    "through this, on the line above": { "b.js": "class B extends A { b(req) { return this\n  .RUN(req.query.a); } }\n" },
+    "in a file nested too deep to follow": { "a.js": `${HEAD}const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nconst RUN = function (x) { exec(x); };\nmodule.exports = { RUN };\n`, "b.js": `const { RUN } = require("./a");\n${CALL}` },
+    "set on this, in a file nested too deep to follow": { "a.js": `${HEAD}const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nclass A { constructor() { this.RUN = (x) => { exec(x); }; }\nb(req) { this.RUN(req.query.a); } }\n` },
     imported: { "b.js": `import { RUN } from "./a";\n${CALL}` },
     required: { "b.js": `const { RUN } = require("./a");\n${CALL}` },
     "handed on by another file": { "index.js": 'export * from "./a";\n', "b.js": `import { RUN } from "./index";\n${CALL}` },
@@ -192,11 +197,13 @@ scanner("a helper whose definition could not be read is named as not checked, an
     "in a class's field": { "b.js": "class A { v = RUN(q); }\n" },
     "where the caller could not be read either": { "b.js": `${odd}${CALL}` },
   };
-  scan([withLib(its)], (r, cases) => {
-    const [line, ...rest] = r.couldNotRun;
-    assert.deepEqual(rest, []);
-    assert.deepEqual(cases.filter((c) => !new RegExp(`run_${c.id} in ${c.id}/a\\.[jt]s\\b`).test(line)).map((c) => c.name), []);
-  });
+  // The line names ten files at most.
+  for (const some of [Object.entries(its).slice(0, 8), Object.entries(its).slice(8)])
+    scan([withLib(Object.fromEntries(some))], (r, cases) => {
+      const [line, ...rest] = r.couldNotRun;
+      assert.deepEqual(rest, []);
+      assert.deepEqual(cases.filter((c) => !new RegExp(`run_${c.id} in ${c.id}/a\\.[jt]s\\b`).test(line)).map((c) => c.name), []);
+    });
   const words = {
     delete: { "a.js": `${HEAD}${odd}const o = { delete: (x) => exec(x), b(req) { return this.delete(req.query.a); } };\n` },
     of: { "a.js": `${HEAD}${odd}const of = (x) => exec(x);\n${route("of(req.query.a);")}` },

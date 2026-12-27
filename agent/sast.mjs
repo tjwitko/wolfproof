@@ -39,8 +39,8 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, hopRules, toSummary, charOffset, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
-import { isKeyword, readJs } from "./js-functions.mjs";
+import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, hopRules, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
@@ -789,10 +789,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     // By language: a rule made from a helper reads only files its own rule does.
     const mentions = new Map();
     const mention = (lang) => {
-      if (!mentions.has(lang)) {
-        const names = [...new Set(current.filter((s) => byId.get(s.base).languages.includes(lang)).map((s) => s.name))];
-        mentions.set(lang, names.length ? new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*(?:<[^;{}]*>\\s*)?(?:\\?\\.\\s*)?\\(`) : null);
-      }
+      if (!mentions.has(lang)) mentions.set(lang, mentionOf(current.filter((s) => byId.get(s.base).languages.includes(lang)).map((s) => s.name), lang));
       return mentions.get(lang);
     };
     const targets = files.filter((f) => {
@@ -867,34 +864,33 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   // A helper that could not be read leaves something unchecked only where a call with an argument could
   // mean it. `cache.get(x)` is another object's, and a name the calling file defines itself, takes as a
   // parameter or imports from elsewhere is not the helper either.
-  const couldMean = (name, home, f, text, m) => {
+  const handedOn = new Map();
+  const couldMean = (name, home, f, text, { index, open }) => {
     const js = jsOf(f);
-    const open = m.index + m[0].length - 1;
-    if (js?.functions.some((d) => d.from === open) || js?.declares(m.index) || /^\s*\)/.test(text.slice(open + 1, open + 200))) return false;
-    const line = text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index);
-    if (/(?:^|\s)\/\/|^\s*\/?\*/.test(line)) return false;
-    const own = /\bthis\s*(?:\?\s*)?\.\s*#?$/.test(line);
+    if (js?.opensParams(open) || js?.declares(index) || /^\s*\)/.test(text.slice(open + 1, open + 200))) return false;
+    const before = text.slice(Math.max(0, index - 200), index);
+    const own = /\bthis\s*(?:\?\s*)?\.\s*#?$/.test(before);
     // Semgrep calls a function with no name that is exported `default`.
     if (!own && isKeyword(name)) return false;
-    if (!own && /\.\s*$/.test(text.slice(Math.max(0, m.index - 200), m.index))) return false;
+    if (!own && /\.\s*$/.test(before)) return false;
     // In the helper's own file what was read is not to be relied on, nor where the reader saw no call.
     if (f === home || !js?.calleeAt(name, open + 1)) return true;
     if (own) return !js.members(name).functions.length;
-    const seen = js.visible(name, m.index);
+    const seen = js.visible(name, index);
     if (!seen.length) return !Object.hasOwn(globalThis, name);
     const [{ spec, imported }] = seen;
     if (imported !== name || isBuiltin(spec)) return false;
     if (!spec.startsWith(".")) return !fromPackage(f, spec);
     // The file imported can be the helper's own, or hand it on from there.
-    return !files.some((p) => imports(f, spec, p) && jsOf(p) && reachable(jsOf(p), name).length);
+    const key = JSON.stringify([f, spec, name]);
+    if (!handedOn.has(key)) handedOn.set(key, files.some((p) => imports(f, spec, p) && jsOf(p) && reachable(jsOf(p), name).length));
+    return !handedOn.get(key);
   };
-  const called = (name, home) => {
-    const call = new RegExp(`(?<![\\w$])(?<!function\\s*\\*?\\s*)${name.replace(/\$/g, "\\$")}\\s*(?:<[^;{}]*>\\s*)?(?:\\?\\.\\s*)?\\(`, "g");
-    return files.some((f) => {
+  const called = (name, home) =>
+    files.some((f) => {
       const text = JS_LANGS.has(LANG_OF_EXT[path.extname(f)]) ? readText(f) : null;
-      return Boolean(text?.includes(name)) && [...text.matchAll(call)].some((m) => couldMean(name, home, f, text, m));
+      return Boolean(text?.includes(name)) && callsOf(text, name).some((call) => couldMean(name, home, f, text, call));
     });
-  };
   for (const [f, names] of unplaced) {
     for (const name of names) if (!called(name, f)) names.delete(name);
     if (!names.size) unplaced.delete(f);

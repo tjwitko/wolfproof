@@ -351,6 +351,21 @@ export function hopRules(summaries, taintRulesById, hop) {
 // Reading results
 // ---------------------------------------------------------------------------------------------
 
+// The languages that write type arguments between a function's name and its bracket: `run<T>(x)`, and
+// Rust's `run::<T>(x)`.
+const TYPE_ARGUMENTS = new Set(["javascript", "typescript", "csharp", "kotlin", "c", "cpp", "rust"]);
+
+/**
+ * What a file in `lang` that calls one of `names` holds, as a regular expression, or null for no names.
+ * Semgrep says what is a call, so `run<` is enough: looking for the `>` that closes it read the rest of
+ * the text again for each `run<` in it.
+ */
+export function mentionOf(names, lang) {
+  if (!names.length) return null;
+  const any = [...new Set(names)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return new RegExp(`(?<![\\w$])(?:${any})\\s*(?:(?:\\?\\.|::)\\s*)?[${TYPE_ARGUMENTS.has(lang) ? "(<" : "("}]`);
+}
+
 /** Where in `text` a result's offset is: Semgrep counts bytes, and a string is indexed by UTF-16 unit. */
 export function charOffset(text, bytes) {
   if (Buffer.byteLength(text) === text.length) return bytes;

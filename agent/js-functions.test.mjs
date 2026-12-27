@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { readJs, boundNames } from "./js-functions.mjs";
+import { readJs, boundNames, callsOf } from "./js-functions.mjs";
 import { maskedJs, literalSpans } from "./literals.mjs";
 
 const fns = (text, o) => readJs(text, o).functions.map((f) => `${f.name}/${f.kind}(${f.params.join(" | ")})`);
@@ -58,6 +58,11 @@ test("every way of writing a function under a name is read, with its parameters 
     ["function run<T extends { a: string; b: string | null }>(a: T, b: T[]) {}", "run/name(a: T | b: T[])"],
     ["class A { run<T extends (...x: never[]) => unknown, P extends Q<T>>(a: T): R<T> { return a; } }", "run/method(a: T)"],
     ["class A {\n  b = 1\n  private run: (x: string) => Promise<void> = async (a) => { const c: D = 1; };\n}", "run/member(a)"],
+    ["class A {\n  b: string\n  run = (a) => a\n}", "run/member(a)"],
+    ["class A {\n  b: Map<K, V>\n  run = (a) => a\n}", "run/member(a)"],
+    ["class A {\n  b: C |\n    D = 1\n  run: (a: string) =>\n    void = (a) => {}\n}", "run/member(a)"],
+    ["class A extends mixin(B) { run = (a) => a; }", "run/member(a)"],
+    ["class A {\n  b: string; run = (a) => a\n}", "run/member(a)"],
     ["function run(this: Db, a: string) {}", "run/name(a: string)"],
     ["class A { private run(a: string): void {} }", "run/method(a: string)"],
   ])
@@ -125,6 +130,7 @@ test("what only looks like a function is not read as one", () => {
     "const re = /function run(a) {}/;",
     "interface Q { run(a: string): void; run: (a: string) => void }",
     "type Q = { run(a: string): void; run: (a: string) => void };",
+    "type Q<T = {}> = { run: (a: string) => void; run(a: string): void };",
     "declare function run(a: string): void;",
     "const run = make((a) => a);",
     "const run = ((a) => a)(1);",
@@ -143,6 +149,8 @@ test("a name means what the nearest scope says it does", () => {
   assert.deepEqual(seen(`${def}for (const run of fs) { go(run); }\nrun(a);`), ["line 1"], "after the loop");
   assert.deepEqual(seen(`${def}const k = (run) => run;\nrun(a);`), ["line 1"]);
   assert.deepEqual(seen(`${def}function h() { const run = (y) => y; run(a); }`), ["line 2"]);
+  assert.deepEqual(seen("function h(run) { run(b); }\nrun = (x) => x;\nrun(a);"), ["line 2"], "declared nowhere");
+  assert.deepEqual(seen(`${def}{ const x = make(), run = 2; const f = (a) => a; }\nrun(a);`), ["line 1"], "a block's second declaration");
   // Shadowed.
   for (const [body, type] of [
     ["function h(run) { run(a); }", "param"],
@@ -281,4 +289,65 @@ test("a large file is read in one pass", () => {
   const start = process.hrtime.bigint();
   assert.equal(readJs(bundle).functions.length, 16000);
   assert.ok(Number(process.hrtime.bigint() - start) / 1e9 < 10);
+});
+
+test("the calls a text could hold are found without following it", () => {
+  const args = (text) => callsOf(text, "run").map((c) => [text.slice(c.index, c.index + 3), text.slice(c.open, c.open + 3)].join(" "));
+  for (const text of ["run(x)", "run (x)", "run?.(x)", "run<T>(x)", "run<Map<K, V>>(x)", "run<(a: A) => B>(x)", "run<{ a: A; b: B }>(x)", "run<T>?.(x)", "run<'<'>(x)", "o.run(x)", "const run2 = 1; run<T>(x)", "f(a < b); run<T>(x)"])
+    assert.deepEqual(args(text), ["run (x)"], text);
+  for (const text of ["run<(a: A) => B, { c: D }>(x)", "// a\nrun(x)", "// run(a)\nrun(x)", "'http://a' + run(x)", "run(x); // run(y)", " * a\n run(x)"]) assert.deepEqual(args(text), ["run (x)"], text);
+  for (const text of ["run", "run<T>", "run < 3; f(x)", "if (run < 3) { a > (b); }", "function run(x) {}", "function* run(x) {}", "rerun(x)", "run<T; a>(x)", "a > (b) && run < 3", "// run(x) run(y)", "a; // b run(x)", "/* run(x)\n * run(y)", "  * run(x)", "run<T extends (a) => (b)"]) assert.deepEqual(args(text), [], text);
+  assert.deepEqual(callsOf("$r(x)", "$r"), [{ index: 0, open: 2 }]);
+  assert.equal(callsOf("run(a); run<T>(b); run(c)", "run").length, 3);
+});
+
+test("the time to read a file grows with its length, whatever it repeats", () => {
+  // Each of these read the rest of the file, or every name before it, again at each repeat: 200 KB took
+  // from seconds to minutes.
+  const size = 1_000_000;
+  const all = {};
+  const time = (name, text, read) => {
+    const start = performance.now();
+    read(text);
+    all[name] = Math.round(performance.now() - start);
+  };
+  for (const [head, unit, tail] of [
+    ["const run = (a = ", "x<", ") => a;"],
+    ["const run = (", "a = b<c, ", ") => a;"],
+    ["const run = (x = ", "<T = ", ") => x;"],
+    ["", "class a ", ""],
+    ["", "interface a ", ""],
+    ["", "type a<", ""],
+    ["", "a => ", ""],
+    ["", "(a) => ", ""],
+    ["", "(a): b => ", ""],
+    ["", "a = ", ""],
+    ["", "import a ", ""],
+    ["", "import { a } ", ""],
+    ["", "import a ", " from 'b';"],
+    ["", "this.a = ", ""],
+    ["", "for (const a of b) ", ""],
+    ["const run =", "\n", ""],
+    ["", `a =${" ".repeat(500)}`, ""],
+    ["class A {\n", "a = 1\n", "}"],
+    ["", "function h(run) { run(a); }\n", ""],
+  ])
+    time(head + unit.slice(0, 40), head + unit.repeat(size / unit.length) + tail, (t) => readJs(t));
+  for (const unit of ["run<", "run<a;", "run<a>", "run(", "run<a>(", ">("]) time(`calls: ${unit}`, unit.repeat(size / unit.length), (t) => callsOf(t, "run"));
+  for (const [unit, type] of [["function h(run) { run(a); }\n", "param"], ["run = 1; run(a);\n", "value"], ["exports.run = run; this.run(a);\n", undefined]]) {
+    const text = unit.repeat((3 * size) / unit.length);
+    const js = readJs(text);
+    time(`what each call means: ${unit}`, text, () => {
+      for (const { index, open } of callsOf(text, "run")) {
+        assert.equal(js.visible("run", index)[0]?.type, type);
+        js.visible("run", text.length);
+        js.calleeAt("run", open + 1);
+        js.members("run");
+      }
+    });
+  }
+  assert.deepEqual(Object.entries(all).filter(([, ms]) => ms > 15_000), []);
+  // Brackets past any depth a source has are not followed.
+  for (const text of [`${"(".repeat(size / 2)}${")".repeat(size / 2)}`, `const run = (${"{a:".repeat(size / 4)}b${"}".repeat(size / 4)}) => b;`]) assert.equal(readJs(text), null);
+  assert.equal(readJs(`const run = (a) => ${"(".repeat(900)}a${")".repeat(900)};`).functions.length, 1);
 });
