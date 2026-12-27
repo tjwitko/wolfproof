@@ -1425,7 +1425,9 @@ Listed so that a clean verdict is read for what it is.
   loaders that run what they load (`pickle.loads`, `yaml.load`, Ruby's `Marshal.load` and
   `YAML.load`, PHP's `unserialize`, Kotlin's `ObjectInputStream`), and the calls that choose a
   method or class by name in Ruby (`send`, `public_send`, `Object.const_get`, `constantize`), C#
-  (`Type.GetType`) and PHP (`call_user_func`). Cross-site scripting is not covered: templates escape
+  (`Type.GetType`) and PHP (`call_user_func`). `yaml.load` with `FullLoader` is not counted: since
+  PyYAML 5.4 that loader builds no arbitrary object, and the dependency check reports the older
+  versions. Cross-site scripting is not covered: templates escape
   by default, so what is worth checking is the escape hatches (`|safe`, `Markup()`,
   `dangerouslySetInnerHTML`, `html_safe`), and that is not written yet. Neither is server-side
   template injection, LDAP injection, open redirect, deserialization by other loaders, or:

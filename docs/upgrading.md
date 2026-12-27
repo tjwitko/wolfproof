@@ -2471,18 +2471,18 @@ it blocks when another file has a function of the same name. A helper that is
 called, and whose definition could not be read, is reported as not checked (exit 3).
 Measured on 40 pinned projects, with the two changes below: no advisory became a blocking finding, and
 no blocking finding was added or lost. The only new advisories, two, come from the next change. The
-scans took about 2% longer in all, 100 minutes where it was 98, and more in projects with many scripts:
+scans took 2% longer in all, 100 minutes where it was 98, and more in projects with many scripts:
 
 | Project | v1.26.0 | Now |
 |---|---|---|
-| CTFd | 154 s | 229 s |
-| redash | 165 s | 222 s |
+| CTFd | 154 s | 214 s |
+| redash | 165 s | 223 s |
 | WebGoat | 112 s | 137 s |
-| Outline | 436 s | 465 s |
+| Outline | 436 s | 459 s |
 | Bitwarden | 1364 s | 1404 s |
-| BookStack | 537 s | 433 s |
+| BookStack | 537 s | 434 s |
 
-No other project took more than 6 seconds longer. The longest single Semgrep call was 127 seconds, in
+No other project took more than 6 seconds longer. The longest single Semgrep call was 128 seconds, in
 CTFd, where the gate stops one at 5 minutes; v1.26.0's longest there was 110. → [What it does not check](checks.md#what-it-does-not-check)
 
 **After v1.26.0: a helper called with type arguments is followed.** In C#, Kotlin, C++, Rust and
