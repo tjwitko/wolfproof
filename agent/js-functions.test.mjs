@@ -193,10 +193,31 @@ test("an import is known by its module and the name it was exported under", () =
     assert.deepEqual(b(text), [["import", "run", "./db.js"]], text);
   assert.deepEqual(b('import { go as run } from "./db.js";\n'), [["import", "go", "./db.js"]]);
   assert.deepEqual(b('const { go: run } = require("./db.js");\n'), [["import", "go", "./db.js"]]);
-  assert.deepEqual(b('import * as run from "./db.js";\n'), [["value", undefined, undefined]]);
+  assert.deepEqual(b('import * as run from "./db.js";\n'), [["value", undefined, "./db.js"]]);
   assert.deepEqual(b('const run = require("./db.js").go;\n'), [["import", "go", "./db.js"]]);
   for (const text of ['const run = require("./db.js")(app);\n', 'const run = require("util").promisify(go);\n', 'const { run } = require("./db.js").tools;\n'])
     assert.deepEqual(b(text).map((x) => x[0]), ["value"], text);
+});
+
+test("a name given a module's member is an import of it, where the module and the name hold nothing else", () => {
+  const b = (text) => readJs(`${text}\n`).visible("run", text.length).map((x) => (x.type === "import" ? `${x.imported} of ${x.spec}` : x.type));
+  const libs = ['const lib = require("./lib");\n', 'import lib from "./lib";\n', 'import * as lib from "./lib";\n', 'let lib;\nlib = require("./lib");\n', 'const lib = await import("./lib");\n'];
+  const one = {
+    "const run = lib.run;": "run", "const run = lib . run": "run", "const { run } = lib;": "run", "const { a, run } = lib;": "run", "const { go: run } = lib;": "go", "const run = lib.go;": "go",
+    "const run = lib.run.bind(lib);": "run", "const run = lib.run as Fn;": "run", "let run;\nrun = lib.run;": "run", "let run;\ntry { run = lib.run; } catch (e) {}\n": "run", "let run;\n({ run } = lib);": "run",
+  };
+  for (const lib of libs) for (const [text, name] of Object.entries(one)) assert.deepEqual(b(lib + text), [`${name} of ./lib`], lib + text);
+  for (const text of ['const run = require("./lib").run.bind(null);', 'let run;\nrun = require("./lib").run;', 'let run;\n({ run } = require("./lib"));']) assert.deepEqual(b(text), ["run of ./lib"], text);
+  const not = ["const run = lib.run(1);", "const run = lib.run.go;", "const run = lib.run || go;", "const run = lib.run\n  || go;", "const run = lib.run.bind(lib, 1);", "const run = lib.run.bind(lib)(1);", "const run = lib;", "const [run] = lib;", "const { run } = lib.tools;", "const { run } = lib || go;", "const run = other.run;", "const run = this.run;", "let run;\n[run] = lib;"];
+  for (const text of not) assert.deepEqual(b(libs[0] + text), ["value"], text);
+  for (const text of ['const run = require("./lib").run.go;', 'const run = require("./lib").run.bind(null, 1);', 'const [run] = require("./lib");']) assert.deepEqual(b(text), ["value"], text);
+  assert.deepEqual(b('let lib = require("./lib");\nlib = other;\nconst run = lib.run;'), ["value"]);
+  assert.deepEqual(b('const { lib } = require("./all");\nconst run = lib.run;'), ["value"]);
+  assert.deepEqual(b("let run = null;\nrun = lib.run;"), ["value", "value"]);
+  assert.deepEqual(b(`${libs[0]}const { run = go } = lib;`), ["run of ./lib", "value"]);
+  assert.deepEqual(b(`${libs[0]}let run = lib.run;\nrun = go;`), ["run of ./lib", "value"]);
+  assert.deepEqual(b(`${libs[0]}let run = lib.run;\nrun = web.run;`), ["run of ./lib", "value"]);
+  assert.deepEqual(b(`${libs[0]}let run = go;\nrun = lib.run;`), ["value", "run of ./lib"]);
 });
 
 test("a property's functions, and whether anything else is held under its name", () => {
@@ -212,6 +233,15 @@ test("a property's functions, and whether anything else is held under its name",
   assert.deepEqual(m("class A { constructor(o) { this.run = o.run; }\nrun(x) {} }"), [[2], true]);
   assert.deepEqual(m("const run = (x) => x;\nmodule.exports = { run: wrap(run) };"), [[], true]);
   assert.deepEqual(m("const run = (x) => x;\nmodule.exports = { run: run };"), [[], false]);
+  assert.deepEqual(m("const run = (x) => x;\nfunction A() { this.run = run.bind(this); }"), [[1], false]);
+  assert.deepEqual(m("const run = (x) => x;\nclass A { run = run\nh() {} }"), [[1], false]);
+  for (const text of ["run.bind(this)(1)", "run.bind(this).go", "run.bind(this, 1)", "run\n|| go", "run(this)", "runs", "run.go", "wrap(run)"])
+    assert.deepEqual(m(`const run = (x) => x;\nfunction A() { this.run = ${text}; }`), [[], true], text);
+  const got = (text) => readJs(text).members("run").imports.map((b) => [b.spec, b.imported]);
+  const HEAD = 'const { run } = require("./lib");\n';
+  for (const text of ["function A() { this.run = run; }", "function A() { this.run = run.bind(this); }", "class A { run = run; }", "class A { private run: Fn = run; }", "exports.run = run"]) assert.deepEqual(got(HEAD + text), [["./lib", "run"]], text);
+  assert.deepEqual(got(`${HEAD}function A(run) { this.run = run; }`), []);
+  for (const text of ["this.run = lib.run;", "this.run = lib.run.bind(lib)\ngo()", 'this.run = require("./lib").run;', 'this.run = require("./lib");', "class A { run = lib.run; }"]) assert.deepEqual(got(`const lib = require("./lib");\n${text}`), [["./lib", "run"]], text);
 });
 
 test("a call is bare, through this, or through something else", () => {
@@ -335,10 +365,12 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
     ["", `a =${" ".repeat(500)}`, ""],
     ["class A {\n", "a = 1\n", "}"],
     ["", "function h(run) { run(a); }\n", ""],
+    ["", "a = b.a.bind(", ""],
+    ["", "const { a } = b;\n", ""],
   ])
     time(head + unit.slice(0, 40), head + unit.repeat(size / unit.length) + tail, (t) => readJs(t));
   for (const unit of ["run<", "run<a;", "run<a>", "run(", "run<a>(", ">("]) time(`calls: ${unit}`, unit.repeat(size / unit.length), (t) => callsOf(t, "run"));
-  for (const [unit, type] of [["function h(run) { run(a); }\n", "param"], ["run = 1; run(a);\n", "value"], ["exports.run = run; this.run(a);\n", undefined]]) {
+  for (const [unit, type] of [["function h(run) { run(a); }\n", "param"], ["run = 1; run(a);\n", "value"], ["exports.run = run; this.run(a);\n", undefined], ["run = lib.run; this.run = lib.run; run(a);\n", "value"]]) {
     const text = unit.repeat((3 * size) / unit.length);
     const js = readJs(text);
     time(`what each call means: ${unit}`, text, () => {

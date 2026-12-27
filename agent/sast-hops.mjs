@@ -411,6 +411,7 @@ export function toSummary(result, base, via, readText, readJs = () => null, unpl
     cls: def.cls,
     hidden: last !== name,
     ofClass: Boolean(def.ofClass),
+    bare: def.kind === "name", // in a script, a function under a name, and not one an object holds
     sinkAt: `${result.path}:${result.start.line}`,
     via, // the summary this one reaches through, for helpers of helpers
   };

@@ -24,6 +24,17 @@ const ESM = 'import { exec } from "child_process";\n';
 const route = (call) => `app.get("/x", (req, res) => { ${call} });\n`;
 const CALL = route("RUN(req.query.a);");
 const one = (helper, call = CALL, ext = "js") => ({ [`a.${ext}`]: `${HEAD}${helper}\n${call}` });
+const LIB = { "lib.js": `${HEAD}function RUN(x) { exec(x); }\nmodule.exports = { RUN };\n` };
+const BY_THIS = "(req, res) => { this.RUN(req.query.a); }";
+const CLASS = "class B extends Base { h(req, res) { this.RUN(req.query.a); } }\n";
+/** A helper in packages/lib, whose name is `name`, and an app beside it that lists `app` and imports `spec`. */
+const workspace = (app, name, spec, root = {}, mark = "") => ({
+  "package.json": JSON.stringify({ private: true, workspaces: ["packages/*"], ...root }),
+  "packages/lib/package.json": mark + JSON.stringify({ name, version: "1.0.0" }),
+  "packages/lib/lib/run.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`,
+  "packages/app/package.json": JSON.stringify({ name: "app-RUN", ...app }),
+  "packages/app/a.js": `const { RUN } = require("${spec}");\n${CALL}`,
+});
 
 const BLOCKS = {
   declaration: one("function RUN(x) { exec(x); }"),
@@ -55,6 +66,20 @@ const BLOCKS = {
   "this, a private method": one("class A { #RUN(x) { exec(x); }\nh(req, res) { this.#RUN(req.query.a); } }", ""),
   "this, a function set on it": one("function A() { this.RUN = (x) => { exec(x); };\nthis.h = (req, res) => { this.RUN(req.query.a); }; }", ""),
   "this, a property of the object": one("const o = { RUN: async (x) => { exec(x); }, h(req, res) { this.RUN(req.query.a); } };", ""),
+  "this, an imported helper set on it": { ...LIB, "a.js": `const { RUN } = require("./lib");\nfunction A() { this.RUN = RUN; this.h = ${BY_THIS}; }\n` },
+  "this, an imported helper bound to it": { ...LIB, "a.js": `const { RUN } = require("./lib");\nfunction A() { this.RUN = RUN.bind(this); this.h = ${BY_THIS}; }\n` },
+  "this, an imported helper as a class's field": { ...LIB, "a.js": `const { RUN } = require("./lib");\nclass A { RUN = RUN; h(req, res) { this.RUN(req.query.a); } }\n` },
+  "this, an imported helper as a class's typed field": { ...LIB, "a.ts": `import { RUN } from "./lib";\nclass A { private RUN: Fn = RUN; h(req, res) { this.RUN(req.query.a); } }\n` },
+  "this, an imported helper on a prototype": { ...LIB, "a.js": `const { RUN } = require("./lib");\nfunction A() {}\nA.prototype.RUN = RUN;\nA.prototype.h = function (req, res) { this.RUN(req.query.a); };\n` },
+  "this, an imported helper among an object's methods": { ...LIB, "a.js": `const { RUN } = require("./lib");\nmodule.exports = { methods: { RUN, h(req, res) { this.RUN(req.query.a); } } };\n` },
+  "this, the file's helper bound to it": one(`function RUN(x) { exec(x); }\nfunction A() { this.RUN = RUN.bind(this); this.h = ${BY_THIS}; }`, ""),
+  "this, the file's helper named among an object's methods": one("function RUN(x) { exec(x); }\nconst o = { RUN: RUN, h(req, res) { this.RUN(req.query.a); } };", ""),
+  "this, the file's helper among an object's methods": one("function RUN(x) { exec(x); }\nconst o = { methods: { RUN }, h(req, res) { this.RUN(req.query.a); } };", ""),
+  "this, a module's member set on it": { ...LIB, "a.js": `const lib = require("./lib");\nfunction A() { this.RUN = lib.RUN; this.h = ${BY_THIS}; }\n` },
+  "this, a required member set on it": { ...LIB, "a.js": `function A() { this.RUN = require("./lib").RUN; this.h = ${BY_THIS}; }\n` },
+  "this, a file's only export set on it": { "lib.js": `${HEAD}function RUN(x) { exec(x); }\nmodule.exports = RUN;\n`, "a.js": `function A() { this.RUN = require("./lib"); this.h = ${BY_THIS}; }\n` },
+  "this, a file of helpers put on a prototype": { ...LIB, "a.js": `function A() {}\nObject.assign(A.prototype, require("./lib"));\nA.prototype.h = function (req, res) { this.RUN(req.query.a); };\n` },
+  "this, a method of a class in another file": { "lib.js": `${HEAD}class Base { RUN(x) { exec(x); } }\nmodule.exports = Base;\n`, "a.js": `const Base = require("./lib");\n${CLASS}` },
   "helper of a helper": one("const RUN = (x) => exec(x);\nconst outerRUN = async (y) => { RUN(y); };", route("outerRUN(req.query.a);")),
   "another scope's own name": one("const RUN = (x) => exec(x);\nfunction k() { const RUN = 1; return RUN; }"),
   "from TypeScript, a JavaScript helper": { "lib.js": `${ESM}export const RUN = (x) => { exec(x); };\n`, "a.ts": `import { RUN } from "./lib";\n${CALL}` },
@@ -71,6 +96,22 @@ const BLOCKS = {
     "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`,
     "a.js": `const { RUN } = require("pkg");\n${CALL}`,
   },
+  ...Object.fromEntries(
+    [
+      ["*", "dependencies", "pkg-RUN"],
+      ["1.0.0", "devDependencies", "pkg-RUN"],
+      ["^1.0.0", "peerDependencies", "@org/RUN"],
+      ["*", "optionalDependencies", "@org/RUN", "/lib/run.js"],
+      ["^1.0.0", "dependencies", "pkg-RUN", "/lib/run"],
+    ].map(([version, kind, name, file = ""]) => [`imported from the project's own package${file && ", a file of it"}, listed as ${version} in ${kind}`, workspace({ [kind]: { [name]: version } }, name, name + file)])
+  ),
+  "imported from the project's own package, listed by the root": workspace({}, "pkg-RUN", "pkg-RUN", { dependencies: { "pkg-RUN": "*" } }),
+  "imported from the project's own package, its package.json with a byte order mark": workspace({ dependencies: { "pkg-RUN": "*" } }, "pkg-RUN", "pkg-RUN", {}, "\uFEFF"),
+  "a module's member under the name": { ...LIB, "a.js": `const lib = require("./lib");\nconst RUN = lib.RUN;\n${CALL}` },
+  "a module's member, bound": { ...LIB, "a.js": `const lib = require("./lib");\nconst RUN = lib.RUN.bind(lib);\n${CALL}` },
+  "taken from a module inside the handler": { "lib.ts": `${ESM}export function RUN(x: string) { exec(x); }\n`, "a.ts": `import * as lib from "./lib";\n${route("const { RUN } = lib; RUN(req.query.a);")}` },
+  "taken from a default import": { "lib.js": `${ESM}const RUN = (x) => exec(x);\nexport default { RUN };\n`, "a.js": `import lib from "./lib.js";\nconst { RUN } = lib;\n${CALL}` },
+  "required later, in a try": { ...LIB, "a.js": `let RUN;\ntry { RUN = require("./lib").RUN; } catch (e) { console.error(e); }\n${CALL}` },
   "called in a file nested too deep to follow": { "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`, "a.js": `const { RUN } = require("./lib");\nconst deep = ${"[".repeat(1100)}${"]".repeat(1100)};\n${CALL}` },
   "a declaration in a file nested too deep to follow": one(`const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nfunction RUN(x) { exec(x); }`),
   "imported by a path alias": { "lib.ts": `${ESM}export const RUN = (x) => exec(x);\n`, "a.ts": `import { RUN } from "@/lib";\n${CALL}` },
@@ -89,6 +130,21 @@ const ADVISES = {
   "a method, called bare": one("class A { RUN(x) { exec(x); } }\nconst RUN = make();"),
   "this, two classes": one("class A { RUN(x) { exec(x); } }\nclass B { RUN(x) { return x; }\nh(req, res) { this.RUN(req.query.a); } }", ""),
   "this, replaced": one("class A { constructor(o) { this.RUN = o.RUN; }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
+  "this, a function of the file that no object holds": one("function RUN(x) { exec(x); }", CLASS),
+  "this, an arrow of the file that no object holds": one("const RUN = (x) => exec(x);", CLASS),
+  "this, a function of a file not named here": { ...LIB, "a.js": CLASS },
+  "this, an arrow of a file not named here": { "lib.ts": `${ESM}export const RUN = (x: string) => exec(x);\n`, "a.ts": CLASS },
+  "this, given a package's function": { "package.json": '{ "dependencies": { "pkg": "^1.0.0" } }', ...LIB, "a.js": `const { RUN } = require("pkg");\nfunction A() { this.RUN = RUN; this.h = ${BY_THIS}; }\n` },
+  "this, given the helper wrapped": { ...LIB, "a.js": `const { RUN } = require("./lib");\nfunction A() { this.RUN = wrap(RUN); this.h = ${BY_THIS}; }\n` },
+  "this, given what a call of the bound helper returns": one(`function RUN(x) { exec(x); }\nfunction A() { this.RUN = RUN.bind(this)(1); this.h = ${BY_THIS}; }`, ""),
+  "imported from a file that has the name from elsewhere on its exports": { "lib.js": `${HEAD}function RUN(x) { exec(x); }\n{ const { RUN } = require("other"); exports.RUN = RUN; }\n`, "a.js": `const { RUN } = require("./lib");\n${CALL}` },
+  "a member of an outside package": { "package.json": '{ "dependencies": { "pkg": "^1.0.0" } }', ...LIB, "a.js": `const lib = require("pkg");\nconst RUN = lib.RUN;\n${CALL}` },
+  "a member of a file whose own is harmless": { ...LIB, "web.js": "exports.RUN = (x) => x;\n", "a.js": `const web = require("./web");\nconst { RUN } = web;\n${CALL}` },
+  "a member of a parameter": { ...LIB, "a.js": `module.exports = (lib) => { const RUN = lib.RUN; ${CALL} };\n` },
+  "a module's member or another": { ...LIB, "a.js": `const lib = require("./lib");\nconst RUN = lib.RUN || safe;\n${CALL}` },
+  "a module's member, then another value": { ...LIB, "a.js": `let RUN = require("./lib").RUN;\nRUN = safe;\n${CALL}` },
+  "a module's member with its first argument bound": { ...LIB, "a.js": `const lib = require("./lib");\nconst RUN = lib.RUN.bind(null, "ls");\n${CALL}` },
+  "this, given one or the other": { ...LIB, "a.js": `const { RUN } = require("./lib");\nfunction A(o) { this.RUN = o.RUN || RUN; this.h = ${BY_THIS}; }\n` },
   "through an object": one("const o = { RUN: (x) => exec(x) };", route("o.RUN(req.query.a);")),
   "through exports": one("exports.RUN = (x) => exec(x);", route("exports.RUN(req.query.a);")),
   "imported from the other file": {
@@ -107,6 +163,8 @@ const ADVISES = {
     "lib.js": `${HEAD}const RUN = (x) => exec(x);\nmodule.exports = { RUN };\n`,
     "a.js": `const { RUN } = require("pkg");\n${CALL}`,
   },
+  "from an outside package, in a project with workspaces": workspace({ dependencies: { "out-RUN": "*", "pkg-RUN": "*" } }, "pkg-RUN", "out-RUN"),
+  "from an outside package of another scope, in a project with workspaces": workspace({ dependencies: { "@out/RUN": "^1.0.0", "@org/RUN": "*" } }, "@org/RUN", "@out/RUN/lib/run"),
 };
 
 // The value goes to a parameter that reaches no sink.
@@ -193,6 +251,7 @@ scanner("a helper whose definition could not be read is named as not checked, an
     "in a file nested too deep to follow": { "a.js": `${HEAD}const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nconst RUN = function (x) { exec(x); };\nmodule.exports = { RUN };\n`, "b.js": `const { RUN } = require("./a");\n${CALL}` },
     "set on this, in a file nested too deep to follow": { "a.js": `${HEAD}const deep = ${"[".repeat(1100)}${"]".repeat(1100)};\nclass A { constructor() { this.RUN = (x) => { exec(x); }; }\nb(req) { this.RUN(req.query.a); } }\n` },
     imported: { "b.js": `import { RUN } from "./a";\n${CALL}` },
+    "imported from the project's own package, listed by version": { "package.json": '{"name":"pkg-RUN"}', "app/package.json": '{"dependencies":{"pkg-RUN":"^1.0.0"}}', "app/b.js": `import { RUN } from "pkg-RUN";\n${CALL}` },
     required: { "b.js": `const { RUN } = require("./a");\n${CALL}` },
     "handed on by another file": { "index.js": 'export * from "./a";\n', "b.js": `import { RUN } from "./index";\n${CALL}` },
     "as a script's global": { "b.js": CALL },

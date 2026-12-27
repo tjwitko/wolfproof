@@ -2464,11 +2464,15 @@ as it does for a `function` declaration, and when it is set on `this` and called
 same file. A callback passed in the same call no longer makes that call an advisory. **A project that
 passed can fail on this.** The finding names the call and the helper; pass the value as a parameter or
 an argument list, or check it before the call.
-What a name means is now read from its scope: a call through a parameter or variable that has the
-helper's name, a name given a second value, or one imported from a package the project depends on is
-an advisory, where the same name could block before; and a helper imported from the file that defines
-it blocks when another file has a function of the same name. A helper that is
-called, and whose definition could not be read, is reported as not checked (exit 3).
+What a name means is now read from its scope. A call is an advisory, where the same name could block
+before, through a parameter that has the helper's name; a variable of that name that holds something
+else, such as the helper wrapped, or is given two values; a name imported from an outside package the
+project depends on; or `this.run(x)` where no object is given the function `run`. A variable or a
+member of `this` that is only given the helper, as in `const run = lib.run` or
+`this.run = run.bind(this)`, is the helper. A package of the project's own, as in a workspace, is not an
+outside one, however its version is written. A helper imported from the file that defines it blocks when
+another file has a function of the same name. A helper that is called, and whose definition could not be
+read, is reported as not checked (exit 3).
 Measured on 40 pinned projects, with the two changes below: no advisory became a blocking finding, and
 no blocking finding was added or lost. The only new advisories, two, come from the next change. The
 scans took 2% longer in all, 100 minutes where it was 98, and more in projects with many scripts:

@@ -681,25 +681,51 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   /** The functions of that name another file could mean: not one inside another function. */
   const reachable = (js, name) => js.functions.filter((d) => d.name === name && (d.kind !== "name" || (d.top && d.exported)));
   // A name imported from a package the project depends on is that package's, not a function of the
-  // project's that has the same name. A path alias (`@/lib/run`) and a workspace's own package are not.
+  // project's that has the same name. A path alias (`@/lib/run`) and a package of the project's own are
+  // not. The version does not tell those apart: a workspace lists its own package as `workspace:*`, and
+  // as `*` or `^1.0.0` just as well. A package.json in the project with that name does.
   const manifests = new Map();
+  const manifestIn = (dir) => {
+    if (!manifests.has(dir)) {
+      let name = null;
+      let deps = {};
+      try {
+        const p = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8").replace(/^\uFEFF/, ""));
+        name = p.name;
+        deps = { ...p.peerDependencies, ...p.optionalDependencies, ...p.devDependencies, ...p.dependencies };
+      } catch {
+        // No package.json here, or not one that reads: nothing says the name is a package's.
+      }
+      manifests.set(dir, { name, deps });
+    }
+    return manifests.get(dir);
+  };
+  const upwards = function* (file) {
+    for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+      yield dir;
+      if (dir === projectDir || dir === path.dirname(dir)) return;
+    }
+  };
+  let ownPackages = null;
+  const isOwnPackage = (name) => {
+    if (!ownPackages) {
+      const dirs = new Set();
+      for (const f of files)
+        for (const dir of upwards(f)) {
+          if (dirs.has(dir)) break;
+          dirs.add(dir);
+        }
+      ownPackages = new Set([...dirs].map((dir) => manifestIn(dir).name));
+    }
+    return ownPackages.has(name);
+  };
   const fromPackage = (callFile, spec) => {
     const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
-    for (let dir = path.dirname(callFile); ; dir = path.dirname(dir)) {
-      if (!manifests.has(dir)) {
-        let deps = {};
-        try {
-          const p = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-          deps = { ...p.peerDependencies, ...p.optionalDependencies, ...p.devDependencies, ...p.dependencies };
-        } catch {
-          // No package.json here, or not one that reads: nothing says the name is a package's.
-        }
-        manifests.set(dir, deps);
-      }
-      const wanted = Object.hasOwn(manifests.get(dir), name) ? manifests.get(dir)[name] : null;
-      if (wanted != null) return !/^(?:workspace|file|link|portal):/.test(String(wanted));
-      if (dir === projectDir || dir === path.dirname(dir)) return false;
+    for (const dir of upwards(callFile)) {
+      const { deps } = manifestIn(dir);
+      if (Object.hasOwn(deps, name)) return !/^(?:workspace|file|link|portal):/.test(String(deps[name])) && !isOwnPackage(name);
     }
+    return false;
   };
   const once = (s, done) => {
     const all = projectDefs(s);
@@ -711,32 +737,44 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const stem = (p) => p.replace(/\.[cm]?[jt]sx?$/, "");
     return [stem(target), path.join(target, "index")].includes(stem(file));
   };
+  // `this.run(x)` in a file where nothing is held under `run` can be a method another file has. It is a
+  // function under a name of its own only where that is put on an object: written in one, as in
+  // `methods: { run }`, or with its whole file, as in `Object.assign(A.prototype, require("./lib"))`.
+  const onAnObject = (s, callFile) => {
+    const text = readText(callFile);
+    const name = s.name.replaceAll("$", "\\$");
+    if (new RegExp(`[{,]\\s*${name}\\s*[,}]|(?<![\\w$])${name}\\s*:\\s*${name}(?![\\w$])`).test(text)) return true;
+    return callFile !== s.file && [...text.matchAll(/["'](\.[^"'\n]*)["']/g)].some(([, spec]) => imports(callFile, spec, s.file));
+  };
   // What a call means in JavaScript and TypeScript, where the name is a binding like any other: the
   // nearest scope that has it decides, and it counts only when that is the summarised function itself,
   // or an import of it. A parameter, a value or a second definition of the name is something else.
   const resolvesJs = (s, js, callFile, at) => {
     const done = summarisedAt(s);
     const isDone = (f, d) => done.has(`${f}|${d.from}`);
+    // A class's method is not what a bare name in another file is.
+    const elsewhere = () => !s.ofClass && once(s, done);
+    const imported = ({ imported: name, spec }) => {
+      if (name !== s.name || isBuiltin(spec)) return false;
+      if (!spec.startsWith(".")) return !fromPackage(callFile, spec) && elsewhere();
+      const there = imports(callFile, spec, s.file) ? jsOf(s.file) : null;
+      if (!there) return elsewhere();
+      const own = reachable(there, s.name);
+      const { imports: got, other } = there.members(s.name);
+      return own.length > 0 && !got.length && !other && own.every((d) => isDone(s.file, d));
+    };
     const call = js.calleeAt(s.name, at);
     if (!call || call.form === "receiver") return false;
     if (call.form === "this") {
-      const { functions: own, other } = js.members(s.name);
+      const { functions: own, imports: got, other } = js.members(s.name);
       if (other) return false;
-      return own.length ? own.every((d) => isDone(callFile, d)) : once(s, done);
+      if (own.length || got.length) return own.every((d) => isDone(callFile, d)) && got.every(imported);
+      return (!s.bare || onAnObject(s, callFile)) && once(s, done);
     }
-    // A class's method is not what a bare name in another file is.
-    const elsewhere = () => !s.ofClass && once(s, done);
     const seen = js.visible(s.name, call.at);
     if (!seen.length) return elsewhere();
     if (seen.every((b) => b.type === "function")) return seen.every((b) => isDone(callFile, b.fn));
-    if (seen.length > 1 || seen[0].type !== "import" || seen[0].imported !== s.name) return false;
-    const { spec } = seen[0];
-    if (isBuiltin(spec)) return false;
-    if (!spec.startsWith(".")) return !fromPackage(callFile, spec) && elsewhere();
-    const there = imports(callFile, spec, s.file) ? jsOf(s.file) : null;
-    if (!there) return elsewhere();
-    const own = reachable(there, s.name);
-    return own.length > 0 && !there.members(s.name).other && own.every((d) => isDone(s.file, d));
+    return seen.length === 1 && seen[0].type === "import" && imported(seen[0]);
   };
   const resolves = (s, form, callFile, at) => {
     if (form === "receiver") return false;
