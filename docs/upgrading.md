@@ -2455,6 +2455,25 @@ project are could-not-run. Inside the image, and nowhere else, the Go build uses
 (`WOLFPROOF_SANDBOX=1` and a file only the image has); a `go.mod` asking for a newer one is
 could-not-run, naming both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
 
+### After v1.26.0
+
+**After v1.26.0: a Go handler is read whether or not it has a name.** Request data that reaches a
+shell, SQL, an outbound request's host or a file path now blocks in a function written in place, as in
+`http.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) { ... })` or
+`router.GET("/x", func(c *gin.Context) { ... })`, and in one held in a variable, a map or a field or
+returned by another function, as it does in a named handler. A server a test makes for itself, inside a
+function that takes `*testing.T`, is not read. **A project that passed can fail on
+this.** Pass the value as a query parameter or a separate argument, or check it first.
+Measured on 12 open-source projects with Go in them, about 6,700 files: nothing new blocked. There
+were five new advisories, all false: four in alist and one in Gitea. The scans took as long as before.
+→ [Injection](checks.md#injection)
+
+**After v1.26.0: reading a parameter in a Gin handler is not SQL injection.** `c.Query("id")` was
+reported as a query built from request data in every named handler that had it, with no database in
+sight: it reads the request, and only has the name of a database's `Query`. A query built from what it
+returns still blocks. **A project blocked only by this now passes.**
+On the same projects 118 such findings went, in six that use Gin, and no other finding did.
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:

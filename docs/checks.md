@@ -940,7 +940,9 @@ cpp-httplib, Crow, Drogon.
 
 `sast` runs Semgrep with this project's own rules. Only the rules that trace data from an HTTP
 request to the dangerous call block. A URL whose scheme and host are fixed in the code, with request
-data only in the path, is not SSRF and is not reported. Neither `.semgrepignore` nor an inline
+data only in the path, is not SSRF and is not reported. A Go handler is read with a name or without
+one, except one without a name inside a function that takes `*testing.T`, `*testing.B` or `testing.TB`:
+a server a test makes for itself reads what the test sends. Neither `.semgrepignore` nor an inline
 `# nosemgrep` hides code from it. A file that is a symbolic link is scanned as the file it points to,
 once, when that file is in the project and named as code, and a finding is reported at that file.
 This holds for a link into a directory the other checks skip, such as `node_modules` or a declared

@@ -1,5 +1,7 @@
 # Injection rules for Go, written for wolfproof. See python.yaml for the split between blocking taint
-# rules and advisory pattern rules.
+# rules and advisory pattern rules. A handler is a function with a name or without one: `func $F(...)`
+# matches only the first. One without a name inside a test is a server the test makes for itself, and
+# what it reads is what the test sends.
 rules:
   - id: go-command-injection
     mode: taint
@@ -9,10 +11,24 @@ rules:
     metadata: { category: command injection }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -22,10 +38,24 @@ rules:
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
       - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
@@ -49,10 +79,24 @@ rules:
     metadata: { category: SQL injection }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -61,11 +105,28 @@ rules:
               - pattern: $R.Header.Get(...)
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
-      - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+      # exact: the name in `c.Query("id")` is not request data. It was read as such, and the call has the
+      # shape of a database's `Query`, so every such call was a finding.
+      - exact: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
@@ -179,10 +240,24 @@ rules:
     metadata: { category: SSRF }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -192,10 +267,24 @@ rules:
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
       - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
@@ -230,10 +319,24 @@ rules:
     metadata: { category: path traversal }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -243,10 +346,24 @@ rules:
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
       - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
