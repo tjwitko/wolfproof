@@ -1418,14 +1418,16 @@ Listed so that a clean verdict is read for what it is.
   is given the function `run`. A variable or a member of `this` that is given the helper
   (`const run = lib.run`, `this.run = run.bind(this)`) is the helper, also where it can hold another
   value too (`let run = null; run = lib.run`, `lib.run || other`). With two `function` declarations of
-  the name, or a method that the constructor or a field always replaces, the call is an advisory. A
-  package is the project's own where a `package.json` in the project has that name. A helper there that
-  is called, and whose definition could not be read, is reported as not checked, and the run exits 3. A
-  value passed by name — `run_query(db, name=x)` in Python, `name = x` in Kotlin, `name: x` in C# and
-  PHP — is followed like a positional one. Not followed: data that reaches a helper only through a call
-  on an object. Some advisories are not injections: Semgrep assumes a function's result carries its
-  arguments' taint, so a helper that builds a query with bindings from a value, or an Arel predicate,
-  can be summarised as a sink.
+  the name, or a method that the constructor or a field always replaces, the call is an advisory. What
+  an unrelated object has under the name (`state.run = false`) changes nothing, except a method of that
+  name in another class or object, with which `this.run(x)` is an advisory. A package is the project's
+  own where a `package.json` in the project has that name. A helper there that is called, and whose
+  definition could not be read, is reported as not checked, and the run exits 3. A value passed by name
+  — `run_query(db, name=x)` in Python, `name = x` in Kotlin, `name: x` in C# and PHP — is followed like
+  a positional one. Not followed: data that reaches a helper only through a call on an object. Some
+  advisories are not injections: Semgrep assumes a function's result carries its arguments' taint, so a
+  helper that builds a query with bindings from a value, or an Arel predicate, can be summarised as a
+  sink.
 - **Other classes of injection.** Shell, SQL, evaluators, SSRF and path traversal are covered, and
   an XML parser configured to resolve external entities is an advisory. The evaluators include the
   loaders that run what they load (`pickle.loads`; PyYAML's `yaml.load` and `yaml.load_all` with no

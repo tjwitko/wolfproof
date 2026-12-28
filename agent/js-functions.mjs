@@ -530,26 +530,35 @@ function readScript(text, { jsx = false } = {}) {
 
   // --- declarations and assignments -----------------------------------------------------------------
   // What is held under a property's name, each as { held, holder, always } or { held, on }, for what is set
-  // on `this` at `on`, with `self` where it can stay what it was.
+  // on `this` at `on`, with `self` where it can stay what it was. What is set on `A.prototype` has `A` as its
+  // `proto`, and what is put on the module's exports is `exported`.
   const properties = new Map();
   const property = (name, p) => {
     if (!properties.has(name)) properties.set(name, []);
     if (p.held.length) properties.get(name).push(p);
   };
+  const EXPORTS = { holder: null, proto: "exports", exported: true };
   let written = null;
+  let named = null;
   /**
-   * The class, the object or else the function whose `this` has what is set on `this` at `at`, by its
-   * bracket, and whether that is `always` done: by a statement of the constructor's own, not in an `if`
-   * or after a `return`.
+   * The class, the object or else the function whose `this` has what is set on `this` at `at`, as { holder,
+   * proto, always }: its bracket, its name where it is a function, or a class whose prototype has the
+   * function around `at`, and whether that is always done: by a statement of the constructor's own, not in
+   * an `if` or after a `return`.
    */
   const setAt = (at) => {
-    written ||= new Map(functions.filter((f) => f.kind !== "name").map((f) => [f.to, enclosing(f.offset)]));
+    written ||= new Map(functions.filter((f) => f.kind !== "name").map((f) => [f.to, f]));
+    named ||= new Map(functions.filter((f) => f.kind === "name").map((f) => [f.to, f.name]));
     let f = null;
     for (let o = enclosing(at); o >= 0; o = around.get(o)) {
       if (classBodies.has(o)) return { holder: o, always: isAlways(at, o) };
       if (src[o] === "{" && ends.has(close.get(o) + 1) && src.slice(back(o - 1) - 1, back(o - 1) + 1) !== "=>") f ??= o;
     }
-    return { holder: f === null ? null : (written.get(close.get(f) + 1) ?? f), always: false };
+    if (f === null) return { holder: null, always: false };
+    const to = close.get(f) + 1;
+    const fn = written.get(to);
+    if (fn?.where?.proto) return { holder: null, proto: fn.where.proto, always: false };
+    return fn ? { holder: enclosing(fn.offset), proto: named.get(close.get(enclosing(fn.offset)) + 1), always: false } : { holder: f, proto: named.get(to), always: false };
   };
   const isAlways = (at, cls) => {
     const o = enclosing(at);
@@ -558,6 +567,8 @@ function readScript(text, { jsx = false } = {}) {
     if (/(?<![\w$.])return(?![\w$])/.test(src.slice(o, at))) return false;
     const p = back(at - 1);
     if (";{}".includes(src[p])) return true;
+    // A line that goes on, as after the `?` of `a ?`.
+    if (!/[\w$)\]"'`\u0080-\uffff]/.test(src[p])) return false;
     const before = src[p] === ")" ? back(openOf.get(p) - 1) : p;
     return /\n/.test(src.slice(p, at)) && !/^(?:if|for|while|else|do)$/.test(src.slice(wordStart(before), before + 1));
   };
@@ -568,6 +579,7 @@ function readScript(text, { jsx = false } = {}) {
     const self = /[|?]=$/.test(src.slice(at - 2, at)) || sides(at, expressionEnd(skip(at))).some(([a, b]) => b - a < 200 && own.test(src.slice(a, b)));
     property(name, { ...where, self, held: holdings(name, at).filter((b) => b.type !== "empty") });
   };
+  const isExported = (o) => /(?:^|[^\w$.])(?:(?:module\s*\.\s*)?exports\s*=|export\s+default)\s*$/.test(src.slice(Math.max(0, o - 60), o));
   const assigned = [];
   const declared = new Set();
   /** Whether the value read up to `i` is the whole of what is given there. */
@@ -640,7 +652,9 @@ function readScript(text, { jsx = false } = {}) {
   const sides = (i, to, depth = 0) => {
     i = skip(i);
     if (depth > 20 || functionAt(i)) return [[i, to]];
-    if (src[i] === "(" && skip(close.get(i) + 1) >= to) return sides(i + 1, close.get(i), depth + 1);
+    // In brackets, and `(a || b).bind(this)`.
+    if (src[i] === "(" && /^\s*(?:\.\s*bind\s*\([^(),]*\)\s*)?$/.test(src.slice(close.get(i) + 1, Math.min(to, close.get(i) + 200))) && (to <= close.get(i) + 200 || skip(close.get(i) + 1) >= to))
+      return sides(i + 1, close.get(i), depth + 1);
     const parts = [];
     let from = i;
     let asked = -1;
@@ -832,7 +846,9 @@ function readScript(text, { jsx = false } = {}) {
     if (src[d] === "." || (src[d] === "#" && classBodies.has(enclosing(s)))) {
       const f = functionAt(pastChain(i + 1));
       const w = back((src[d] === "#" ? back(d - 1) : d) - 1);
-      const where = src.slice(wordStart(w), w + 1) === "this" ? { on: wordStart(w) } : { holder: null };
+      const to = src.slice(wordStart(w), w + 1);
+      const x = to === "prototype" ? back(back(wordStart(w) - 1) - 1) : -1;
+      const where = to === "this" ? { on: wordStart(w) } : to === "exports" ? EXPORTS : { holder: null, proto: x >= 0 ? src.slice(wordStart(x), x + 1) : undefined };
       if (f) define(name, "member", s, f).where = where;
       else {
         // `exports.run = run` holds what the name does; anything else is something that is not read.
@@ -859,11 +875,11 @@ function readScript(text, { jsx = false } = {}) {
     if (holder < 0 || src[holder] !== "{" || !"{,".includes(src[back(m.index - 1)]) || inType(m.index)) continue;
     const v = m.index + m[0].length;
     const f = functionAt(v);
-    if (f) define(m[1], "member", m.index, f);
+    if (f) define(m[1], "member", m.index, f).where = { holder, always: true, exported: isExported(holder) };
     // `module.exports = { run: wrap(run) }` gives an importer something else under the name.
-    else if (/(?:^|[^\w$.])(?:(?:module\s*\.\s*)?exports\s*=|export\s+default)\s*$/.test(src.slice(Math.max(0, holder - 60), holder))) {
+    else if (isExported(holder)) {
       const w = skip(v);
-      if (wordAt(w) !== m[1] || !/[,}]/.test(src[skip(w + m[1].length)] || "")) property(m[1], { holder: null, held: [{ type: "value" }] });
+      if (wordAt(w) !== m[1] || !/[,}]/.test(src[skip(w + m[1].length)] || "")) property(m[1], { holder, exported: true, held: [{ type: "value" }] });
     }
   }
 
@@ -950,7 +966,7 @@ function readScript(text, { jsx = false } = {}) {
     }
     return s.given;
   };
-  return {
+  const readers = {
     functions,
     visible: (name, at) => {
       const bs = given(name, at);
@@ -958,14 +974,14 @@ function readScript(text, { jsx = false } = {}) {
     },
     /**
      * What is held under a property's name: its `functions` and `imports`, whether anything else is
-     * (`other`), and all of it by where it is given, `each` as { holder, method, always, held }: a method,
-     * or what is set on the holder, `always` where that replaces a method.
+     * (`other`), and all of it by where it is given, `each` as { holder, proto, exported, method, always,
+     * held }: a method, or what is set on the holder, `always` where that replaces a method.
      */
     members: (name) => {
       if (held.has(name)) return held.get(name);
       let each = functions
         .filter((f) => f.name === name && f.kind !== "name")
-        .map((f) => ({ ...placed(f.where || { holder: enclosing(f.offset), always: true }), method: f.kind === "method", held: [{ type: "function", fn: f }] }));
+        .map((f) => ({ ...placed(f.where || { holder: enclosing(f.offset), always: true, exported: isExported(enclosing(f.offset)) }), method: f.kind === "method", held: [{ type: "function", fn: f }] }));
       for (const p of properties.get(name) || []) {
         // `this.run = run` holds what the name does.
         const bs = p.held.flatMap((b) => {
@@ -973,17 +989,27 @@ function readScript(text, { jsx = false } = {}) {
           const seen = given(name, b.of.at);
           return seen.length ? seen : [{ type: "value" }];
         });
-        const { holder, always } = placed(p);
+        const { holder, proto, exported, always } = placed(p);
         // `this.run = o.run || this.run`, and in a class that extends another `if (o.run) this.run = o.run`:
         // the method it has can still be the one called.
         const kept = p.self || (!always && holder >= 0 && /(?<![\w$.])class(?![\w$])[^;{}]*\sextends\s[^;{}]*$/.test(src.slice(Math.max(0, holder - 300), holder)));
-        if (!kept || bs.some(isKnown)) each.push({ holder, always: always && !p.self, method: false, held: bs });
+        if (!kept || bs.some(isKnown)) each.push({ holder, proto, exported, always: always && !p.self, method: false, held: bs });
       }
-      each = [...new Map(each.map((p) => [JSON.stringify([p.holder, p.method, p.always, p.held.map(identity)]), p])).values()];
+      each = [...new Map(each.map((p) => [JSON.stringify([p.holder, p.proto, p.exported, p.method, p.always, p.held.map(identity)]), p])).values()];
       const all = each.flatMap((p) => p.held);
       const known = (p) => p.held.some(isKnown);
       held.set(name, { functions: all.filter((b) => b.type === "function").map((b) => b.fn), imports: all.filter((b) => b.type === "import"), other: !each.every(known), each });
       return held.get(name);
+    },
+    /**
+     * What `each` of members(name) has for the object that is `this` at `at`: { set }, what the class, the
+     * object or the function has, and { proto }, what is on its prototype.
+     */
+    ofThis: (name, at) => {
+      const { each } = readers.members(name);
+      const { holder, proto } = setAt(at);
+      const set = each.filter((p) => (holder !== null && holder >= 0 ? p.holder === holder : proto && p.proto === proto && p.holder !== null));
+      return { set, proto: proto ? each.filter((p) => p.holder === null && p.proto === proto) : [] };
     },
     /** Whether a function's parameters open at `at`. */
     opensParams: (at) => starts.has(at),
@@ -1012,6 +1038,7 @@ function readScript(text, { jsx = false } = {}) {
     },
     declares: (at) => inType(at) || (classBodies.has(enclosing(at)) && !/[=(,?:&|]/.test(src[back(at - 1)])),
   };
+  return readers;
 }
 
 /**

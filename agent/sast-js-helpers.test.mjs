@@ -149,6 +149,8 @@ const BLOCKS = {
   "this, a method, replaced in an if's block": one("class A { constructor(o) { if (o.RUN) { this.RUN = o.RUN; } }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
   "this, a method, replaced where it is not set": one("class A { constructor(o) { this.RUN ??= o.RUN; }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
   "this, a method, replaced after a return": one("class A { constructor(o) { if (!o) return;\nthis.RUN = o.RUN; }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
+  "this, a method, or what it is given, bound": one("class A { constructor(o) { this.RUN = (o.RUN || this.RUN).bind(this); }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
+  "this, a method, replaced on one side of a condition": one("class A { constructor(o) { o.RUN ?\n this.RUN = o.RUN :\n 0; }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
   "this, a method, replaced by another method": one("class A { constructor(o) {  }\nuse(f) { this.RUN = f; }\nRUN(x) { exec(x); }\nh(req, res) { this.RUN(req.query.a); } }", ""),
   "this, an object's method, replaced in an if": one("const o = { RUN(x) { exec(x); }, use(f) { if (f) this.RUN = f; }, h(req, res) { this.RUN(req.query.a); } };", ""),
   "this, a method of a class in another file, or something else": { "lib.js": `${HEAD}class Base { RUN(x) { exec(x); } }\nmodule.exports = Base;\n`, "a.js": `const Base = require("./lib");\nclass A extends Base { constructor(o) { super(); this.RUN = o.RUN || this.RUN; }\nh(req, res) { this.RUN(req.query.a); } }\n` },
@@ -336,4 +338,19 @@ scanner("a helper whose definition could not be read is named as not checked, an
     assert.equal(r.couldNotRun, undefined);
     assert.equal(found(c.id)[0]?.blocking, true);
   });
+});
+
+scanner("a package.json above the project says nothing about it, however the project's path is written", () => {
+  const above = mkdtempSync(path.join(tmpdir(), "sast-js-above-"));
+  try {
+    const dir = path.join(above, "proj");
+    mkdirSync(dir);
+    writeFileSync(path.join(above, "package.json"), '{ "dependencies": { "helpers": "1.0.0" } }');
+    writeFileSync(path.join(dir, "lib.js"), `${HEAD}function run(x) { exec(x); }\nexports.run = run;\n`);
+    writeFileSync(path.join(dir, "a.js"), `const { run } = require("helpers");\n${route("run(req.query.a);")}`);
+    for (const as of [dir, `${dir}/`, `${above}/proj/../proj`, `${above}//proj`, path.relative(process.cwd(), dir)])
+      assert.deepEqual(sastScan(as).findings.filter((f) => f.via).map((f) => [f.at, f.blocking]), [["a.js:2", true]], as);
+  } finally {
+    rmSync(above, { recursive: true, force: true });
+  }
 });

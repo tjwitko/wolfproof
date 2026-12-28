@@ -2474,10 +2474,11 @@ other side of `lib.run || other`. One such form was only an advisory before and 
 `function run() {}` that is later given the helper, as in `if (x) run = lib.run`. The exceptions, which
 are advisories, are a name with two `function` declarations and a method that the constructor or a field
 always replaces, as `this.run = o.run` does. Replaced only in an `if`, or by `o.run || this.run`, it is
-still the helper. A package of the project's own, as in a workspace, is not an outside one, however its
-version is written. A helper imported from the file that defines it blocks when another file has a
-function of the same name. A helper that is called, and whose definition could not be read, is reported
-as not checked (exit 3).
+still the helper. What an unrelated object has under the name, as in `state.run = false`, changes
+nothing, but another class's or object's method of that name keeps `this.run(x)` an advisory. A package
+of the project's own, as in a workspace, is not an outside one, however its version is written. A helper
+imported from the file that defines it blocks when another file has a function of the same name. A
+helper that is called, and whose definition could not be read, is reported as not checked (exit 3).
 A helper whose name or module is a word the language keeps for itself is now followed: a PHP method
 `list` or `print`, a JavaScript method `class`, a function in a Python file `lambda.py`. A call to one
 could be an advisory or go unreported, and several of them ended the helper check with exit 3. A
