@@ -388,7 +388,7 @@ function readScript(text, { jsx = false } = {}) {
 
   /**
    * The function whose expression starts at `i` (`async`, `function`, `(`, `<T>(`, or `x =>`), as
-   * { open, params, to }, or null.
+   * { open, params, body, to }, `body` where that or its arrow starts, or null.
    */
   const functionAt = (i) => {
     i = skip(i);
@@ -405,12 +405,12 @@ function readScript(text, { jsx = false } = {}) {
       if (src[i] === "<") i = afterGenerics(i);
       if (src[i] !== "(") return null;
       const body = afterParams(close.get(i) + 1, false);
-      return body < 0 ? null : { open: i, own, inner: [i + 1, close.get(i)], to: close.get(body) + 1 };
+      return body < 0 ? null : { open: i, own, inner: [i + 1, close.get(i)], body, to: close.get(body) + 1 };
     }
     if (w) {
       const a = skip(i + w.length);
       if (src[a] !== "=" || src[a + 1] !== ">" || RESERVED.has(w)) return null;
-      return { open: i, own: "", inner: [i, i + w.length], to: arrowEnd(a) };
+      return { open: i, own: "", inner: [i, i + w.length], body: a, to: arrowEnd(a) };
     }
     if (src[i] === "<") i = afterGenerics(i);
     if (src[i] !== "(") return null;
@@ -421,7 +421,7 @@ function readScript(text, { jsx = false } = {}) {
       const next = src[skip(close.get(i) + 1)];
       return inner && next !== "(" && next !== "." && /^\s*(?:(?:as|satisfies)\s[^()]*)?$/.test(src.slice(inner.to, close.get(i))) ? inner : null;
     }
-    return a < 0 ? null : { open: i, own: "", inner: [i + 1, close.get(i)], to: arrowEnd(a) };
+    return a < 0 ? null : { open: i, own: "", inner: [i + 1, close.get(i)], body: a, to: arrowEnd(a) };
   };
   const arrowEnd = (a) => {
     const b = skip(a + 2);
@@ -524,13 +524,17 @@ function readScript(text, { jsx = false } = {}) {
   };
 
   // Functions that are not under a name: arrows, by their `=>`, and `function` expressions.
+  const arrows = new Set();
   for (const o of opens) {
     if (src[o] !== "(" || inType(o)) continue;
     const a = afterParams(close.get(o) + 1, true);
-    if (a >= 0) extent({ open: o, own: "", inner: [o + 1, close.get(o)], to: arrowEnd(a) });
+    arrows.add(a);
+    if (a >= 0) extent({ open: o, own: "", inner: [o + 1, close.get(o)], body: a, to: arrowEnd(a) });
   }
   for (const m of src.matchAll(new RegExp(`(?<![\\w$.\\u0080-\\uffff])(${NAME})\\s*=>`, "g"))) {
-    if (!RESERVED.has(m[1])) extent({ open: m.index, own: "", inner: [m.index, m.index + m[1].length], to: arrowEnd(m.index + m[0].length - 2) });
+    const a = m.index + m[0].length - 2;
+    // In `(x, n): typeof n => ...` the arrow is that of the brackets.
+    if (!RESERVED.has(m[1]) && !arrows.has(a)) extent({ open: m.index, own: "", inner: [m.index, m.index + m[1].length], body: a, to: arrowEnd(a) });
   }
 
   // `function f(...) {...}`: a declaration where a statement begins, else an expression whose own name
@@ -576,7 +580,7 @@ function readScript(text, { jsx = false } = {}) {
     }
     const body = afterParams(close.get(o) + 1, false);
     if (body < 0) continue;
-    define(name, "method", s, { open: o, own: "", inner: [o + 1, close.get(o)], to: close.get(body) + 1 });
+    define(name, "method", s, { open: o, own: "", inner: [o + 1, close.get(o)], body, to: close.get(body) + 1 });
   }
 
   // --- declarations and assignments -----------------------------------------------------------------
@@ -1106,22 +1110,7 @@ function readScript(text, { jsx = false } = {}) {
     }
     return ofTypes;
   };
-  /** The names of values that `src` reads from `from` to `to`, as { name, at, p }, `p` being what stands before. */
-  const namesIn = function* (from, to) {
-    for (const m of src.slice(from, to).matchAll(new RegExp(`(?<![\\w$\\u0080-\\uffff])${NAME}`, "g"))) {
-      const at = from + m.index;
-      const name = m[0];
-      const p = back(at - 1);
-      if (isKeyword(name) && name !== "import" && name !== "super") continue;
-      // A template's `${`, and a regular expression's flags.
-      if ((name === "$" && src[at + 1] === "{") || (src[at - 1] === "/" && /^[dgimsuvy]+$/.test(name) && src[skip(at + name.length)] !== "(")) continue;
-      if (src[p] === "#" || (src[p] === "." && src[p - 1] !== ".")) continue;
-      // A key, or a label and what goes to it.
-      if ("{,;}".includes(src[p] || " ") && src[enclosing(at)] === "{" && src[skip(at + name.length)] === ":") continue;
-      if (/^(?:break|continue)$/.test(src.slice(wordStart(p), p + 1))) continue;
-      yield { name, at, p };
-    }
-  };
+  let nested = null;
   /** The innermost function around `at`, or undefined. */
   const functionAround = (at) => {
     if (!nested) {
@@ -1137,7 +1126,27 @@ function readScript(text, { jsx = false } = {}) {
     while (f && f.to <= at) f = f.outer;
     return f;
   };
-  let nested = null;
+  /** Whether `at` is in what a function is said to return, as `n is string`: a type, which does nothing. */
+  const inReturnType = (at) => {
+    for (let f = functionAround(at); f; f = f.outer) if (at >= f.inner[1] && at < f.body) return true;
+    return false;
+  };
+  /** The names of values that `src` reads from `from` to `to`, as { name, at, p }, `p` being what stands before. */
+  const namesIn = function* (from, to) {
+    for (const m of src.slice(from, to).matchAll(new RegExp(`(?<![\\w$\\u0080-\\uffff])${NAME}`, "g"))) {
+      const at = from + m.index;
+      const name = m[0];
+      const p = back(at - 1);
+      if (isKeyword(name) && name !== "import" && name !== "super") continue;
+      // A template's `${`, and a regular expression's flags.
+      if ((name === "$" && src[at + 1] === "{") || (src[at - 1] === "/" && /^[dgimsuvy]+$/.test(name) && src[skip(at + name.length)] !== "(")) continue;
+      if (src[p] === "#" || (src[p] === "." && src[p - 1] !== ".")) continue;
+      // A key, or a label and what goes to it.
+      if ("{,;}".includes(src[p] || " ") && src[enclosing(at)] === "{" && src[skip(at + name.length)] === ":") continue;
+      if (/^(?:break|continue)$/.test(src.slice(wordStart(p), p + 1)) || inReturnType(at)) continue;
+      yield { name, at, p };
+    }
+  };
   /** Whether what ends at `i` is a value, so that a bracket after it calls it or reads from it. */
   const isOperand = (i) => {
     if (!IDENT.test(src[i] || " ")) return ")]".includes(src[i]);
@@ -1337,7 +1346,7 @@ function readScript(text, { jsx = false } = {}) {
         }
       }
       for (let k = firstAt(opens, (o) => o >= from); opens[k] < to; k++) {
-        const called = src[opens[k]] === "(" ? calledAt(opens[k]) : null;
+        const called = src[opens[k]] === "(" && !inReturnType(opens[k]) ? calledAt(opens[k]) : null;
         if (called) calls.set(opens[k], called);
       }
 
@@ -1449,7 +1458,9 @@ function readScript(text, { jsx = false } = {}) {
       let goesOut = false;
       /** Whether the value from `start` to `end` is only read or given back, or `canGo` and is given to such a function. */
       const isRead = (start, end, canGo = false) => {
-        for (;;) {
+        // Each round takes what is around the last one. Past the function, or where none is, it is not told.
+        for (let last = Infinity; start >= from && start < last; ) {
+          last = start;
           const next = pastMembers(end);
           const p = back(start - 1);
           if (src[next] === "(" || src[next] === "`") return false;
@@ -1489,6 +1500,7 @@ function readScript(text, { jsx = false } = {}) {
           if (src[o] === "{" && !"(,[:?&|".includes(src[q]) && before !== "return") return false;
           [start, end] = [o, close.get(o) + 1];
         }
+        return false;
       };
 
       const parts = [];

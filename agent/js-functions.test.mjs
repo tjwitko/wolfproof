@@ -682,6 +682,34 @@ test("whether a function can call something it is given", () => {
   for (const m of words("require emit dispatchEvent postMessage")) assert.equal(calls(`(x) => { pkg.${m}(x); }`), true, m);
 });
 
+test("a type a function is said to return is not read as what it does", { timeout: 60_000 }, () => {
+  // Each way to write a function, with `T` for the type.
+  const FORMS = {
+    "an arrow": "const run = (x, n): T => { B };",
+    "an arrow of a value": "const run = (x, n): T => B;",
+    "an async arrow": "const run = async (x, n): T => { B };",
+    "an arrow with a type of its own": "const run = <K>(x: K, n: K): T => { B };",
+    "a declaration": "function run(x, n): T { B }",
+    "an expression": "const run = function (x, n): T { B };",
+    "a method of an object": "const o = { run(x, n): T { B } };",
+    "a method of a class": "class A { run(x, n): T { B } }",
+    "a field of a class": "class A { run = (x, n): T => { B }; }",
+    "one inside": "const run = (x, n) => { const h = (y): T => { return y; }; B };",
+  };
+  const TYPES = ["n is string", "x is string", "asserts n", "asserts n is Key", "typeof n", "Promise<typeof n>", "(y: typeof n) => void", "{ a: typeof n }", "typeof n[]", 'typeof import("a").n'];
+  const ask = (text) => {
+    const js = readJs(text);
+    const run = js.functions.find((d) => d.name === "run");
+    return [0, 1].map((k) => js.callsGiven(run, k)).concat(js.usedIn(run).some((u) => /^(?:Key|Promise|import)$/.test(u.name)));
+  };
+  for (const [name, form] of Object.entries(FORMS))
+    for (const type of TYPES) {
+      const text = (body) => form.replace("T", () => type).replace("B", () => body);
+      assert.deepEqual(ask(text("x + n")), [false, false, false], `${name}: ${type}`);
+      for (const body of ["n(x)", "pkg.on(n, x)"]) assert.equal(ask(text(body))[0], true, `${name}: ${type}: ${body}`);
+    }
+});
+
 test("a call is bare, through this, or through something else", () => {
   const form = (text) => readJs(text).calleeAt("run", text.indexOf("ARG"))?.form;
   for (const [text, want] of [
