@@ -794,12 +794,16 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const call = js.calleeAt(s.name, at);
     if (!call || call.form === "receiver") return false;
     if (call.form === "this") {
-      // Given more than once to one object, it can be any of them, unless one is a method, which what is
-      // set on the object replaces. Two objects' are each looked at, since which is called is not known.
+      // Given more than once to one object, it can be any of them, but not a method that what is set on
+      // the object always replaces. Two objects' are each looked at, since which is called is not known.
       const { each } = js.members(s.name);
-      const one = each.length > 1 && each.every((p) => p.holder !== null && p.holder >= 0 && p.holder === each[0].holder && !p.method);
+      const one = each.length > 1 && each.every((p) => p.holder !== null && p.holder >= 0 && p.holder === each[0].holder);
       const is = (p) => canBe(p.held, isHelper(each.flatMap((q) => q.held)));
-      if (each.length) return one ? each.some(is) : each.every(is);
+      if (each.length && !one) return each.every(is);
+      if (one) {
+        const set = each.filter((p) => !p.method);
+        return set.length === each.length ? set.some(is) : each.every((p) => !p.method || is(p)) && (!set.some((p) => p.always) || set.some(is));
+      }
       return (!s.bare || onAnObject(s, callFile)) && once(s, done);
     }
     const seen = js.visible(s.name, call.at);

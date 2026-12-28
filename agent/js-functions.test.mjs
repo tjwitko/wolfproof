@@ -400,10 +400,14 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
     ["a =", " b ? c :", " d;"],
     ["", "a = b ? ", "c;"],
     ["", "a = c.b;\n", ""],
+    ["", "(a = b.a) => ", ""],
+    ["const run = (", "a = b.a, ", ") => a;"],
+    ["", "class A { constructor() { this.a = b.a || this.a; } }\n", ""],
+    ["class A { constructor() {", "this.a = b.a; ", "} }"],
   ])
     time(head + unit.slice(0, 40), head + unit.repeat(size / unit.length) + tail, (t) => readJs(t));
   for (const unit of ["run<", "run<a;", "run<a>", "run(", "run<a>(", ">("]) time(`calls: ${unit}`, unit.repeat(size / unit.length), (t) => callsOf(t, "run"));
-  for (const [unit, type] of [["function h(run) { run(a); }\n", "param"], ["run = 1; run(a);\n", "value"], ["exports.run = run; this.run(a);\n", undefined], ["run = lib.run; this.run = lib.run; run(a);\n", "value"]]) {
+  for (const [unit, type] of [["function h(run) { run(a); }\n", "param"], ["run = 1; run(a);\n", "value"], ["exports.run = run; this.run(a);\n", undefined], ["run = lib.run; this.run = lib.run; run(a);\n", "value"], ["class A { constructor() { this.run = run || this.run; }\nh() { this.run(a); } }\n", undefined]]) {
     const text = unit.repeat((3 * size) / unit.length);
     const js = readJs(text);
     time(`what each call means: ${unit}`, text, () => {

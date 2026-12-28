@@ -1412,19 +1412,20 @@ Listed so that a clean verdict is read for what it is.
   the import names the file that defines it, or the project defines that name once; in C and C++ only
   bare calls are followed. In JavaScript and TypeScript the helper can be a declaration, an arrow
   function or function expression under a name, or a function set on `this`, `exports` or an object,
-  and the name means what the nearest scope says. A parameter of the same name, a variable of it that
-  holds something else, and one imported from an outside package the project depends on are not the
-  helper, so the call is an advisory, as is `this.run(x)` where no object is given the function `run`.
-  A variable or a member of `this` that is given the helper (`const run = lib.run`,
-  `this.run = run.bind(this)`) is the helper, also where it can hold another value too
-  (`let run = null; run = lib.run`, `lib.run || other`). With two `function` declarations of the name,
-  or a method that something set on `this` replaces, the call is an advisory. A package is the project's own
-  where a `package.json` in the project has that name. A helper there that is called, and whose definition could not be read, is
-  reported as not checked, and the run exits 3. A value passed by
-  name — `run_query(db, name=x)` in Python, `name = x` in Kotlin, `name: x` in C# and PHP — is followed
-  like a positional one. Not followed: data that reaches a helper only through a call on an object. Some advisories are not injections: Semgrep
-  assumes a function's result carries its arguments' taint, so a helper that builds a query with
-  bindings from a value, or an Arel predicate, can be summarised as a sink.
+  and the name means what the nearest scope says. A parameter of the same name whose default is not the
+  helper, a variable of it that holds something else, and one imported from an outside package the
+  project depends on are not the helper, so the call is an advisory, as is `this.run(x)` where no object
+  is given the function `run`. A variable or a member of `this` that is given the helper
+  (`const run = lib.run`, `this.run = run.bind(this)`) is the helper, also where it can hold another
+  value too (`let run = null; run = lib.run`, `lib.run || other`). With two `function` declarations of
+  the name, or a method that the constructor or a field always replaces, the call is an advisory. A
+  package is the project's own where a `package.json` in the project has that name. A helper there that
+  is called, and whose definition could not be read, is reported as not checked, and the run exits 3. A
+  value passed by name — `run_query(db, name=x)` in Python, `name = x` in Kotlin, `name: x` in C# and
+  PHP — is followed like a positional one. Not followed: data that reaches a helper only through a call
+  on an object. Some advisories are not injections: Semgrep assumes a function's result carries its
+  arguments' taint, so a helper that builds a query with bindings from a value, or an Arel predicate,
+  can be summarised as a sink.
 - **Other classes of injection.** Shell, SQL, evaluators, SSRF and path traversal are covered, and
   an XML parser configured to resolve external entities is an advisory. The evaluators include the
   loaders that run what they load (`pickle.loads`; PyYAML's `yaml.load` and `yaml.load_all` with no

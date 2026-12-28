@@ -451,12 +451,18 @@ function readScript(text, { jsx = false } = {}) {
   // Every function's extent, by where its parameters open: named or not, its parameters bind names in it.
   const extents = new Map();
   const ends = new Set();
+  // Parameters given a default, by its `=`.
+  const defaults = [];
   const extent = (f) => {
     if (extents.has(f.open)) return;
     extents.set(f.open, f);
     ends.add(f.to);
     for (const [a, b] of splitTop(src.slice(...f.inner))) {
-      for (const { name } of boundNames(src.slice(f.inner[0] + a, f.inner[0] + b))) bind(name, { type: "param", from: f.open, to: f.to });
+      const param = src.slice(f.inner[0] + a, f.inner[0] + b);
+      const names = boundNames(param);
+      for (const { name } of names) bind(name, { type: "param", from: f.open, to: f.to });
+      const eq = topIndex(param, isAssign(param));
+      if (eq >= 0 && names.length && !/^\s*[[{]/.test(param)) defaults.push({ name: names[0].name, eq: f.inner[0] + a + eq, from: f.open, to: f.to });
     }
   };
   const define = (name, kind, offset, f) => {
@@ -523,24 +529,45 @@ function readScript(text, { jsx = false } = {}) {
   }
 
   // --- declarations and assignments -----------------------------------------------------------------
-  // What is held under a property's name, each as { holder, held }.
+  // What is held under a property's name, each as { held, holder, always } or { held, on }, for what is set
+  // on `this` at `on`, with `self` where it can stay what it was.
   const properties = new Map();
-  const property = (name, holder, held) => {
+  const property = (name, p) => {
     if (!properties.has(name)) properties.set(name, []);
-    if (held.length) properties.get(name).push({ holder, held });
+    if (p.held.length) properties.get(name).push(p);
   };
-  /** The class, or else the function, whose `this` has what is set on `this` at `at`: its bracket, or null. */
-  const holderAt = (at) => {
+  let written = null;
+  /**
+   * The class, the object or else the function whose `this` has what is set on `this` at `at`, by its
+   * bracket, and whether that is `always` done: by a statement of the constructor's own, not in an `if`
+   * or after a `return`.
+   */
+  const setAt = (at) => {
+    written ||= new Map(functions.filter((f) => f.kind !== "name").map((f) => [f.to, enclosing(f.offset)]));
     let f = null;
     for (let o = enclosing(at); o >= 0; o = around.get(o)) {
-      if (classBodies.has(o)) return o;
-      if (src[o] === "{" && ends.has(close.get(o) + 1)) f ??= o;
+      if (classBodies.has(o)) return { holder: o, always: isAlways(at, o) };
+      if (src[o] === "{" && ends.has(close.get(o) + 1) && src.slice(back(o - 1) - 1, back(o - 1) + 1) !== "=>") f ??= o;
     }
-    return f;
+    return { holder: f === null ? null : (written.get(close.get(f) + 1) ?? f), always: false };
+  };
+  const isAlways = (at, cls) => {
+    const o = enclosing(at);
+    const name = back((openOf.get(back(o - 1)) ?? 0) - 1);
+    if (around.get(o) !== cls || src.slice(wordStart(name), name + 1) !== "constructor") return false;
+    if (/(?<![\w$.])return(?![\w$])/.test(src.slice(o, at))) return false;
+    const p = back(at - 1);
+    if (";{}".includes(src[p])) return true;
+    const before = src[p] === ")" ? back(openOf.get(p) - 1) : p;
+    return /\n/.test(src.slice(p, at)) && !/^(?:if|for|while|else|do)$/.test(src.slice(wordStart(before), before + 1));
   };
   // What a property of that name is given at `at`: `run`, or `run.bind(this)`, is what the name `run` is,
   // and `lib.run` what a name given it would be.
-  const hold = (name, at, holder) => property(name, holder, holdings(name, at).filter((b) => b.type !== "empty"));
+  const hold = (name, at, where) => {
+    const own = new RegExp(`^\\s*this\\s*\\.\\s*#?${name.replace(/\$/g, "\\$")}\\s*(?:\\.\\s*bind\\s*\\(\\s*this\\s*\\)\\s*)?$`);
+    const self = /[|?]=$/.test(src.slice(at - 2, at)) || sides(at, expressionEnd(skip(at))).some(([a, b]) => b - a < 200 && own.test(src.slice(a, b)));
+    property(name, { ...where, self, held: holdings(name, at).filter((b) => b.type !== "empty") });
+  };
   const assigned = [];
   const declared = new Set();
   /** Whether the value read up to `i` is the whole of what is given there. */
@@ -793,7 +820,7 @@ function readScript(text, { jsx = false } = {}) {
       if (field && enclosing(from + field.index + field[0].length - 1) === holder) {
         const f = functionAt(i + 1);
         if (f) define(field[1], "member", from + field.index + field[0].indexOf(field[1]), f);
-        else hold(field[1], i + 1, holder);
+        else hold(field[1], i + 1, { holder, always: true });
         continue;
       }
     }
@@ -805,21 +832,21 @@ function readScript(text, { jsx = false } = {}) {
     if (src[d] === "." || (src[d] === "#" && classBodies.has(enclosing(s)))) {
       const f = functionAt(pastChain(i + 1));
       const w = back((src[d] === "#" ? back(d - 1) : d) - 1);
-      const onThis = src.slice(wordStart(w), w + 1) === "this";
-      if (f) define(name, "member", s, f).holder = onThis ? holderAt(s) : null;
+      const where = src.slice(wordStart(w), w + 1) === "this" ? { on: wordStart(w) } : { holder: null };
+      if (f) define(name, "member", s, f).where = where;
       else {
         // `exports.run = run` holds what the name does; anything else is something that is not read.
         // `this.run = this.run.bind(this)` is the method it was, and `exports.run = exports.go = f` is read at `f`.
         const v = skip(i + 1);
         const bound = /^this\s*\.\s*([\w$]+)\s*\.\s*bind\s*\(\s*this\s*\)\s*(?:[;,}\n]|$)/.exec(src.slice(v, v + name.length + 80));
-        if (bound?.[1] !== name) hold(name, v, onThis ? holderAt(s) : null);
+        if (bound?.[1] !== name) hold(name, i + 1, where);
       }
       continue;
     }
     if (classBodies.has(enclosing(s))) {
       const f = functionAt(i + 1);
       if (f) define(name, "member", s, f);
-      else hold(name, i + 1, enclosing(s));
+      else hold(name, i + 1, { holder: enclosing(s), always: true });
       continue;
     }
     // A declaration's own `=` was read above, and a parameter's default belongs to its parameter.
@@ -836,7 +863,7 @@ function readScript(text, { jsx = false } = {}) {
     // `module.exports = { run: wrap(run) }` gives an importer something else under the name.
     else if (/(?:^|[^\w$.])(?:(?:module\s*\.\s*)?exports\s*=|export\s+default)\s*$/.test(src.slice(Math.max(0, holder - 60), holder))) {
       const w = skip(v);
-      if (wordAt(w) !== m[1] || !/[,}]/.test(src[skip(w + m[1].length)] || "")) property(m[1], null, [{ type: "value" }]);
+      if (wordAt(w) !== m[1] || !/[,}]/.test(src[skip(w + m[1].length)] || "")) property(m[1], { holder: null, held: [{ type: "value" }] });
     }
   }
 
@@ -862,11 +889,19 @@ function readScript(text, { jsx = false } = {}) {
   // An assignment changes the binding in sight of it, wherever it stands.
   const known = new Set();
   for (const f of functions) known.add(f.offset);
+  // `(run = lib.run) => ...`, and the same in a pattern.
+  const byDefault = ({ name, eq, from, to }) => {
+    if (!functionAt(eq + 1)) for (const b of holdings(name, eq + 1)) bind(name, { ...b, from, to });
+  };
+  defaults.forEach(byDefault);
   for (const a of assigned) {
     if (known.has(a.at)) continue;
     const at = visible(a.name, a.at)[0];
     // A parameter given a default, or a declarator already read.
-    if (at?.type === "param" && extents.has(at.from) && a.at < extents.get(at.from).inner[1] && a.at >= at.from) continue;
+    if (at?.type === "param" && extents.has(at.from) && a.at < extents.get(at.from).inner[1] && a.at >= at.from) {
+      if (src[enclosing(a.at)] === "{" && !a.pattern) byDefault({ name: a.name, eq: a.eq, from: at.from, to: at.to });
+      continue;
+    }
     if (enclosing(a.at) >= 0 && src[enclosing(a.at)] === "(" && (!at || at.type === "param")) continue;
     const f = a.pattern ? null : functionAt(pastChain(a.eq + 1));
     const scope = at ? { from: at.from, to: at.to } : { from: 0, to: n };
@@ -901,6 +936,8 @@ function readScript(text, { jsx = false } = {}) {
   functions.sort((a, b) => a.offset - b.offset);
   const starts = new Set(functions.map((f) => f.from));
   const held = new Map();
+  const isKnown = (b) => b.type === "function" || b.type === "import";
+  const placed = (where) => (where.on === undefined ? where : setAt(where.on));
   const identity = (b) => JSON.stringify([b.type, b.spec, b.imported, b.fn?.from]);
   // What a name is given in its scope, each once.
   const given = (name, at) => {
@@ -921,13 +958,14 @@ function readScript(text, { jsx = false } = {}) {
     },
     /**
      * What is held under a property's name: its `functions` and `imports`, whether anything else is
-     * (`other`), and all of it by where it is given, `each` as { holder, method, held }.
+     * (`other`), and all of it by where it is given, `each` as { holder, method, always, held }: a method,
+     * or what is set on the holder, `always` where that replaces a method.
      */
     members: (name) => {
       if (held.has(name)) return held.get(name);
       let each = functions
         .filter((f) => f.name === name && f.kind !== "name")
-        .map((f) => ({ holder: f.holder === undefined ? enclosing(f.offset) : f.holder, method: f.kind === "method", held: [{ type: "function", fn: f }] }));
+        .map((f) => ({ ...placed(f.where || { holder: enclosing(f.offset), always: true }), method: f.kind === "method", held: [{ type: "function", fn: f }] }));
       for (const p of properties.get(name) || []) {
         // `this.run = run` holds what the name does.
         const bs = p.held.flatMap((b) => {
@@ -935,11 +973,15 @@ function readScript(text, { jsx = false } = {}) {
           const seen = given(name, b.of.at);
           return seen.length ? seen : [{ type: "value" }];
         });
-        each.push({ holder: p.holder, method: false, held: bs });
+        const { holder, always } = placed(p);
+        // `this.run = o.run || this.run`, and in a class that extends another `if (o.run) this.run = o.run`:
+        // the method it has can still be the one called.
+        const kept = p.self || (!always && holder >= 0 && /(?<![\w$.])class(?![\w$])[^;{}]*\sextends\s[^;{}]*$/.test(src.slice(Math.max(0, holder - 300), holder)));
+        if (!kept || bs.some(isKnown)) each.push({ holder, always: always && !p.self, method: false, held: bs });
       }
-      each = [...new Map(each.map((p) => [JSON.stringify([p.holder, p.method, p.held.map(identity)]), p])).values()];
+      each = [...new Map(each.map((p) => [JSON.stringify([p.holder, p.method, p.always, p.held.map(identity)]), p])).values()];
       const all = each.flatMap((p) => p.held);
-      const known = (p) => p.held.some((b) => b.type === "function" || b.type === "import");
+      const known = (p) => p.held.some(isKnown);
       held.set(name, { functions: all.filter((b) => b.type === "function").map((b) => b.fn), imports: all.filter((b) => b.type === "import"), other: !each.every(known), each });
       return held.get(name);
     },
