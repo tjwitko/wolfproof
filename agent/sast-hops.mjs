@@ -339,6 +339,17 @@ export const SINKS_PER_RULE = 40;
 const sinkArgument = (i) => `$HOPARG_${String(i).padStart(2, "0")}`;
 const ARGUMENT = /(?<![\w$])\$X(?![\w$])/g; // and not in a helper's name, which can hold a `$`
 
+// The helper's name in a call Semgrep reads in code and not in a pattern: PHP's `A::print($x)`.
+const NAME = "$HOPNAME";
+const byName = (pattern, name) => {
+  const qualifier = /^[^(]*(?:::|\.)/.exec(pattern)?.[0];
+  return qualifier && pattern.startsWith(`${qualifier}${name}(`) ? `${qualifier}${NAME}${pattern.slice(qualifier.length + name.length)}` : null;
+};
+const asPattern = (pattern, name) =>
+  pattern.includes(`${NAME}(`)
+    ? { patterns: [{ pattern }, { "metavariable-regex": { metavariable: NAME, regex: `^${esc(name)}$` } }] }
+    : { pattern };
+
 /**
  * The entries as Semgrep rules, those that differ only in the call they look for as sinks of one rule,
  * `perRule` at most, which has the `id` of the first.
@@ -350,7 +361,7 @@ export function hopRules(entries, perRule = SINKS_PER_RULE) {
   for (const e of entries) {
     const key = JSON.stringify([e.base.id, e.form, e.next]);
     const group = groups.get(key) || groups.set(key, new Map()).get(key);
-    const calls = JSON.stringify(e.patterns);
+    const calls = JSON.stringify([e.patterns, e.summary.name]);
     (group.get(calls) || group.set(calls, []).get(calls)).push(e);
   }
   const rules = [];
@@ -369,8 +380,8 @@ export function hopRules(entries, perRule = SINKS_PER_RULE) {
     }
     for (const { sinks: list } of parts) {
       const { id, base, form, next } = list[0][0];
-      const calls = list.map(([{ patterns }], i) => ({
-        patterns: [{ "pattern-either": patterns.map((p) => ({ pattern: p.replace(ARGUMENT, () => sinkArgument(i)) })) }, { "focus-metavariable": sinkArgument(i) }],
+      const calls = list.map(([{ patterns, summary }], i) => ({
+        patterns: [{ "pattern-either": patterns.map((p) => asPattern(p.replace(ARGUMENT, () => sinkArgument(i)), summary.name)) }, { "focus-metavariable": sinkArgument(i) }],
       }));
       const names = list.map((_, i) => SEP + sinkArgument(i)).join("");
       sinks.set(id, list);
@@ -396,13 +407,32 @@ export function hopRules(entries, perRule = SINKS_PER_RULE) {
 }
 
 /**
- * The entries without those that hold a pattern one of these rule parse errors quotes, or null when they
- * quote none of them. Semgrep refuses every rule over one pattern it cannot read.
+ * Every pattern of `entries` as a rule of its own. Semgrep names one pattern it cannot read for each rule
+ * it refuses, so this is how to be told of all of them at once.
+ */
+export function patternRules(entries) {
+  const rules = new Map();
+  for (const { base, patterns, summary } of entries) {
+    for (const p of patterns.flatMap((p) => [p, byName(p, summary.name)].filter(Boolean))) {
+      const key = JSON.stringify([p, base.languages]);
+      if (!rules.has(key)) rules.set(key, { id: `pattern-${rules.size}`, languages: base.languages, severity: "INFO", message: "a call", pattern: p });
+    }
+  }
+  return [...rules.values()];
+}
+
+/**
+ * The entries without the patterns these rule parse errors quote, or null when they quote none of them.
+ * A call with the helper's name after a qualifier is looked for by name instead where Semgrep can read
+ * that. What is left out is a call through a module named `lambda`, or to `list` alone, and there the
+ * language keeps the word for itself.
  */
 export function withoutRefused(entries, errors) {
-  const quoted = errors.map((error) => /-{5} pattern -{5}\n([\s\S]*?)\n-{5} end pattern -{5}/.exec(error)?.[1].replace(/\$HOPARG_\d+/g, "$X"));
-  const kept = entries.filter((e) => !e.patterns.some((p) => quoted.includes(p)));
-  return kept.length < entries.length ? kept : null;
+  const quoted = new Set(errors.map((error) => /-{5} pattern -{5}\n([\s\S]*?)\n-{5} end pattern -{5}/.exec(error)?.[1]));
+  if (!entries.some((e) => e.patterns.some((p) => quoted.has(p)))) return null;
+  return entries
+    .map((e) => ({ ...e, patterns: e.patterns.map((p) => (quoted.has(p) ? byName(p, e.summary.name) : p)).filter((p) => p && !quoted.has(p)) }))
+    .filter((e) => e.patterns.length);
 }
 
 /**

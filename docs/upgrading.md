@@ -2473,8 +2473,9 @@ member of `this` that is only given the helper, as in `const run = lib.run` or
 outside one, however its version is written. A helper imported from the file that defines it blocks when
 another file has a function of the same name. A helper that is called, and whose definition could not be
 read, is reported as not checked (exit 3).
-Several Python modules named after keywords, such as `lambda.py` or `import.py`, could end the helper
-check with exit 3; the helpers in them are now followed.
+A helper whose name or module is a word the language keeps for itself is now followed: a PHP method
+`list` or `print`, a JavaScript method `class`, a function in a Python file `lambda.py`. A call to one
+could be an advisory or go unreported, and several of them ended the helper check with exit 3.
 Measured on 40 pinned projects, with the two changes below: no advisory became a blocking finding, and
 no blocking finding was added or lost. The only new advisories, two, come from the next change. The
 scans take longer in projects with many scripts, since more helpers are followed. Timed back to back on

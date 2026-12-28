@@ -171,7 +171,15 @@ export function boundNames(raw) {
  * - declares(at): whether the name at `at`, with a `(` after it, is a member's own declaration: a method of
  *   a class, or a signature in a type or an interface.
  */
-export function readJs(text, { jsx = false } = {}) {
+export function readJs(text, options) {
+  try {
+    return readScript(text, options);
+  } catch {
+    return null; // a shape it was not written for: not followed, and said so where that matters
+  }
+}
+
+function readScript(text, { jsx = false } = {}) {
   const src = maskedJs(text, { jsx });
   if (src == null) return null;
   const n = src.length;

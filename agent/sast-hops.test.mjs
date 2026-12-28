@@ -10,7 +10,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { sastFailures } from "./sast.mjs";
-import { mentionOf, loadTaintRules, hopEntries, hopRules, hopResults, withoutRefused } from "./sast-hops.mjs";
+import { mentionOf, loadTaintRules, hopEntries, hopRules, hopResults, patternRules, withoutRefused } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
 
 const haveSemgrep = spawnSync("semgrep", ["--version"], { env: { ...process.env, SEMGREP_ENABLE_VERSION_CHECK: "0" } }).status === 0;
@@ -374,19 +374,100 @@ scanner("helpers in many modules no pattern can name are all followed, and so ar
   const files = Object.fromEntries(modules.map((m) => [`app/${m}.py`, `import os\ndef run_${m}(x):\n    os.system("ls " + x)\n`]));
   const calls = [...modules, "plain"].map((m) => `    run_${m}(request.args["v"])\n`).join("");
   files["app/views.py"] = `import os\nfrom flask import request\ndef run_plain(x):\n    os.system("ls " + x)\n@app.route("/")\ndef view():\n${calls}`;
+  files["app/z.py"] = `import os\nfrom flask import request\nrun_plain(request.args["v"])\ndef g( { ) }:\n    x = = 3\n`; // read in part, see PARTLY
   const r = within(files, (d) => sastFailures(d));
   assert.equal(r.couldNotRun, undefined, JSON.stringify(r.couldNotRun));
+  assert.match(r.advisories.join("\n"), /could not be fully parsed.*app\/z\.py/);
   for (const m of [...modules, "plain"]) assert.match(r.failures.join("\n"), new RegExp(`via run_${m}\\(\\)`), m);
 });
 
-test("a call no pattern can spell is dropped wherever it is a sink, and nothing else is", () => {
+// What Semgrep refuses a pattern with: a name the language keeps for itself. A file it reads only in part
+// comes after that in its errors, and then it exits 0 as if nothing had been refused.
+// It passes request data to a helper, or Semgrep would not parse it in the helper pass.
+const PARTLY = {
+  php: '<?php\nplain($_GET["a"]);\nfunction g( { ) }\n$x = = 3;\n',
+  rb: 'plain(params[:a])\ndef g(\n  x = = 3\nend end )\n',
+  js: 'plain(req.query.a);\nfunction g( { ) }\nconst x = = 3;\n',
+  ts: 'plain(req.query.a);\nfunction g( { ) }\nconst x = = 3;\n',
+  cs: 'class G { void f() { plain(Request.Query["a"]); } void g( { ) } int x = = 3; }\n',
+};
+const REFUSED = {
+  php: {
+    names: ["list", "print", "isset", "plain", "other"],
+    text: (names) => `<?php\nclass A {\n${names.map((n) => `  static function ${n}($x) { system("ls " . $x); }\n`).join("")}  function go() {\n${names.map((n, i) => `    ${["$this->", "self::", "A::"][i % 3]}${n}($_GET["a"]);\n`).join("")}  }\n}\n`,
+  },
+  rb: {
+    names: ["class", "plain", "other"],
+    text: (names) => `class AController < ApplicationController\n${names.map((n) => `  def ${n}(x)\n    system("ls #{x}")\n  end\n`).join("")}  def index\n${names.map((n) => `    self.${n}(params[:a])\n`).join("")}  end\nend\n`,
+  },
+  js: {
+    names: ["class", "var", "plain", "other"],
+    text: (names) => `const { exec } = require("child_process");\nclass A {\n${names.map((n) => `  ${n}(x) { exec("ls " + x); }\n`).join("")}  go(req) {\n${names.map((n) => `    this.${n}(req.query.a);\n`).join("")}  }\n}\n`,
+  },
+  cs: {
+    names: ["async", "plain", "other"],
+    text: (names) => `using System.Diagnostics;\nusing Microsoft.AspNetCore.Mvc;\npublic class A : Controller {\n${names.map((n) => `  void ${n}(string x) { Process.Start("/bin/sh", "-c " + x); }\n`).join("")}  [HttpGet]\n  public IActionResult Go() {\n${names.map((n) => `    this.${n}(Request.Query["a"]);\n`).join("")}    return Ok();\n  }\n}\n`,
+  },
+};
+REFUSED.ts = { names: REFUSED.js.names, text: (names) => REFUSED.js.text(names).replace("(x)", "(x: string)") };
+for (const [ext, { names, text }] of Object.entries(REFUSED)) {
+  scanner(`a helper named as ${ext} code keeps for itself takes no other helper with it, beside a file read in part or not`, () => {
+    for (const partly of [false, true]) {
+      const r = within({ [`a_controller.${ext}`]: text(names), ...(partly ? { [`z.${ext}`]: PARTLY[ext] } : {}) }, (d) => sastFailures(d));
+      assert.equal(r.couldNotRun, undefined, JSON.stringify(r.couldNotRun));
+      if (partly) assert.match(r.advisories.join("\n"), new RegExp(`could not be fully parsed.*z\\.${ext}`), "the file was to be read in part");
+      for (const n of names) assert.match(r.failures.join("\n"), new RegExp(`via ${n}\\(\\)`), `${n}, partly: ${partly}`);
+    }
+  });
+}
+
+scanner("a method looked for by its name is that method, of that class", () => {
+  const files = {
+    "a.php": '<?php\nclass A {\n  static function print($x) { system("ls " . $x); }\n  static function printed($x) { echo_safe($x); }\n}\n',
+    "b.php": '<?php\nclass B { static function print($x) { return strlen($x); } }\nA::printed($_GET["a"]);\nB::print($_GET["a"]);\nprint($_GET["a"]);\nA::print($_GET["b"]);\n',
+  };
+  const r = within(files, (d) => sastFailures(d));
+  assert.deepEqual(r.failures.join("\n").match(/b\.php:\d+/g), ["b.php:6"]);
+});
+
+test("a pattern Semgrep cannot read is left out wherever it is, or looked for by name, and nothing else is", () => {
   const py = (name, more) => helper(name, { base: "python-command-injection", lang: "python", ...more });
+  const say = (...patterns) => patterns.map((p) => `Rule parse error in rule tmp.pattern-3:\n Invalid pattern for Python: Stdlib.Parsing.Parse_error\n----- pattern -----\n${p}\n----- end pattern -----\n`);
   const entries = hopEntries([py("run", { file: "/p/lambda.py" }), py("go", { file: "/p/b.py" }), py("run", { file: "/p/c.py" })], base, 1);
-  const refused = (pattern) => withoutRefused(entries, [`Rule parse error in rule tmp.hop-3:\n Invalid pattern for Python: Stdlib.Parsing.Parse_error\n----- pattern -----\n${pattern}\n----- end pattern -----\n`]);
-  const kept = refused("lambda.run($HOPARG_07, ...)");
-  assert.deepEqual(entries.filter((e) => !kept.includes(e)).map((e) => `${e.summary.file} ${e.form} ${e.next}`), ["/p/lambda.py qualified false", "/p/lambda.py qualified true"]);
-  assert.equal(refused("other.run($HOPARG_07, ...)"), null);
+  const patterns = (list) => list.map((e) => `${e.summary.file} ${e.form} ${e.next}: ${e.patterns.join(" | ")}`);
+
+  // Refused with any name after it: left out, and an entry with nothing else in it too.
+  const lambda = entries.filter((e) => e.form === "qualified" && e.summary.file === "/p/lambda.py");
+  assert.equal(lambda.length, 2);
+  const all = lambda[0].patterns;
+  const gone = withoutRefused(entries, say(...all, ...all.map((p) => p.replace(".run(", ".$HOPNAME("))));
+  assert.deepEqual(patterns(gone), patterns(entries.filter((e) => !lambda.includes(e))));
+  // One of an entry's patterns: the others stay.
+  const one = withoutRefused(entries, say("run($X, ...)"));
+  assert.equal(one.length, entries.length);
+  assert.ok(one.filter((e) => e.form === "bare" && e.summary.name === "run").every((e) => e.patterns.length === 1 && e.patterns[0] !== "run($X, ...)"));
+  // Refused for the name alone: any name, held to that one.
+  const named = withoutRefused(entries, say("lambda.run($X, ...)"));
+  const { rules } = hopRules(named);
+  const either = rules.flatMap((r) => r["pattern-sinks"]).flatMap((s) => s.patterns[0]["pattern-either"]).filter((p) => p.patterns);
+  assert.equal(either.length, 2);
+  assert.match(either[0].patterns[0].pattern, /^lambda\.\$HOPNAME\(\$HOPARG_\d+, \.\.\.\)$/);
+  assert.deepEqual(either[0].patterns[1], { "metavariable-regex": { metavariable: "$HOPNAME", regex: "^run$" } });
+
+  assert.equal(withoutRefused(entries, say("other.run($X, ...)")), null);
   assert.equal(withoutRefused(entries, ["Rule parse error in rule tmp.hop-3: something else"]), null);
+  // Asked for once each, with the way of asking by name.
+  const asked = patternRules(entries).map((r) => r.pattern);
+  assert.equal(new Set(asked).size, asked.length);
+  for (const p of [...entries.flatMap((e) => e.patterns), "lambda.$HOPNAME($X, ...)"]) assert.ok(asked.includes(p), p);
+});
+
+test("two helpers looked for by name in one class are two sinks", () => {
+  const php = (name) => helper(name, { base: "php-command-injection", lang: "php", file: "/p/a.php", cls: "A" });
+  const entries = hopEntries([php("list"), php("print")], base, 1).filter((e) => e.form === "qualified" && !e.next);
+  const quoted = entries.flatMap((e) => e.patterns).map((p) => `Rule parse error\n----- pattern -----\n${p}\n----- end pattern -----\n`);
+  const { sinks } = hopRules(withoutRefused(entries, quoted));
+  assert.deepEqual([...sinks.values()].flat().map((s) => s.map((e) => e.summary.name).join()), ["list", "print"]);
 });
 
 test("a result is read back to the helper it is for, in the order a rule for each helper gave", () => {

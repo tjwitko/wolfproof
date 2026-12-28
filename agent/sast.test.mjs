@@ -820,6 +820,13 @@ if (hop && texts.some((t) => t.includes("BREAK_HOP"))) {
   process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [{ level: "error", message: "the stand-in failed" }] }));
   process.exit(2);
 }
+// REFUSE_FIRST, or REFUSE_HOP in a helper pass: a rule is refused, with FAKE_SEMGREP_REFUSED as its error,
+// and a file parsed in part after it makes the exit status 0, or 2 with EXIT_2.
+if (texts.some((t) => t.includes(hop ? "REFUSE_HOP" : "REFUSE_FIRST"))) {
+  const part = { code: 3, level: "warn", type: ["PartialParsing", []], path: files[0], message: "Syntax error" };
+  process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [JSON.parse(process.env.FAKE_SEMGREP_REFUSED), part] }));
+  process.exit(texts.some((t) => t.includes("EXIT_2")) ? 2 : 0);
+}
 wait(files.length * Number(process.env.FAKE_SEMGREP_SLOW_MS || 0));
 // HOP_SUMMARY: in a helper pass, a helper \`wrap(c)\` that passes its parameter to \`helper\`, as the pass's
 // summary rule reports one, so that a second pass looks for calls to it.
@@ -881,7 +888,7 @@ function withFakeSemgrep(env, fn) {
   writeFileSync(path.join(bin, "semgrep"), FAKE_SEMGREP);
   chmodSync(path.join(bin, "semgrep"), 0o755);
   writeFileSync(log, "");
-  const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS };
+  const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS, FAKE_SEMGREP_REFUSED: process.env.FAKE_SEMGREP_REFUSED };
   Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_SEMGREP_LOG: log }, env);
   try {
     return fn(() => readFileSync(log, "utf8").trim().split("\n").map((l) => (l.startsWith("hop ") ? l : Number(l))));
@@ -1055,6 +1062,34 @@ test("a call stopped by a signal that is not the timeout is retried, and named b
       assert.match(r.failures[0], /: c\.py:1\./);
     })
   );
+});
+
+test("a rule semgrep refused is could-not-run, whatever its exit status, and not a rule that found nothing", () => {
+  const refusals = [
+    { level: "error", type: "Rule parse error", message: "Rule parse error in rule x" },
+    { level: "error", type: ["PatternParseError", ["x"]], message: "Pattern parse error in rule x" },
+    { level: "info", type: ["IncompatibleRule", {}], message: "Incompatible rule x" },
+    { level: "error", type: "Some error of no file", message: "Not known here" },
+  ];
+  const helper = "import os\ndef helper(cmd):\n    os.system(cmd)\n";
+  for (const refused of refusals) {
+    withFakeSemgrep({ FAKE_SEMGREP_REFUSED: JSON.stringify(refused) }, () => {
+      within({ "a.py": "x = 1\n# REFUSE_FIRST\n" }, (dir) =>
+        assert.deepEqual(sastFailures(dir).couldNotRun, [`semgrep failed: ${refused.message}; nothing was checked for injection.`])
+      );
+      within({ "lib.py": helper, "b.py": "INJECTED\nhelper(x)\n# REFUSE_HOP\n" }, (dir) => {
+        const r = sastFailures(dir);
+        assert.deepEqual(r.couldNotRun, [`semgrep failed: ${refused.message}; injection through project helpers was not checked.`]);
+        assert.match(r.failures.join("\n"), /b\.py:1/, "what the first pass found");
+      });
+    });
+  }
+  // An error about a file is that file's, as it was.
+  const own = { level: "error", type: "Fatal error", path: "a.py", message: "one file" };
+  withFakeSemgrep({ FAKE_SEMGREP_REFUSED: JSON.stringify(own) }, () => {
+    within({ "a.py": "x = 1\n# REFUSE_FIRST\n" }, (dir) => assert.equal(sastFailures(dir).couldNotRun, undefined));
+    within({ "a.py": "x = 1\n# REFUSE_FIRST EXIT_2\n" }, (dir) => assert.deepEqual(sastFailures(dir).couldNotRun, ["semgrep failed: one file; nothing was checked for injection."]));
+  });
 });
 
 test("a helper pass that fails keeps the first pass's findings and the files it left out", () => {

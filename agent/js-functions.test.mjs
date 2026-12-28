@@ -393,3 +393,13 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
   for (const text of [`${"(".repeat(size / 2)}${")".repeat(size / 2)}`, `const run = (${"{a:".repeat(size / 4)}b${"}".repeat(size / 4)}) => b;`]) assert.equal(readJs(text), null);
   assert.equal(readJs(`const run = (a) => ${"(".repeat(900)}a${")".repeat(900)};`).functions.length, 1);
 });
+
+test("a source the reader fails on is one it cannot follow, and does not end the scan", () => {
+  const text = new String("function run(a) { exec(a); }");
+  assert.equal(readJs(text).functions.length, 1);
+  text.charCodeAt = text.slice = text.replace = text[Symbol.iterator] = () => {
+    throw new RangeError("a shape nobody tried");
+  };
+  Object.defineProperty(text, "length", { value: text.length });
+  assert.equal(readJs(text), null);
+});

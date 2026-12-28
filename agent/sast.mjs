@@ -39,7 +39,7 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, patternRules, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
 import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 
@@ -171,12 +171,20 @@ function run(files, configs, timeoutMs, copies = null) {
   const named = r.status !== 0 && fatal.length ? refusedRoot(fatal[0].message || "", given) : null;
   const refused = named && files[given.indexOf(named)];
   if (refused) return { refused };
-  if (r.status !== 0 && fatal.length) {
-    const unparsable = fatal.map((e) => e.message || "").filter((m) => m.startsWith("Rule parse error"));
-    return { error: `semgrep failed: ${fatal[0].message?.slice(0, 300)}`, ...(unparsable.length ? { unparsable } : {}) };
-  }
+  // A rule Semgrep refused was not run, and its exit status does not always say so: it is that of the
+  // last error, and 0 when a file that parses only in part comes after the rule.
+  const refusedRules = (doc.errors || []).filter((e) => RULE_ERRORS.has([e.type].flat()[0])).map((e) => e.message || "");
+  if (refusedRules.length) return { error: `semgrep failed: ${refusedRules[0].slice(0, 300)}`, refusedRules };
+  const broken = fatal.find((e) => r.status !== 0 || !e.path);
+  if (broken) return { error: `semgrep failed: ${broken.message?.slice(0, 300)}` };
   return { doc };
 }
+
+// Semgrep's errors about a rule, by their `type`, which is a list where one has details.
+const RULE_ERRORS = new Set([
+  "Rule parse error", "Pattern parse error", "PatternParseError", "InvalidRuleSchemaError", "Invalid YAML", "UnknownLanguageError",
+  "Incompatible rule", "IncompatibleRule", "Missing plugin",
+]);
 
 // The files with a function Semgrep stopped following for the time it took.
 const slowFiles = (doc) => (doc.time?.fixpoint_timeouts || []).map((e) => e.location?.path).filter(Boolean);
@@ -848,11 +856,20 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       return text != null && called.test(text);
     });
     if (!targets.length) break;
-    // One Semgrep call after another over `paths`, with `perRule` helpers to a rule. A call to a helper
-    // that Semgrep cannot parse as a pattern -- one named in a way no pattern can spell -- is dropped and
-    // the pass run again without it, rather than failing the whole check over one helper. Found on NetBox,
-    // whose Django migration modules are named 0096_multi_protocol_services. Semgrep reads every rule
-    // before any file, so nothing has been scanned by then.
+    // One Semgrep call after another over `paths`, with `perRule` helpers to a rule. Where Semgrep cannot
+    // read a call to a helper as a pattern -- one named in a way no pattern can spell -- it drops the rule
+    // and every helper in it, so it is asked for all such patterns and the pass is run again without
+    // them, rather than failing the whole check over one helper. Found on NetBox, whose Django migration
+    // modules are named 0096_multi_protocol_services.
+    const refusedPatterns = () => {
+      const config = writeRules(patternRules(entries));
+      try {
+        // Of a file in no language the rules are for: they are read, and nothing is scanned.
+        return run([config.file], [config.file], limits.timeoutMs).refusedRules || [];
+      } finally {
+        config.done();
+      }
+    };
     const scan = (paths, perRule) => {
       const { rules, sinks } = hopRules(entries, perRule);
       const found = [];
@@ -864,7 +881,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
         } finally {
           config.done();
         }
-        const kept = pass.unparsable && withoutRefused(entries, pass.unparsable);
+        const kept = pass.refusedRules && withoutRefused(entries, refusedPatterns());
         if (kept) {
           entries = kept;
           return scan(paths, perRule);
