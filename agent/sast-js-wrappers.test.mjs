@@ -43,6 +43,8 @@ const HARMLESS = {
   "a package's": ['import path from "path";\n', "return path.join('a', x);"],
   "a package asked for there": ["", 'return require("path").join("a", x);'],
   "a second parameter it does not call": ["", "return (y, n) => y.slice(0, n) + x;"],
+  "a method of its own list": ["", "const all = []; all.push(x); return all.join(',');"],
+  "parts of the data": ["", "const { a } = x; return a.trim() + `${x.b}`;"],
   "names of its own": ["", "const go_RUN = (y) => y; return go_RUN(x);"],
   "a type": ["interface Out_RUN { a: string }\n", "const y: Out_RUN = { a: x }; return y;"],
   "a helper's name in a comment, a string and a key": [GO, "/* go_RUN(x) */ return { go_RUN: 'go_RUN' + x.trim() };"],
@@ -99,11 +101,28 @@ test("a function that can reach a helper in a way not followed does not overrule
   const [top, body] = REACHES["an object's method"];
   cases.push(...each(PLACES, (place, files) => [{ name: `${place} | a method elsewhere`, files: { ...files(top, arrow(body)), "o.ts": HELPER["a method"] }, want: "blocks" }]));
   cases.push(...each(PLACES, (place, files) => [{ name: `${place} | and a harmless one elsewhere`, files: { ...files(top, arrow(body)), "o.ts": HELPER["a function"], "p.ts": "export function RUN(x) { return x; }\n" }, want: "does not" }]));
-  // It is given the helper: what it calls of its own parameters, but for a method of the data.
-  const GIVEN = { "a parameter": "(x, f) => f(x)", "a parameter's method": "(x, f) => f.call(null, x)", "one in a pattern": "(x, { go }) => go(x)", "one it hands on": "(x, f) => [x].map(f)", "its arguments": "function () { return arguments[1](arguments[0]); }" };
-  const call = (what) => (what === "one in a pattern" ? "{ go: go_RUN }" : "go_RUN");
-  const pass = (files, what) => ({ ...files, "a.ts": `import { go_RUN } from "./lib_RUN";\n${files["a.ts"].replace("req.query.a", `req.query.a, ${call(what)}`)}`, ...LIB });
-  for (const place of ["in the file", "imported", "renamed", "set in the class"]) cases.push(...each(GIVEN, (what, f) => [{ name: `${place} | ${what}`, files: { ...pass(PLACES[place]("", f), what), "o.ts": HELPER["a function"] }, want: "blocks" }]));
+  // It is given the helper, beside the data or in one argument with it.
+  const [WITH, IN, ONE] = ["req.query.a, go_RUN", "req.query.a, { go: go_RUN }", "{ a: req.query.a, go: go_RUN, find: go_RUN }"];
+  const GIVEN = {
+    "a parameter": ["(x, f) => f(x)", WITH],
+    "a parameter's method": ["(x, f) => f.call(null, x)", WITH],
+    "one in a pattern": ["(x, { go }) => go(x)", IN],
+    "one it hands on": ["(x, f) => [x].map(f)", WITH],
+    "its arguments": ["function () { return arguments[1](arguments[0]); }", WITH],
+    "one of two values": ["(x, f) => { const g = x && f; g(x); }", WITH],
+    "one put in an object": ["(x, f) => { const o = { get: f }; o.get(x); }", WITH],
+    "one put in a map": ['(x, f) => { const m = new Map([["a", f]]); m.get("a")(x); }', WITH],
+    "one of an object's values": ["(x, o) => Object.values(o)[0](x)", IN],
+    "what its own function gives": ["(x, f) => { const h = () => f; h()(x); }", WITH],
+    "what its own function calls": ["(x, f) => { const h = (g) => g(x); h(f); }", WITH],
+    "one the language calls": ["(x, f) => JSON.parse(x, f)", WITH],
+    "a method of the data": ["(o) => o.go(o.a)", ONE],
+    "a method of the data with a built-in's name": ["(o) => o.find(o.a)", ONE],
+    "a part of the data": ["(o) => { const { a, go } = o; go(a); }", ONE],
+    "a part of the data it hands on": ["(o) => [o.a].map(o.go)", ONE],
+  };
+  const pass = (files, args) => ({ ...files, "a.ts": `import { go_RUN } from "./lib_RUN";\n${files["a.ts"].replace("req.query.a", args)}`, ...LIB });
+  for (const place of ["in the file", "imported", "renamed", "set in the class"]) cases.push(...each(GIVEN, (what, [f, args]) => [{ name: `${place} | ${what}`, files: { ...pass(PLACES[place]("", f), args), "o.ts": HELPER["a function"] }, want: "blocks" }]));
   assert.deepEqual(wrong(cases), []);
 });
 

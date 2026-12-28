@@ -645,7 +645,7 @@ const LANGUAGE_NAMES = new Set(
     "true false null undefined NaN Infinity Object Function Boolean Symbol Number BigInt Math Date String RegExp Array Map Set WeakMap WeakSet WeakRef " +
     "Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array BigInt64Array BigUint64Array " +
     "ArrayBuffer SharedArrayBuffer DataView Atomics JSON Promise Reflect Proxy Intl Iterator Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError " +
-    "eval isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape " +
+    "isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape " +
     "console process Buffer URL URLSearchParams TextEncoder TextDecoder AbortController AbortSignal Event EventTarget Blob File FormData Headers Request Response fetch crypto performance " +
     "setTimeout setInterval setImmediate clearTimeout clearInterval clearImmediate queueMicrotask structuredClone atob btoa __dirname __filename " +
     "document navigator location history localStorage sessionStorage alert confirm prompt requestAnimationFrame XMLHttpRequest WebSocket Node Element HTMLElement " +
@@ -821,7 +821,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const harmless = new Map();
   /**
    * Whether a function that is given the data at `index` is shown to reach no helper: it takes nothing, or it
-   * calls nothing it is given, and all it uses is its own, a package's or the language's. One that uses anything
+   * can call nothing it is given, and all it uses is its own, a package's or the language's. One that uses anything
    * else, a name its file has or something from another of the project's, can hand on what it is given in more
    * ways than are followed here, as through a second function, another name or an object's method.
    */

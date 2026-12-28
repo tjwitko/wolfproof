@@ -1417,9 +1417,10 @@ Listed so that a clean verdict is read for what it is.
   helper, a variable of it that holds something else, and one imported from an outside package the
   project depends on are not the helper, so the call is an advisory, as is `this.run(x)` where no object
   is given the function `run`. Another function of the name is not the helper either where it uses only
-  its own names, packages and what the language has, and calls no function it is given; any other can
-  pass the value on, and the call blocks if the helper is the project's only method or declaration of the
-  name. A variable or a member of `this` that is given the helper (`const run = lib.run`,
+  its own names, packages and what the language has, and cannot call a function it is given: what else it
+  takes is only read as a value or given back, and so are the parts of an object it takes apart. Any other
+  can pass the value on, and the call blocks if the helper is the project's only method or declaration of
+  the name. A variable or a member of `this` that is given the helper (`const run = lib.run`,
   `this.run = run.bind(this)`) is the helper, also where it can hold another value too
   (`let run = null; run = lib.run`, `lib.run || other`). With two `function` declarations of the name, or
   a method that the constructor or a field always replaces, the call is an advisory. What

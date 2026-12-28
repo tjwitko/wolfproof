@@ -2480,8 +2480,9 @@ imported helper is what its file exports under the name, so `export { safe as ru
 whatever function `run` the file also has. Where the class does not have `run` itself, it is what the
 class it extends has, in that file or an imported one, and a harmless function there is not the helper.
 A function counts as harmless where it takes nothing, or uses only its own names, packages and what the
-language has, and calls no function it is given. Any other can pass the value on, and does not turn a call
-that blocked before into an advisory.
+language has, and cannot call a function it is given: what else it takes is only read as a value or given
+back, and so are the parts of an object it takes apart. Any other can pass the value on, and does not turn
+a call that blocked before into an advisory.
 Where the class it extends cannot be found, a second method or declaration of the name keeps the call an
 advisory, as before. A package of the project's own, as in a workspace, is not an outside one, however
 its version is written. A helper that is called, and whose definition could not be read, is reported as
