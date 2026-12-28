@@ -2538,6 +2538,15 @@ reported as an advisory that named the wrong definition. It now names the right 
 the same file without those characters already did. **A project that passed can fail on this.**
 On the same projects it added and removed nothing.
 
+**After v1.26.0: Semgrep is stopped whole.** When a Semgrep call reached its time limit, the gate stopped
+`semgrep` but not the `semgrep-core` it had started, which went on using the processor while the gate
+tried again with fewer files. And when the gate itself was stopped by a signal that reached only the
+gate, as `kill` sends one, both went on until they were done. Now everything a Semgrep call started is
+stopped with it, and no other Semgrep on the machine is touched. Findings, exit codes and messages do not
+change. While Semgrep runs there is one more `node` process, which does the stopping. Ctrl-Z now pauses the
+gate but not a Semgrep call that is already running, which goes on until it ends or reaches its time limit;
+`fg` carries on with the same result.
+
 **After v1.26.0: more forms of the unsafe YAML and Marshal loaders block, and `unserialize` with no
 class allowed does not.** Request data now blocks when it reaches one of these:
 

@@ -26,7 +26,6 @@
 // because an inline `# nosemgrep` is a suppression the code's author writes -- the .gitleaksignore
 // defect in another form.
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
-import { spawnSync } from "child_process";
 import { isBuiltin } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -42,6 +41,7 @@ import { sastFixLine } from "./sast-fixes.mjs";
 import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, patternRules, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
 import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
+import { runGroup } from "../lib/run-group.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
 export const SAST_EXT = new Set([".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".java", ".rb", ".cs", ".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".php", ".kt"]);
@@ -133,20 +133,18 @@ function semgrepEnv() {
 // path is put back in every result and error, so nothing after this sees it.
 function run(files, configs, timeoutMs, copies = null) {
   const given = copies?.size ? files.map((f) => copies.get(f) || f) : files;
-  const r = spawnSync(
+  const r = runGroup(
     "semgrep",
     ["scan", ...configs.flatMap((c) => ["--config", c]), "--json", "--quiet", "--metrics=off", "--disable-version-check",
      "--disable-nosem", "--no-git-ignore", "--timeout", "30", "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
-    // SIGKILL, not the default SIGTERM: spawnSync waits for the child to exit after signalling it, and
-    // a wedged child that ignores SIGTERM made a timeout bound nothing once already (#5).
     // The output holds the source text of every argument a helper pass reports (sast-hops.mjs).
-    { encoding: "utf8", env: semgrepEnv(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 512 * 1024 * 1024 }
+    { env: semgrepEnv(), timeoutMs, maxBuffer: 512 * 1024 * 1024 }
   );
   // Not installed is found by running the scan, not by a `semgrep --version` first: each probe was a
   // full Python start-up, about 2.3s of CPU, and in the unit suite 51 of them were 117s of roughly 412s.
   // The scan's own JSON carries the version.
   if (r.error?.code === "ENOENT") return { missing: true };
-  // A call stopped by spawnSync's timer timed out. One stopped by a signal from anything else -- the
+  // A call stopped at the time limit timed out. One stopped by a signal from anything else -- the
   // kernel's out-of-memory killer, a crash -- did not, and is not reported as slow; it is split and
   // retried all the same, since a smaller batch may fit.
   if (r.error?.code === "ETIMEDOUT") return { stopped: "timeout" };
