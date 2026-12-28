@@ -330,6 +330,11 @@ test("what another file gets under a name, its own or passed on", () => {
   assert.deepEqual(all('export * from "./a";\nexport type * from "./b";\nexport * as c from "./c";\nexport { d } from "./d";'), ["./a", "./b"]);
   assert.deepEqual(all('module.exports = { ...require("./a"), ...b, c: require("./c") };'), ["./a"]);
   assert.deepEqual(all('module.exports = require("./a");\nexports.b = require("./b");'), ["./a"]);
+  // A function written there is given by its text, which is all there is of one with no name.
+  for (const [text, want] of [["exports.Root = (x) => go(x);", "(x) => go(x)"], ["exports.Root = function own(x) { go(x); };", "(x) { go(x); }"], ["export { B as Root };\nfunction B() {}", undefined]]) {
+    const { fn } = readJs(text).exportedAs("Root");
+    assert.equal(fn && text.slice(fn.from, fn.to), want, text);
+  }
 });
 
 test("a call is bare, through this, or through something else", () => {

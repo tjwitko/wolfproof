@@ -1019,7 +1019,7 @@ function readScript(text, { jsx = false } = {}) {
       if (wordAt(i) === "abstract") i = skip(i + 8);
       if (classAt.has(i)) return { cls: { holder: classAt.get(i), name: classBodies.get(classAt.get(i)), parent: parents.get(classAt.get(i)) } };
       const f = functionAt(i);
-      if (f) return f.own ? { local: f.own, at } : { cls: { holder: openOf.get(f.to - 1) ?? null, name: null } };
+      if (f) return { ...(f.own ? { local: f.own, at } : { cls: { holder: openOf.get(f.to - 1) ?? null, name: null } }), fn: { from: f.open, to: f.to } };
       if (/^(?:null|undefined|void\s+0)(?![\w$])/.test(src.slice(i, i + 40))) return undefined;
       const v = read(i);
       if (!v || !endsAt(v.end)) return null;
@@ -1132,7 +1132,7 @@ function readScript(text, { jsx = false } = {}) {
     /**
      * What another file gets under `name`, "default" for all a file exports: { local, member, at } for a name of
      * this one, { spec, imported, whole } for one passed on from a module, { cls } for a class with no name to
-     * ask for; null where it is given something that is not read, undefined where nothing says.
+     * ask for, with `fn`, its `from` and `to`, where a function is written there; null where it is given something that is not read, undefined where nothing says.
      */
     exportedAs: (name) => {
       passes ||= readPasses();

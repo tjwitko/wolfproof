@@ -846,30 +846,36 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   };
   const defines = (js, name) => ((js.classNamed(name) || reachable(js, name).length > 0) && js.exportsName(name)) || js.members(name).each.some((p) => p.exported && p.held.some((b) => b.type === "function"));
   /**
-   * Where that which `callFile` imports is written, followed through files that only pass it on: { file, js,
-   * name } by its name there, or { file, js, cls } for a class with none, or null where that is not told, as
-   * for `const run = promisify(shell.run)`.
+   * Where that which `file` exports under `name` is written, followed through files that only pass it on:
+   * { file, js, name, fns } by its name there, with the functions it can be, or { file, js, cls } for a class
+   * with no name, or null where that is not told, as for `const run = promisify(shell.run)`.
    */
-  const originOf = (callFile, { spec, imported, whole }, seen = new Set()) => {
-    const [file, second] = scriptsOf(callFile, spec);
-    const name = whole ? "default" : imported;
+  const originIn = (file, name, seen = new Set()) => {
     const key = JSON.stringify([file, name]);
-    const js = file && !second && !seen.has(key) && seen.size < 100 ? jsOf(file) : null;
+    const js = !seen.has(key) && seen.size < 100 ? jsOf(file) : null;
     if (!js) return null;
     seen.add(key);
     const as = js.exportedAs(name);
     if (as === null) return null;
-    if (as?.cls) return { file, js, cls: as.cls };
+    if (as?.cls || as?.fn) return { file, js, name: as.local, cls: as.cls, fns: as.fn ? [as.fn] : [] };
     if (as?.spec) return originOf(file, as, seen);
     if (as) {
       const [b, other] = js.visible(as.local, as.at);
       if (other || (as.member && !b?.whole)) return null;
       if (b?.spec) return as.member || b.type === "import" ? originOf(file, as.member ? { spec: b.spec, imported: as.member } : b, seen) : null;
-      return b?.type === "function" || js.classNamed(as.local) ? { file, js, name: as.local } : null;
+      return b?.type === "function" || js.classNamed(as.local) ? { file, js, name: as.local, fns: b?.fn ? [b.fn] : [] } : null;
     }
-    if (name !== "default" && defines(js, name)) return { file, js, name };
+    if (name !== "default" && defines(js, name)) {
+      const held = js.members(name).each.filter((p) => p.exported).flatMap((p) => p.held.map((b) => b.fn));
+      return { file, js, name, fns: [...reachable(js, name).filter((d) => d.kind === "name"), ...held.filter(Boolean)] };
+    }
     const found = name === "default" ? [] : js.passedOn().map((from) => originOf(file, { spec: from, imported: name }, seen)).filter(Boolean);
     return found.length === 1 ? found[0] : null;
+  };
+  /** The same for what `callFile` imports. */
+  const originOf = (callFile, { spec, imported, whole }, seen) => {
+    const [file, second] = scriptsOf(callFile, spec);
+    return file && !second ? originIn(file, whole ? "default" : imported, seen) : null;
   };
   /** The class that `of` extends, where it is written: { file, js, of }, or null where that is not told. */
   const parentOf = ({ file, js, of: { parent } }) => {
@@ -935,21 +941,34 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     // `beside` is what else the name is given in `file`: a function among it is not the one imported.
     const imported = ({ imported: name, spec }, file, beside) => {
       if (name !== s.name || isBuiltin(spec)) return false;
-      if (spec.startsWith(".")) return imports(file, spec, s.file) && jsOf(s.file) ? gives(s.file) : passed(spec, file, beside);
-      if (fromPackage(file, spec)) return false;
-      const homes = new Set(projectDefs(s).filter((d) => !kept.has(d)).map((d) => d.slice(0, d.lastIndexOf("|"))));
-      const named = byPath(spec, [...homes]);
-      return named.length === 1 && jsOf(named[0]) ? gives(named[0]) : passed(spec, file, beside);
-    };
-    // An import of a file that has no such function itself: the one it passes on, and where that is not told,
-    // the one the project has.
-    const passed = (spec, file, beside) => {
-      const from = originOf(file, { spec, imported: s.name });
-      if (from) return Boolean(from.name) && gives(from.file);
+      let homes = [s.file];
+      if (spec.startsWith(".")) homes = imports(file, spec, s.file) ? homes : [];
+      else if (fromPackage(file, spec)) return false;
+      else homes = byPath(spec, [...new Set(projectDefs(s).filter((d) => !kept.has(d)).map((d) => d.slice(0, d.lastIndexOf("|"))))]);
+      const home = homes.length === 1 && jsOf(homes[0]) ? homes[0] : null;
+      // What the file exports under the name comes first, which can be another function of its own or of a
+      // file it passes on. Where that is not told, it is what the file has, or the project.
+      const from = home ? originIn(home, name) : originOf(file, { spec, imported: name });
+      if (from) return from.name === name ? gives(from.file) : handsOn(from, file, beside);
+      if (home) return gives(home);
       const to = scriptsOf(file, spec);
-      const only = to.length > 0 && to.every((f) => jsOf(f) && !defines(jsOf(f), s.name));
-      const among = only ? plain(s) : [];
-      return elsewhere(file, beside, among.length ? among : undefined);
+      return elsewhere(file, beside, to.length > 0 && to.every((f) => jsOf(f) && !defines(jsOf(f), name)) ? counted() : undefined);
+    };
+    // The methods and declarations of the name, where there are any.
+    const counted = () => {
+      const all = plain(s);
+      return all.length ? all : undefined;
+    };
+    // A function exported under a name that is not its own is not the helper of that name, and can be a
+    // helper itself. Where it is one of another kind, has a helper's name in it, so that it can hand on what
+    // it is given, or is not found, the one called has to be all the project has under the name.
+    const handsOn = ({ file: home, js: there, name, cls, fns = [] }, file, beside) => {
+      const helpers = [...summaries.values()];
+      const its = helpers.filter((o) => o.file === home && o.index === s.index && fns.some((fn) => o.defOffset === fn.from));
+      if (its.some((o) => o.base === s.base)) return true;
+      const words = new Set(fns.flatMap((fn) => readText(home).slice(fn.from, fn.to).match(/[\w$]+/g)));
+      const lost = !fns.length && !cls && !there.classNamed(name);
+      return (its.length > 0 || lost || helpers.some((o) => words.has(o.name))) && elsewhere(file, beside, counted());
     };
     const isHelper = (file, beside) => (b) => (b.type === "function" ? isDone(file, b.fn) : b.type === "import" && imported(b, file, beside));
     const call = js.calleeAt(s.name, at);

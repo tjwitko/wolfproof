@@ -172,6 +172,51 @@ test("an import through a file that only passes it on is of the function that fi
   assert.deepEqual(wrong(cases), []);
 });
 
+test("an import is of what the file exports under the name, whatever else it has", { skip }, () => {
+  assert.ok(haveSemgrep, "WOLFPROOF_REQUIRE_SCANNERS is set and semgrep is not on PATH");
+  const RUN = "function RUN(x) { exec(x); }\n";
+  // What m_RUN.ts has, and i_RUN.ts where the import is of that.
+  const NOT = {
+    "another, listed": [`${EXEC}${RUN}function safe(x) { return x; }\nexport { safe as RUN };\n`],
+    "another, on exports": [`${EXEC}${RUN}const safe = (x) => x;\nexports.RUN = safe;\n`],
+    "one with no name": [`${EXEC}${RUN}exports.RUN = (x) => x;\n`],
+    "a class": [`${EXEC}${RUN}export class Safe {}\n`, 'export { Safe as RUN } from "./m_RUN";\n'],
+    "a class with no name": [`${EXEC}${RUN}exports.Safe = class {};\n`, 'export { Safe as RUN } from "./m_RUN";\n'],
+    "one with a method of its name elsewhere": [`${EXEC}export ${RUN}class Q { safe(x) { exec(x); } }\nexport function safe(x) { return x; }\n`, 'export { safe as RUN } from "./m_RUN";\n'],
+    "one that is a helper with its second parameter": [`${EXEC}${RUN}function bad(x, y) { exec(y); }\nexport { bad as RUN };\n`],
+    "another, through an index": [`${EXEC}export ${RUN}export function safe(x) { return x; }\n`, 'export { safe as RUN } from "./m_RUN";\n'],
+    "another, imported by an index": [`${EXEC}export ${RUN}export const safe = (x) => x;\n`, 'import { safe } from "./m_RUN";\nexport { safe as RUN };\n'],
+    "another, listed, through an index": [`${EXEC}${RUN}function safe(x) { return x; }\nexport { safe as RUN };\n`, 'export * from "./m_RUN";\n'],
+    "one of another file, over its own": ["export function safe(x) { return x; }\n", `${EXEC}${RUN}export { safe as RUN } from "./m_RUN";\n`],
+  };
+  const IS = {
+    "the helper, listed twice": [`${EXEC}${RUN}export { RUN, RUN as go };\n`],
+    "the helper, wrapped": [`${EXEC}${RUN}const later = promisify(RUN);\nexport { later as RUN };\n`],
+    "another helper, a method of the object": [`${EXEC}${RUN}module.exports = { RUN, bad(y) { exec(y); } };\n`, 'export { bad as RUN } from "./m_RUN";\n'],
+    "another helper, listed": [`${EXEC}${RUN}function bad(y) { exec(y); }\nexport { bad as RUN };\n`],
+    "another helper, through an index": [`${EXEC}export ${RUN}export function bad(y) { exec(y); }\n`, 'export { bad as RUN } from "./m_RUN";\n'],
+    "another helper with no name, through an index": [`${EXEC}${RUN}exports.RUN = RUN;\nexports.bad = (y) => { exec(y); };\n`, 'exports.RUN = require("./m_RUN").bad;\n'],
+    "a helper with no name, through an index": [`${EXEC}exports.RUN = (x) => { exec(x); };\n`, 'export * from "./m_RUN";\n'],
+    "a helper with a name of its own, through an index": [`${EXEC}exports.RUN = function go(x) { exec(x); };\n`, 'module.exports = require("./m_RUN");\n'],
+  };
+  // One that calls the helper or hands it on, is a helper of another kind, or is not found is not told from it.
+  const CALLS = {
+    "calls it": [`${EXEC}${RUN}function wrap(x) { RUN(x); }\nexport { wrap as RUN };\n`],
+    "another kind of helper": [`${EXEC}import { readFileSync } from "fs";\n${RUN}function read(y) { return readFileSync(y); }\nexport { read as RUN };\n`],
+    "in an object that is wrapped": [`${EXEC}${RUN}module.exports = Object.freeze({ RUN, bad: (y) => { exec(y); } });\n`, 'export { bad as RUN } from "./m_RUN";\n'],
+    "hands it on, through an index": [`${EXEC}export ${RUN}export const wrap = (x) => [x].map(RUN);\n`, 'export { wrap as RUN } from "./m_RUN";\n'],
+  };
+  const OTHERS = { nothing: "", "an arrow": "export const RUN = (x) => x;\n", "a function": "export function RUN(x) { return x; }\n", "a method": "class Q { RUN(x) { return x; } }\n" };
+  const given = (ways, want) =>
+    each(ways, (way, [m, i]) =>
+      ["./", "@/"].flatMap((at) =>
+        each(OTHERS, (other, text) => [{ name: `${way} ${at} | ${other}`, files: { "m_RUN.ts": m, ...(i && { "i_RUN.ts": i }), "o.ts": text, "a.ts": `import { RUN } from "${at}${i ? "i" : "m"}_RUN";\n${CALL}` }, want: want(other) }])
+      )
+    );
+  const alone = (other) => (other === "nothing" || other === "an arrow" ? "blocks" : "advises");
+  assert.deepEqual(wrong([...given(NOT, () => "advises|quiet"), ...given(IS, () => "blocks"), ...given(CALLS, alone)]), []);
+});
+
 test("a script whose reader fails on a question is named as not checked, and the rest is scanned", { skip }, () => {
   assert.ok(haveSemgrep, "WOLFPROOF_REQUIRE_SCANNERS is set and semgrep is not on PATH");
   // Where the import does not say, every file with the name is asked.

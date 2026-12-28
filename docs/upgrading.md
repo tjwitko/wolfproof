@@ -2475,13 +2475,15 @@ other side of `lib.run || other`. One such form was only an advisory before and 
 are advisories, are a name with two `function` declarations and a method that the constructor or a field
 always replaces, as `this.run = o.run` does. Replaced only in an `if`, or by `o.run || this.run`, it is
 still the helper. What an unrelated object has under the name, as in `state.run = false`, changes
-nothing, but another class's or object's method of that name keeps `this.run(x)` an advisory. Where the
-class does not have `run` itself, it is what the class it extends has, in that file or an imported one, and
-a harmless function there is not the helper. Where that class cannot be found, a second method or
-declaration of the name keeps the call an advisory, as before. A package of the project's own, as in a workspace, is not an outside one, however
+nothing, but another class's or object's method of that name keeps `this.run(x)` an advisory. An
+imported helper is what its file exports under the name, so `export { safe as run }` is `safe`,
+whatever function `run` the file also has. Where the class does not have `run` itself, it is what the
+class it extends has, in that file or an imported one, and a harmless function there is not the helper.
+Where that class cannot be found, a second method or declaration of the name keeps the call an
+advisory, as before. A package of the project's own, as in a workspace, is not an outside one, however
 its version is written. A helper that is called, and whose definition could not be read, is reported as
-not checked (exit 3). So is a script that wolfproof's own reader fails on: the line gives the file and the
-error, and an injection through a helper called or defined there may be only an advisory.
+not checked (exit 3). So is a script that wolfproof's own reader fails on: the line gives the file and
+the error, and an injection through a helper called or defined there may be only an advisory.
 **Some calls that were an advisory, because the project has another function of the helper's name, now
 block**, since which one is called is certain:
 - a call to a helper in the same file or an imported one, where a function of its name is declared inside
