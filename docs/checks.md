@@ -1424,7 +1424,8 @@ Listed so that a clean verdict is read for what it is.
   name in another class or object, with which `this.run(x)` is an advisory. A method the class does not
   have itself is the one of the class it `extends`, where that class can be found. A package is the project's
   own where a `package.json` in the project has that name. A helper there that is called, and whose
-  definition could not be read, is reported as not checked, and the run exits 3. A value passed by name
+  definition could not be read, is reported as not checked, and the run exits 3, as is a script that
+  wolfproof's own reader fails on. A value passed by name
   — `run_query(db, name=x)` in Python, `name = x` in Kotlin, `name: x` in C# and PHP — is followed like
   a positional one. Not followed: data that reaches a helper only through a call on an object. Some
   advisories are not injections: Semgrep assumes a function's result carries its arguments' taint, so a

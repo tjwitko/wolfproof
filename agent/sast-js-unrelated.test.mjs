@@ -85,9 +85,9 @@ test("a JavaScript helper's call blocks beside any unrelated use of its name, in
   // In a file that takes no part.
   for (const form of ["imported by an alias", "imported by an alias no file has", "a method of a class in another file"])
     for (const use of ["an arrow on an object", "another class's arrow", "an object's function"]) cases.push({ name: `${form} | ${use} | web.js`, files: beside(FORMS[form], "web.js", USES[use]) });
-  // A class that extends one not found here, where no other class has the name.
+  // A class that extends one not found here, where no other class has a method of the name.
   for (const [name, files] of Object.entries(UNKNOWN))
-    for (const use of ["a value on an object", "an arrow on an object", "a function on an object", "another class's field", "an object's function"])
+    for (const use of ["a value on an object", "an arrow on an object", "a function on an object", "another class's field", "another class's arrow", "another class's own", "another prototype's", "an object's function"])
       for (const file of ["a.js", "web.js"]) cases.push({ name: `${name} | ${use} | ${file}`, files: beside(files, file, USES[use]) });
   cases.push(
     ...Object.entries(UNKNOWN).map(([name, files]) => ({ name: `${name} | an exported arrow | web.js`, files: beside(files, "web.js", "exports.RUN = (x) => x;") })),
@@ -121,8 +121,6 @@ test("a use of the name that can be what is called keeps the call an advisory", 
     ["a method of another class in the file", "a.js", method],
     ["on a prototype", "a.js", "A.prototype.RUN = safe;", "A.prototype.RUN = RUN;\n"],
     ["a method of a class in another file", "a.js", `function A() {}\nA.prototype.RUN = safe;\n${BY_PROTOTYPE}`, `class A extends Base { ${H} }\n`],
-    ["set by a mixin", "web.js", "class Z { RUN = (x) => x; }"],
-    ["a class's method, inherited from a package", "web.js", "class Z { constructor() { this.RUN = (x) => x; } }"],
     ["set by a mixin", "web.js", "function RUN(x) { return x; }\nexports.RUN = RUN;"],
     ["imported by an alias", "lib.js", "exports.RUN = wrap(RUN);", "exports.RUN = RUN;\n"],
     ["given to an object that is not known", "a.js", `const tools = { RUN(x) { exec(x); } };\nfunction RUN(x) { return x; }`, "function RUN(x) { exec(x); }\nmixin.RUN = RUN;\n"],

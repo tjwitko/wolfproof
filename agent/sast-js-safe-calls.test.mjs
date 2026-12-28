@@ -55,7 +55,7 @@ const UNREAD = {
 
 const LIB = `${EXEC}function RUN(x) { exec(x); }\nmodule.exports = { RUN };\n`;
 const ARROW = `${EXEC}const RUN = (x) => { exec(x); };\nmodule.exports = { RUN };\n`;
-const GIVEN = 'const lib = require("./lib");\n';
+const GIVEN = 'const tools = require("./lib");\n';
 const PLACES = {
   "a file's function": { "lib.js": LIB },
   "a file's arrow": { "lib.js": ARROW },
@@ -63,8 +63,8 @@ const PLACES = {
   "a file's class field": { "lib.js": `${EXEC}class Z { RUN = (x) => { exec(x); }; }\nmodule.exports = Z;\n` },
   "another class": { a: `${EXEC}class Z { RUN(x) { exec(x); } }\n` },
   "another prototype": { a: `${EXEC}function Z() {}\nZ.prototype.RUN = function (x) { exec(x); };\n` },
-  "an object given it": { "lib.js": ARROW, a: `${GIVEN}state.RUN = lib.RUN;\n` },
-  "another class given it": { "lib.js": LIB, a: `${GIVEN}class Z { constructor() { this.RUN = lib.RUN; } }\n` },
+  "an object given it": { "lib.js": ARROW, a: `${GIVEN}state.RUN = tools.RUN;\n` },
+  "another class given it": { "lib.js": LIB, a: `${GIVEN}class Z { constructor() { this.RUN = tools.RUN; } }\n` },
   "an object beside the base": { base: `${EXEC}state.RUN = (x) => { exec(x); };\n` },
 };
 
@@ -100,12 +100,12 @@ test("a call that never reaches the helper of its name does not block, wherever 
       cases.push({ name: `${call} | ${place}`, files: { ...rest, ...put } });
     }
   // A class that is not found here has what cannot be told; an object given an arrow says nothing of it.
-  for (const from of ["mixin(Base)", "a.b.Base", "Unknown"]) cases.push({ name: `${from} | an object given it`, files: { "lib.js": ARROW, "a.js": `${GIVEN}state.RUN = lib.RUN;\n${A.replace("Base", from)}` } });
+  for (const from of ["mixin(Base)", "a.b.Base", "Unknown"]) cases.push({ name: `${from} | an object given it`, files: { "lib.js": ARROW, "a.js": `${GIVEN}state.RUN = tools.RUN;\n${A.replace("Base", from)}` } });
   for (const [name, text] of Object.entries(UNREAD))
     for (const [place, files] of Object.entries({
       "a file's arrow": { "lib.js": `${EXEC}module.exports = { RUN: (x) => { exec(x); } };\n`, "a.js": text },
       "another prototype": { "a.js": PLACES["another prototype"].a + text },
-      "an object given an arrow": { "lib.js": ARROW, "a.js": `${GIVEN}state.RUN = lib.RUN;\n${text}` },
+      "an object given an arrow": { "lib.js": ARROW, "a.js": `${GIVEN}state.RUN = tools.RUN;\n${text}` },
     }))
       cases.push({ name: `${name} | ${place}`, files });
   // Nor is a name that holds one of two classes.
@@ -133,8 +133,8 @@ test("an import by an alias names the file its path ends in, whatever another fi
     { name: "no file | an exported arrow", files: at("@/tools", OTHER["an exported arrow"]), want: "advises" },
     { name: "no file | an exported function", files: at("@/tools", OTHER["an exported function"]), want: "advises" },
     // A name that only ends the same is another file's, and two files can end in the path.
-    { name: "part of a name", files: at("@/shell", OTHER["an exported arrow"], "src/lib/my-shell.js"), want: "advises" },
-    { name: "part of a path", files: at("@/lib/shell", OTHER["an exported arrow"], "src/shell.js"), want: "advises" },
+    { name: "part of a name", files: at("@/RUN", OTHER["an exported arrow"], "src/lib/my-RUN.js"), want: "advises" },
+    { name: "part of a path", files: at("@/lib/RUN", OTHER["an exported arrow"], "src/RUN.js"), want: "advises" },
     // A package of the project's own, by its name and the path in it.
     { name: "a scoped package", files: { ...at("@acme/tools/lib/shell", OTHER["an exported arrow"], "packages/kit/lib/shell.js"), "packages/kit/package.json": '{ "name": "@acme/tools" }' }, want: "blocks" },
     { name: "a package", files: { ...at("acme-tools/lib/shell", OTHER["an exported arrow"], "tools/lib/shell.js"), "tools/package.json": '{ "name": "acme-tools" }' }, want: "blocks" },

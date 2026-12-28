@@ -166,8 +166,9 @@ export function boundNames(raw) {
  * - members(name): the functions held under a property of that name, `this.f = f` for a function `f`
  *   among them, `imports`, the bindings of the ones that are imported, and `other`, whether something
  *   that is read as neither is assigned to one.
- * - thisAt(at), classNamed(name), classExported(): a class, or a function used as one, as { holder, name,
- *   parent }: the bracket it opens with, its name, and the class it extends, { object, member, at }.
+ * - thisAt(at), classNamed(name): a class, or a function used as one, as { holder, name, parent }: the
+ *   bracket it opens with, its name, and the class it extends, { object, member, at }.
+ * - exportedAs(name), passedOn(): what another file gets under a name, and the modules passed on whole.
  * - onClass(name, class): the members of that name its objects and its prototype are given.
  * - exportsName(name): whether another file can import a function of the name.
  * - calleeAt(name, at): how the call to `name` whose arguments hold `at` is written: "bare", "this" or
@@ -267,6 +268,8 @@ function readScript(text, { jsx = false } = {}) {
   const classBodies = new Map();
   // The class each extends, by the same `{`: { object, member } for `Base` and `lib.Base`, read at `at`.
   const parents = new Map();
+  // The bracket of a class by where its `class` stands.
+  const classAt = new Map();
   const typeBodies = new Set();
   const afterHead = nextOf(/[{};=()]/g);
   // Past the type arguments at `i`, if any: `<Props, { open: boolean }>` and `<T extends X = {}>` have braces
@@ -293,6 +296,7 @@ function readScript(text, { jsx = false } = {}) {
     if (src[at] !== "{") continue;
     if (m[1] === "class") {
       classBodies.set(at, m[2] || null);
+      classAt.set(m.index, at);
       if (parent) parents.set(at, parent);
     } else typeBodies.add(at);
   }
@@ -998,21 +1002,66 @@ function readScript(text, { jsx = false } = {}) {
   // of its members is held by: a bracket for an object, a name for a prototype.
   let classesBy = null;
   const byClass = new Map();
-  let soleClass;
-  const readSoleClass = () => {
-    for (const m of src.matchAll(/(?<![\w$.])(?:(?:module\s*\.\s*)?exports\s*=(?![=>])|export\s+default(?![\w$])|export\s*=(?![=>]))\s*/g)) {
-      const at = m.index + m[0].length;
-      const word = wordAt(at);
-      if (word !== "class" && word !== "function") {
-        if (word && endsAt(at + word.length)) return readers.classNamed(word);
+  let passes = null;
+  const readPasses = () => {
+    const names = new Map();
+    const all = [];
+    // Given two things, which one another file gets is not told. `exports.run = void 0` is no value.
+    const put = (name, v) => v !== undefined && names.set(name, !names.has(name) || JSON.stringify(names.get(name)) === JSON.stringify(v) ? v : null);
+    const moduleAt = (i) => (wordAt(i) === "from" && /["']/.test(src[skip(i + 4)] || "") ? text.slice(skip(i + 4) + 1, src.indexOf(src[skip(i + 4)], skip(i + 4) + 1)) : null);
+    const what = (i) => {
+      const at = i;
+      // `export default @dec({}) abstract class {`
+      while (src[i] === "@") {
+        for (i++; i < n && (IDENT.test(src[i]) || src[i] === "."); ) i++;
+        i = skip(src[skip(i)] === "(" ? close.get(skip(i)) + 1 : i);
+      }
+      if (wordAt(i) === "abstract") i = skip(i + 8);
+      if (classAt.has(i)) return { cls: { holder: classAt.get(i), name: classBodies.get(classAt.get(i)), parent: parents.get(classAt.get(i)) } };
+      const f = functionAt(i);
+      if (f) return f.own ? { local: f.own, at } : { cls: { holder: openOf.get(f.to - 1) ?? null, name: null } };
+      if (/^(?:null|undefined|void\s+0)(?![\w$])/.test(src.slice(i, i + 40))) return undefined;
+      const v = read(i);
+      if (!v || !endsAt(v.end)) return null;
+      return v.spec ? { spec: v.spec, imported: v.member || "default", whole: !v.member } : { local: v.object, member: v.member, at };
+    };
+    for (const m of src.matchAll(/(?<![\w$.])export\s+(?:type\s+)?(?=[*{]|default(?![\w$]))/g)) {
+      let i = m.index + m[0].length;
+      if (src[i] === "*") {
+        i = skip(i + 1);
+        const as = wordAt(i) === "as" ? wordAt(skip(i + 2)) : "";
+        const spec = moduleAt(as ? skip(skip(i + 2) + as.length) : i);
+        if (spec && as) put(as, { spec, imported: "default", whole: true });
+        else if (spec) all.push(spec);
+      } else if (src[i] === "{") {
+        const spec = moduleAt(skip(close.get(i) + 1));
+        for (const part of src.slice(i + 1, close.get(i)).split(",")) {
+          const p = new RegExp(`^\\s*(?:type\\s+)?(${NAME})(?:\\s+as\\s+(${NAME}))?\\s*$`).exec(part);
+          if (p) put(p[2] || p[1], spec ? { spec, imported: p[1], whole: p[1] === "default" } : { local: p[1], at: i });
+        }
+      } else put("default", what(skip(i + 7)));
+    }
+    // `module.exports = Base`, `exports.Root = Base`, TypeScript's `export = Base`, and the names of an object.
+    for (const m of src.matchAll(/(?<![\w$.])(?:(?:module\s*\.\s*)?exports\s*(?:\.\s*([\w$]+)\s*)?|export\s*)=(?![=>])\s*/g)) {
+      const i = skip(pastChain(m.index + m[0].length));
+      if (m[1] || src[i] !== "{") {
+        const v = what(i);
+        put(m[1] || "default", v);
+        // `module.exports = require("./run")` is that module, with every name it has.
+        if (!m[1] && v?.whole) all.push(v.spec);
         continue;
       }
-      const holder = word === "class" ? afterHead(at) : -1;
-      if (classBodies.has(holder)) return { holder, name: classBodies.get(holder), parent: parents.get(holder) };
-      const f = functionAt(at);
-      if (f) return { holder: openOf.get(f.to - 1), name: f.own };
+      for (const [a, b] of splitTop(src.slice(i + 1, close.get(i)))) {
+        const p = skip(i + 1 + a);
+        const key = wordAt(p);
+        const end = skip(p + key.length);
+        const v = src.startsWith("...", p) ? read(skip(p + 3)) : null;
+        if (v?.spec && !v.member) all.push(v.spec);
+        else if (key && end >= i + 1 + b) put(key, { local: key, at: p });
+        else if (key && src[end] === ":") put(key, what(skip(end + 1)));
+      }
     }
-    return null;
+    return { names, all };
   };
   const importable = new Map();
   /** What the script has from `a` to `b` without the functions that open there: their names stay. */
@@ -1080,8 +1129,17 @@ function readScript(text, { jsx = false } = {}) {
       }
       return classesBy.get(name) || null;
     },
-    /** The class that is all a file exports: `module.exports = Base`, `export default class {`. */
-    classExported: () => (soleClass === undefined ? (soleClass = readSoleClass()) : soleClass),
+    /**
+     * What another file gets under `name`, "default" for all a file exports: { local, member, at } for a name of
+     * this one, { spec, imported, whole } for one passed on from a module, { cls } for a class with no name to
+     * ask for; null where it is given something that is not read, undefined where nothing says.
+     */
+    exportedAs: (name) => {
+      passes ||= readPasses();
+      return passes.names.get(name);
+    },
+    /** The modules everything of which is passed on, as by `export * from "./run"`. */
+    passedOn: () => (passes ||= readPasses()).all,
     /** What `each` of members(name) has on such a class: `set`, on its objects, and `proto`, on its prototype. */
     onClass: (name, { holder, name: own }) => {
       if (!byClass.has(name)) {
@@ -1101,13 +1159,20 @@ function readScript(text, { jsx = false } = {}) {
       if (importable.has(name)) return importable.get(name);
       if (!exported) {
         const parts = [];
-        const read = new Set();
+        // What was read, by the function around it: `exports.a = exports.b = ... = f` is one stretch.
+        const read = new Map();
+        inOrder ||= [...extents.values()].sort((f, g) => f.open - g.open);
+        const inside = [];
+        let k = 0;
         for (const { index } of src.matchAll(/(?<![\w$])(?:exports|export)(?![\w$])/g)) {
+          for (; k < inOrder.length && inOrder[k].open <= index; k++) inside.push(inOrder[k]);
+          while (inside.length && inside.at(-1).to <= index) inside.pop();
+          const fn = inside.at(-1);
+          if (index < read.get(fn)) continue;
           const o = enclosing(index);
-          if (read.has(o)) continue;
-          if (o >= 0) read.add(o);
           let end = o >= 0 ? close.get(o) : expressionEnd(index);
           while (o < 0 && src[end] === ",") end = expressionEnd(end + 1);
+          read.set(fn, end);
           parts.push(outsideFunctions(o >= 0 ? o : index, end + 1));
         }
         exported = parts.join("\n");

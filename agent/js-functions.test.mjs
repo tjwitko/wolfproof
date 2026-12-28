@@ -302,13 +302,34 @@ test("a class is known by its bracket, with the class it extends", () => {
 });
 
 test("what a file exports: its class, and whether a name can be imported from it", () => {
-  const cls = (text) => readJs(text).classExported()?.name;
+  const cls = (text) => (({ cls, local } = {}) => (cls ? cls.name : local))(readJs(text).exportedAs("default") || undefined);
   for (const text of ["class B {}\nmodule.exports = B;", "class B {}\nmodule.exports = exports = B;", "class B {}\nexport default B;", "class B {}\nexport = B;", "export default class B extends C {}", "module.exports = class B {};", "export default function B() {}"]) assert.equal(cls(text), "B", text);
   for (const text of ["class B {}", "class B {}\nmodule.exports = { B };", "class B {}\nmodule.exports = new B();", "class B {}\nexports.B = B;"]) assert.equal(cls(text), undefined, text);
   const run = (text) => readJs(`const run = (x) => x;\n${text}`).exportsName("run");
   for (const text of ["export { run };", "export { run as go, other };", "module.exports = { go, run };", "export default wrap(run);", "exports.a = 1,\n  exports.run = run;", "Object.assign(exports, { run });", "export default run;"]) assert.equal(run(text), true, text);
   // A function that is exported and calls it does not export it.
   for (const text of ["", "export const go = () => run(1);", "export default function go(s) { return run(s); }", "module.exports = { go: () => run(1), at(x) { run(x); } };", "export const go = () => { const f = () => 1; run(2); };", "exports.runs = 1;"]) assert.equal(run(text), false, text);
+});
+
+test("what another file gets under a name, its own or passed on", () => {
+  const as = (text, name = "Root") => {
+    const v = readJs(text).exportedAs(name);
+    return v && (v.cls ? ["class", v.cls.name ?? null] : v.spec ? [v.spec, v.whole ? "*" : v.imported] : [v.local, ...(v.member ? [v.member] : [])]);
+  };
+  for (const text of ["module.exports = { Root: B };", "module.exports = { a, Root: B, ...c };", "module.exports.Root = B;", "exports.Root = void 0;\nexports.Root = B;", "export { a, B as Root };", "exports.Root = exports.Other = B;", "exports.Root = B.bind(this);"]) assert.deepEqual(as(text), ["B"], text);
+  assert.deepEqual(as("module.exports = { Root };"), ["Root"]);
+  assert.deepEqual(as("module.exports = { Root: lib.B };"), ["lib", "B"]);
+  for (const text of ['export { B as Root } from "./b";', 'module.exports = { Root: require("./b").B };', 'exports.Root = require("./b").B;']) assert.deepEqual(as(text), ["./b", "B"], text);
+  for (const text of ['export { default as Root } from "./b";', 'export * as Root from "./b";', 'module.exports = { Root: require("./b") };']) assert.deepEqual(as(text), ["./b", "*"], text);
+  // Something not read, or two things; and nothing at all.
+  for (const text of ["module.exports = { Root: wrap(B) };", "exports.Root = new B();", "exports.Root = B;\nexports.Root = C;", "exports.Root = B.bind(null, 1);"]) assert.equal(as(text), null, text);
+  for (const text of ["", "export class Root {}", 'export * from "./b";', "exports.Root = undefined;"]) assert.equal(as(text), undefined, text);
+  for (const text of ["export default abstract class B extends C {}", "export default @dec({ a: 1 }) @a.b class B {}", "export default @dec() abstract class B {}", "export default class B<T extends { a: 1 }> {}"]) assert.deepEqual(as(text, "default"), ["class", "B"], text);
+  assert.deepEqual(as("export default abstract class {}", "default"), ["class", null]);
+  const all = (text) => readJs(text).passedOn();
+  assert.deepEqual(all('export * from "./a";\nexport type * from "./b";\nexport * as c from "./c";\nexport { d } from "./d";'), ["./a", "./b"]);
+  assert.deepEqual(all('module.exports = { ...require("./a"), ...b, c: require("./c") };'), ["./a"]);
+  assert.deepEqual(all('module.exports = require("./a");\nexports.b = require("./b");'), ["./a"]);
 });
 
 test("a call is bare, through this, or through something else", () => {
@@ -457,11 +478,15 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
         js.members("run");
         js.onClass("run", js.thisAt(index));
         js.exportsName("run");
-        js.classExported();
+        js.exportedAs("run");
+        js.passedOn();
       }
     });
   }
   time("what a file exports, in one block", `(() => {\n${"exports.a = () => 1;\n".repeat(size / 21)}})();`, (t) => readJs(t).exportsName("run"));
+  // One statement that names `exports` again and again is read once.
+  time("what a file exports, in one statement", `const run = (x) => x;\n${"exports.a = ".repeat(size / 12)}void 0;`, (t) => assert.equal(readJs(t).exportsName("run"), false));
+  time("what a file passes on", 'export * from "./a";\n'.repeat(size / 21), (t) => readJs(t).exportedAs("run"));
   assert.deepEqual(Object.entries(all).filter(([, ms]) => ms > 15_000), []);
   // Brackets past any depth a source has are not followed.
   for (const text of [`${"(".repeat(size / 2)}${")".repeat(size / 2)}`, `const run = (${"{a:".repeat(size / 4)}b${"}".repeat(size / 4)}) => b;`]) assert.equal(readJs(text), null);
