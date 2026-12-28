@@ -166,6 +166,10 @@ export function boundNames(raw) {
  * - members(name): the functions held under a property of that name, `this.f = f` for a function `f`
  *   among them, `imports`, the bindings of the ones that are imported, and `other`, whether something
  *   that is read as neither is assigned to one.
+ * - thisAt(at), classNamed(name), classExported(): a class, or a function used as one, as { holder, name,
+ *   parent }: the bracket it opens with, its name, and the class it extends, { object, member, at }.
+ * - onClass(name, class): the members of that name its objects and its prototype are given.
+ * - exportsName(name): whether another file can import a function of the name.
  * - calleeAt(name, at): how the call to `name` whose arguments hold `at` is written: "bare", "this" or
  *   "receiver", with the offset of the name.
  * - declares(at): whether the name at `at`, with a `(` after it, is a member's own declaration: a method of
@@ -261,14 +265,36 @@ function readScript(text, { jsx = false } = {}) {
 
   // `{` that opens a class, an interface or a type: found once, by its keyword.
   const classBodies = new Map();
+  // The class each extends, by the same `{`: { object, member } for `Base` and `lib.Base`, read at `at`.
+  const parents = new Map();
   const typeBodies = new Set();
   const afterHead = nextOf(/[{};=()]/g);
+  // Past the type arguments at `i`, if any: `<Props, { open: boolean }>` and `<T extends X = {}>` have braces
+  // and an `extends` that are not the class's.
+  const pastTypes = (i) => {
+    i = skip(i);
+    const end = src[i] === "<" ? afterGenerics(i) : i;
+    return end < n ? end : i;
+  };
   for (const m of src.matchAll(new RegExp(`(?<![\\w$.])(class|interface)(?:\\s+(?!extends\\b|implements\\b)(${NAME}))?`, "g"))) {
-    let at = afterHead(m.index + m[0].length);
+    let i = pastTypes(m.index + m[0].length);
+    let parent = null;
+    if (wordAt(i) === "extends") {
+      const start = (i = skip(i + 7));
+      while (i < n && (IDENT.test(src[i]) || src[i] === ".")) i++;
+      const [object, member = null, more] = src.slice(start, i).split(".");
+      i = pastTypes(i);
+      // One that is called, or read from something longer, is not known by a name.
+      const named = object && !more && (src[i] === "{" || wordAt(i) === "implements");
+      parent = named ? { object, member, at: m.index } : { object: null };
+    }
+    let at = afterHead(i);
     if (src[at] === "(") at = afterHead(close.get(at) + 1);
     if (src[at] !== "{") continue;
-    if (m[1] === "class") classBodies.set(at, m[2] || null);
-    else typeBodies.add(at);
+    if (m[1] === "class") {
+      classBodies.set(at, m[2] || null);
+      if (parent) parents.set(at, parent);
+    } else typeBodies.add(at);
   }
   for (const m of src.matchAll(new RegExp(`(?<![\\w$.])type\\s+${NAME}`, "g"))) {
     const p = skip(m.index + m[0].length);
@@ -966,6 +992,41 @@ function readScript(text, { jsx = false } = {}) {
     }
     return s.given;
   };
+  let exported = null;
+  let inOrder = null;
+  // By name, the one class or function that has it, or null for two; and by a property's name, what `each`
+  // of its members is held by: a bracket for an object, a name for a prototype.
+  let classesBy = null;
+  const byClass = new Map();
+  let soleClass;
+  const readSoleClass = () => {
+    for (const m of src.matchAll(/(?<![\w$.])(?:(?:module\s*\.\s*)?exports\s*=(?![=>])|export\s+default(?![\w$])|export\s*=(?![=>]))\s*/g)) {
+      const at = m.index + m[0].length;
+      const word = wordAt(at);
+      if (word !== "class" && word !== "function") {
+        if (word && endsAt(at + word.length)) return readers.classNamed(word);
+        continue;
+      }
+      const holder = word === "class" ? afterHead(at) : -1;
+      if (classBodies.has(holder)) return { holder, name: classBodies.get(holder), parent: parents.get(holder) };
+      const f = functionAt(at);
+      if (f) return { holder: openOf.get(f.to - 1), name: f.own };
+    }
+    return null;
+  };
+  const importable = new Map();
+  /** What the script has from `a` to `b` without the functions that open there: their names stay. */
+  const outsideFunctions = (a, b) => {
+    let out = "";
+    inOrder ||= [...extents.values()].sort((f, g) => f.open - g.open);
+    for (let k = firstAt(inOrder, (f) => f.open >= a); k < inOrder.length && inOrder[k].open < b; k++) {
+      const { open, to } = inOrder[k];
+      if (open < a) continue;
+      out += `${src.slice(a, open)} `;
+      a = to;
+    }
+    return out + src.slice(a, Math.max(a, b));
+  };
   const readers = {
     functions,
     visible: (name, at) => {
@@ -992,7 +1053,7 @@ function readScript(text, { jsx = false } = {}) {
         const { holder, proto, exported, always } = placed(p);
         // `this.run = o.run || this.run`, and in a class that extends another `if (o.run) this.run = o.run`:
         // the method it has can still be the one called.
-        const kept = p.self || (!always && holder >= 0 && /(?<![\w$.])class(?![\w$])[^;{}]*\sextends\s[^;{}]*$/.test(src.slice(Math.max(0, holder - 300), holder)));
+        const kept = p.self || (!always && parents.has(holder));
         if (!kept || bs.some(isKnown)) each.push({ holder, proto, exported, always: always && !p.self, method: false, held: bs });
       }
       each = [...new Map(each.map((p) => [JSON.stringify([p.holder, p.proto, p.exported, p.method, p.always, p.held.map(identity)]), p])).values()];
@@ -1002,14 +1063,57 @@ function readScript(text, { jsx = false } = {}) {
       return held.get(name);
     },
     /**
-     * What `each` of members(name) has for the object that is `this` at `at`: { set }, what the class, the
-     * object or the function has, and { proto }, what is on its prototype.
+     * The class, or the function used as one, whose object is `this` at `at`, and the one a name is: { holder,
+     * name, parent }, its bracket, its name, and what it extends, or null where that is not told.
      */
-    ofThis: (name, at) => {
-      const { each } = readers.members(name);
+    thisAt: (at) => {
       const { holder, proto } = setAt(at);
-      const set = each.filter((p) => (holder !== null && holder >= 0 ? p.holder === holder : proto && p.proto === proto && p.holder !== null));
-      return { set, proto: proto ? each.filter((p) => p.holder === null && p.proto === proto) : [] };
+      if (holder !== null && holder >= 0) return { holder, name: classBodies.get(holder) || proto, parent: parents.get(holder) };
+      return readers.classNamed(proto) || { holder: null, name: proto };
+    },
+    classNamed: (name) => {
+      if (!classesBy) {
+        classesBy = new Map();
+        const add = (own, holder) => classesBy.set(own, classesBy.has(own) ? null : { holder, name: own, parent: parents.get(holder) });
+        for (const [holder, own] of classBodies) if (own) add(own, holder);
+        for (const f of functions) if (f.kind === "name") add(f.name, openOf.get(f.to - 1));
+      }
+      return classesBy.get(name) || null;
+    },
+    /** The class that is all a file exports: `module.exports = Base`, `export default class {`. */
+    classExported: () => (soleClass === undefined ? (soleClass = readSoleClass()) : soleClass),
+    /** What `each` of members(name) has on such a class: `set`, on its objects, and `proto`, on its prototype. */
+    onClass: (name, { holder, name: own }) => {
+      if (!byClass.has(name)) {
+        const of = new Map();
+        for (const p of readers.members(name).each) {
+          const key = p.holder ?? p.proto;
+          if (!of.has(key)) of.set(key, []);
+          of.get(key).push(p);
+        }
+        byClass.set(name, of);
+      }
+      const of = byClass.get(name);
+      return { set: (holder !== null && of.get(holder)) || [], proto: (own && of.get(own)) || [] };
+    },
+    /** Whether a function of the file under `name` can be what another file imports: not where one it exports only calls it. */
+    exportsName: (name) => {
+      if (importable.has(name)) return importable.get(name);
+      if (!exported) {
+        const parts = [];
+        const read = new Set();
+        for (const { index } of src.matchAll(/(?<![\w$])(?:exports|export)(?![\w$])/g)) {
+          const o = enclosing(index);
+          if (read.has(o)) continue;
+          if (o >= 0) read.add(o);
+          let end = o >= 0 ? close.get(o) : expressionEnd(index);
+          while (o < 0 && src[end] === ",") end = expressionEnd(end + 1);
+          parts.push(outsideFunctions(o >= 0 ? o : index, end + 1));
+        }
+        exported = parts.join("\n");
+      }
+      importable.set(name, new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`).test(exported));
+      return importable.get(name);
     },
     /** Whether a function's parameters open at `at`. */
     opensParams: (at) => starts.has(at),

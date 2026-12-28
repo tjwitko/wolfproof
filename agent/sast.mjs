@@ -681,8 +681,13 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const summarisedAt = (s) =>
     new Set([...summaries.values()].filter((o) => o.base === s.base && o.name === s.name && o.index === s.index).map((o) => `${o.file}|${o.defOffset}`));
   const defsInProject = new Map();
-  // Functions an object is given under a name, as `state.run = () => {}`, and no file exports so.
-  const heldOnly = new Set();
+  // Of those, by what else can mean them. `loose` are what an object is given, as `state.run = () => {}`,
+  // `onClass` what a class's objects are, as `this.run = () => {}`, and `kept` an arrow or a function
+  // expression its file does not export. `written` are the methods and the `function` declarations.
+  const loose = new Set();
+  const onClass = new Set();
+  const kept = new Set();
+  const written = new Set();
   const projectDefs = (s) => {
     const k = `${s.lang}|${s.name}`;
     if (!defsInProject.has(k)) {
@@ -695,7 +700,12 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
         const js = jsOf(f);
         // In a script a function is told by where its parameters open: two names can hold one.
         for (const at of js ? reachable(js, s.name).map((d) => d.from) : definitionsIn(text, s.name).map((d) => d.offset)) defs.push(`${f}|${at}`);
-        if (js) for (const d of js.functions) if (d.name === s.name && d.kind === "member" && !d.where?.exported) heldOnly.add(`${f}|${d.from}`);
+        for (const d of js ? reachable(js, s.name) : []) {
+          const key = `${f}|${d.from}`;
+          if (d.kind === "method" || d.declared) written.add(key);
+          else if (d.kind === "name") !js.exportsName(s.name) && kept.add(key);
+          else if (!d.where?.exported) (d.ofClass || d.where?.on !== undefined || d.where?.proto ? onClass : loose).add(key);
+        }
       }
       defsInProject.set(k, [...new Set(defs)]);
     }
@@ -750,16 +760,29 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     }
     return false;
   };
-  // The definitions a name with no other clue can mean. What some object holds under it is no other one.
-  const couldBe = (s, done) => projectDefs(s).filter((d) => done.has(d) || !heldOnly.has(d));
+  // The definitions a name with no other clue can mean.
+  const couldBe = (s, done) => projectDefs(s).filter((d) => done.has(d) || !(loose.has(d) || kept.has(d) || onClass.has(d)));
   const once = (s, done) => {
     const all = couldBe(s, done);
     return all.length === 1 && done.has(all[0]);
   };
+  const stem = (p) => p.replace(/\.[cm]?[jt]sx?$/, "");
+  /** Of `among`, the files whose path an import that is not relative ends in, past its alias: `@/lib/run`. */
+  const byPath = (spec, among) => {
+    const parts = stem(spec).split("/");
+    const tails = [stem(spec).replace(/^[@~#]/, "").split("/")];
+    if (isOwnPackage(parts.slice(0, 2).join("/"))) tails.push(parts.slice(2));
+    else if (/^[@~#]/.test(spec) || isOwnPackage(parts[0])) tails.push(parts.slice(1));
+    for (const tail of tails) {
+      const end = `/${tail.filter(Boolean).join("/")}`;
+      const named = end === "/" ? [] : among.filter((f) => [end, `${end}/index`].some((e) => `/${stem(rel(f))}`.endsWith(e)));
+      if (named.length) return named;
+    }
+    return [];
+  };
   /** Whether the relative import `spec` in `callFile` names `file`. */
   const imports = (callFile, spec, file) => {
     const target = path.resolve(path.dirname(callFile), spec);
-    const stem = (p) => p.replace(/\.[cm]?[jt]sx?$/, "");
     return [stem(target), path.join(target, "index")].includes(stem(file));
   };
   // `this.run(x)` in a file where nothing is held under `run` can be a method another file has. It is a
@@ -771,6 +794,40 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     if (new RegExp(`[{,]\\s*${name}\\s*[,}]|(?<![\\w$])${name}\\s*:\\s*${name}(?![\\w$])`).test(text)) return true;
     return callFile !== s.file && [...text.matchAll(/["'](\.[^"'\n]*)["']/g)].some(([, spec]) => imports(callFile, spec, s.file));
   };
+  // The one script an import names, or null: not a package's, and not where two could be meant.
+  const scriptsBySpec = new Map();
+  const scriptOf = (callFile, spec) => {
+    const key = JSON.stringify([callFile, spec]);
+    if (!scriptsBySpec.has(key)) {
+      const all = files.filter((f) => JS_LANGS.has(LANG_OF_EXT[path.extname(f)]));
+      const named = isBuiltin(spec) ? [] : spec.startsWith(".") ? all.filter((f) => imports(callFile, spec, f)) : fromPackage(callFile, spec) ? [] : byPath(spec, all);
+      scriptsBySpec.set(key, named.length === 1 ? named[0] : null);
+    }
+    return scriptsBySpec.get(key);
+  };
+  /** The class that `of` extends, where it is written: { file, js, of }, or null where that is not told. */
+  const parentOf = ({ file, js, of: { parent } }) => {
+    if (!parent?.object) return null;
+    const [given, second] = js.visible(parent.object, parent.at);
+    if (second) return null;
+    if (!given?.spec) {
+      const of = parent.member ? null : js.classNamed(parent.object);
+      return of && { file, js, of };
+    }
+    const home = scriptOf(file, given.spec);
+    const there = home && jsOf(home);
+    const name = parent.member || (given.whole ? null : given.imported);
+    const of = there && (name && name !== "default" ? there.classNamed(name) : there.classExported());
+    return of && { file: home, js: there, of };
+  };
+  /** What `this.name` is at `at`: what the nearest class up from the call's has under it, or null. */
+  const heldAt = (name, file, js, at) => {
+    for (let c = { file, js, of: js.thisAt(at) }, up = 0; c && up < 10; c = parentOf(c), up++) {
+      const { set, proto } = c.js.onClass(name, c.of);
+      if (set.length || proto.length) return { file: c.file, set, proto };
+    }
+    return null;
+  };
   // What a call means in JavaScript and TypeScript, where the name is a binding like any other: the
   // nearest scope that has it decides, and it counts only when that is the summarised function itself,
   // or an import of it. A parameter, a value or a second definition of the name is something else.
@@ -780,47 +837,65 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     // A name that can hold one of several values is the helper where any of them is: request data can
     // reach it. Of two declarations only the last counts, and which is not told apart.
     const canBe = (held, is) => (held.filter((b) => b.fn?.declared).length > 1 ? held.every(is) : held.some(is));
-    // A class's method is not what a bare name in another file is.
-    const elsewhere = (beside = []) => {
-      const others = couldBe(s, done).filter((d) => !beside.some((b) => b.fn && d === `${callFile}|${b.fn.from}`));
+    // Where the import does not say which: the one definition it could mean. A class's method is not what a
+    // bare name in another file is.
+    const elsewhere = (file, beside = []) => {
+      const others = couldBe(s, done).filter((d) => !beside.some((b) => b.fn && d === `${file}|${b.fn.from}`));
       return !s.ofClass && others.length === 1 && done.has(others[0]);
     };
-    // `beside` is what else the name is given: a function among it is not the one imported.
-    const imported = ({ imported: name, spec }, beside) => {
-      if (name !== s.name || isBuiltin(spec)) return false;
-      if (!spec.startsWith(".")) return !fromPackage(callFile, spec) && elsewhere(beside);
-      const there = imports(callFile, spec, s.file) ? jsOf(s.file) : null;
-      if (!there) return elsewhere(beside);
+    // What a file gives under the name: what it exports so, else its own function, else an object's.
+    const gives = (home) => {
+      const there = jsOf(home);
       const own = reachable(there, s.name);
-      const is = (b) => Boolean(b.fn) && isDone(s.file, b.fn);
+      const is = (b) => Boolean(b.fn) && isDone(home, b.fn);
       // With a method of the name that is not the helper, which one is meant is not told apart.
       if (own.some((fn) => fn.kind === "method" && !is({ fn }))) return false;
-      // What the file exports under the name, else its own function, else what an object of its has.
       const out = there.members(s.name).each.filter((p) => p.exported);
       if (out.length) return out.some((p) => canBe(p.held, is));
       const names = own.filter((fn) => fn.kind === "name").map((fn) => ({ fn }));
       return names.length ? canBe(names, is) : own.some((fn) => is({ fn }));
     };
-    const isHelper = (beside) => (b) => (b.type === "function" ? isDone(callFile, b.fn) : b.type === "import" && imported(b, beside));
+    // `beside` is what else the name is given in `file`: a function among it is not the one imported.
+    const imported = ({ imported: name, spec }, file, beside) => {
+      if (name !== s.name || isBuiltin(spec)) return false;
+      if (spec.startsWith(".")) return imports(file, spec, s.file) && jsOf(s.file) ? gives(s.file) : elsewhere(file, beside);
+      if (fromPackage(file, spec)) return false;
+      const homes = new Set(projectDefs(s).filter((d) => !loose.has(d) && !onClass.has(d) && !kept.has(d)).map((d) => d.slice(0, d.lastIndexOf("|"))));
+      const named = byPath(spec, [...homes]);
+      return named.length === 1 && jsOf(named[0]) ? gives(named[0]) : elsewhere(file, beside);
+    };
+    const isHelper = (file, beside) => (b) => (b.type === "function" ? isDone(file, b.fn) : b.type === "import" && imported(b, file, beside));
     const call = js.calleeAt(s.name, at);
     if (!call || call.form === "receiver") return false;
     if (call.form === "this") {
-      // Given more than once to one object, it can be any of them, but not a method that what is set on
-      // the object always replaces. What another object has under the name says nothing, unless it is a
-      // method: a class's can be the one inherited, and which is called is not known.
       const { each } = js.members(s.name);
-      const is = (p) => canBe(p.held, isHelper(each.flatMap((q) => q.held)));
-      if (each.some((p) => p.method && !is(p))) return false;
-      const { set, proto } = js.ofThis(s.name, call.at);
-      if (set.length && proto.length) return [...set, ...proto].every(is);
-      if (proto.length) return proto.some(is);
-      if (set.length) return set.some((p) => !p.method && is(p)) || (set.some((p) => p.method) && !set.some((p) => !p.method && p.always));
-      if (each.some(is)) return true;
-      return (!s.bare || onAnObject(s, callFile)) && once(s, done);
+      const isIn = (file, all) => (p) => canBe(p.held, isHelper(file, all.flatMap((q) => q.held)));
+      // With another class's or object's method of the name, which one is called is not told apart.
+      if (each.some((p) => p.method && !isIn(callFile, each)(p))) return false;
+      const found = heldAt(s.name, callFile, js, call.at);
+      if (found) {
+        const { file, set, proto } = found;
+        const is = isIn(file, [...set, ...proto]);
+        if (file !== callFile && projectDefs(s).some((d) => written.has(d) && !done.has(d))) return false;
+        if (set.length && proto.length) return [...set, ...proto].every(is);
+        if (proto.length) return proto.some(is);
+        // Given more than once, it can be any of them, but not a method that what is set always replaces.
+        return set.some((p) => !p.method && is(p)) || (set.some((p) => p.method) && !set.some((p) => !p.method && p.always));
+      }
+      // Nothing found gives the object one. It can be a method or a declaration that it gets in a way not read
+      // here, as by `util.inherits` or a mixin, and not an arrow or a function of some other object. In a class
+      // that extends one not found, it can be what any class's objects are given.
+      const { parent } = js.thisAt(call.at);
+      const all = projectDefs(s).filter((d) => done.has(d) || written.has(d) || (parent && onClass.has(d)));
+      if (!all.some((d) => done.has(d) && written.has(d))) return false;
+      const onObject = each.some((p) => p.holder === null && isIn(callFile, each)(p));
+      if (s.bare && !onObject && !onAnObject(s, callFile)) return false;
+      const here = callFile === s.file ? all.filter((d) => d.startsWith(`${s.file}|`)) : [];
+      return here.length ? here.every((d) => done.has(d)) : all.length === 1 && done.has(all[0]);
     }
     const seen = js.visible(s.name, call.at);
-    if (!seen.length) return elsewhere();
-    return canBe(seen, isHelper(seen));
+    if (!seen.length) return elsewhere(callFile);
+    return canBe(seen, isHelper(callFile, seen));
   };
   const resolves = (s, form, callFile, at) => {
     if (form === "receiver") return false;
@@ -983,9 +1058,9 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     };
     // A name or a property given several values can be the helper where any of them can.
     if (own) {
-      const { set, proto } = js.ofThis(name, index);
-      const its = [...set, ...proto].flatMap((p) => p.held);
-      return !its.some((b) => b.type === "function") || its.some((b) => b.type === "import" && fromHelper(b));
+      const found = heldAt(name, f, js, index);
+      const its = found ? [...found.set, ...found.proto].flatMap((p) => p.held) : [];
+      return !its.some((b) => b.type === "function") || its.some((b) => b.type === "import" && (found.file !== f || fromHelper(b)));
     }
     const seen = js.visible(name, index);
     return seen.length ? seen.some(fromHelper) : !Object.hasOwn(globalThis, name);

@@ -272,6 +272,45 @@ test("a property's functions, and whether anything else is held under its name",
   for (const text of ["this.run = lib.run;", "this.run = lib.run.bind(lib)\ngo()", 'this.run = require("./lib").run;', 'this.run = require("./lib");', "class A { run = lib.run; }"]) assert.deepEqual(got(`const lib = require("./lib");\n${text}`), [["./lib", "run"]], text);
 });
 
+test("a class is known by its bracket, with the class it extends", () => {
+  const at = (text) => {
+    const { holder, name, parent } = readJs(text).thisAt(text.indexOf("this."));
+    return [holder === null ? null : text.slice(holder, holder + 3), name || null, parent && [parent.object, parent.member].filter(Boolean).join(".")];
+  };
+  const body = "{ h() { this.run(1); } }";
+  for (const [head, name, parent] of [
+    ["class A", "A", undefined],
+    ["class A extends Base", "A", "Base"],
+    ["class A extends lib.Base", "A", "lib.Base"],
+    ["class A extends Base implements I, J", "A", "Base"],
+    ["class A extends Component<Props, { open: boolean }>", "A", "Component"],
+    ["class A<T extends Foo<U>> extends Base<T>", "A", "Base"],
+    ["class A<T extends Foo>", "A", undefined],
+    ["class A<T = {}> extends Base", "A", "Base"],
+    ["const B = class extends Base", null, "Base"],
+    // Called, or read from something longer: not told.
+    ["class A extends mixin(Base)", "A", ""],
+    ["class A extends mixin(Base)<T>", "A", ""],
+    ["class A extends a.b.Base", "A", ""],
+    ["class A extends (Base)", "A", ""],
+  ])
+    assert.deepEqual(at(`${head} ${body}`), ["{ h", name, parent], head);
+  assert.deepEqual(at("function A() {}\nA.prototype.h = function () { this.run(1); };"), ["{}\n", "A", undefined]);
+  assert.deepEqual(at("A.prototype.h = function () { this.run(1); };"), [null, "A", undefined]);
+  // Two of a name are not told apart.
+  assert.equal(readJs("class A {}\nclass A extends B {}").classNamed("A"), null);
+});
+
+test("what a file exports: its class, and whether a name can be imported from it", () => {
+  const cls = (text) => readJs(text).classExported()?.name;
+  for (const text of ["class B {}\nmodule.exports = B;", "class B {}\nmodule.exports = exports = B;", "class B {}\nexport default B;", "class B {}\nexport = B;", "export default class B extends C {}", "module.exports = class B {};", "export default function B() {}"]) assert.equal(cls(text), "B", text);
+  for (const text of ["class B {}", "class B {}\nmodule.exports = { B };", "class B {}\nmodule.exports = new B();", "class B {}\nexports.B = B;"]) assert.equal(cls(text), undefined, text);
+  const run = (text) => readJs(`const run = (x) => x;\n${text}`).exportsName("run");
+  for (const text of ["export { run };", "export { run as go, other };", "module.exports = { go, run };", "export default wrap(run);", "exports.a = 1,\n  exports.run = run;", "Object.assign(exports, { run });", "export default run;"]) assert.equal(run(text), true, text);
+  // A function that is exported and calls it does not export it.
+  for (const text of ["", "export const go = () => run(1);", "export default function go(s) { return run(s); }", "module.exports = { go: () => run(1), at(x) { run(x); } };", "export const go = () => { const f = () => 1; run(2); };", "exports.runs = 1;"]) assert.equal(run(text), false, text);
+});
+
 test("a call is bare, through this, or through something else", () => {
   const form = (text) => readJs(text).calleeAt("run", text.indexOf("ARG"))?.form;
   for (const [text, want] of [
@@ -407,7 +446,7 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
   ])
     time(head + unit.slice(0, 40), head + unit.repeat(size / unit.length) + tail, (t) => readJs(t));
   for (const unit of ["run<", "run<a;", "run<a>", "run(", "run<a>(", ">("]) time(`calls: ${unit}`, unit.repeat(size / unit.length), (t) => callsOf(t, "run"));
-  for (const [unit, type] of [["function h(run) { run(a); }\n", "param"], ["run = 1; run(a);\n", "value"], ["exports.run = run; this.run(a);\n", undefined], ["run = lib.run; this.run = lib.run; run(a);\n", "value"], ["class A { constructor() { this.run = run || this.run; }\nh() { this.run(a); } }\n", undefined]]) {
+  for (const [unit, type] of [["function h(run) { run(a); }\n", "param"], ["run = 1; run(a);\n", "value"], ["exports.run = run; this.run(a);\n", undefined], ["run = lib.run; this.run = lib.run; run(a);\n", "value"], ["class A { constructor() { this.run = run || this.run; }\nh() { this.run(a); } }\n", undefined], ["class A<T extends B<C>> extends D<T> { run = () => 1; h() { this.run(a); } }\nexport const go = () => run(1);\n", undefined]]) {
     const text = unit.repeat((3 * size) / unit.length);
     const js = readJs(text);
     time(`what each call means: ${unit}`, text, () => {
@@ -416,9 +455,13 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
         js.visible("run", text.length);
         js.calleeAt("run", open + 1);
         js.members("run");
+        js.onClass("run", js.thisAt(index));
+        js.exportsName("run");
+        js.classExported();
       }
     });
   }
+  time("what a file exports, in one block", `(() => {\n${"exports.a = () => 1;\n".repeat(size / 21)}})();`, (t) => readJs(t).exportsName("run"));
   assert.deepEqual(Object.entries(all).filter(([, ms]) => ms > 15_000), []);
   // Brackets past any depth a source has are not followed.
   for (const text of [`${"(".repeat(size / 2)}${")".repeat(size / 2)}`, `const run = (${"{a:".repeat(size / 4)}b${"}".repeat(size / 4)}) => b;`]) assert.equal(readJs(text), null);

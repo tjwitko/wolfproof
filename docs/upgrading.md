@@ -2475,10 +2475,22 @@ other side of `lib.run || other`. One such form was only an advisory before and 
 are advisories, are a name with two `function` declarations and a method that the constructor or a field
 always replaces, as `this.run = o.run` does. Replaced only in an `if`, or by `o.run || this.run`, it is
 still the helper. What an unrelated object has under the name, as in `state.run = false`, changes
-nothing, but another class's or object's method of that name keeps `this.run(x)` an advisory. A package
-of the project's own, as in a workspace, is not an outside one, however its version is written. A helper
-imported from the file that defines it blocks when another file has a function of the same name. A
-helper that is called, and whose definition could not be read, is reported as not checked (exit 3).
+nothing, but another class's or object's method of that name keeps `this.run(x)` an advisory. Where the
+class does not have `run` itself, it is what the class it extends has, in that file or an imported one;
+a harmless function there is not the helper, and a class that cannot be found leaves an advisory where
+two could be meant. A package of the project's own, as in a workspace, is not an outside one, however
+its version is written. A helper that is called, and whose definition could not be read, is reported as
+not checked (exit 3).
+**Some calls that were an advisory, because the project has another function of the helper's name, now
+block**, since which one is called is certain:
+- a call to a helper in the same file or an imported one, where a function of its name is declared inside
+  another function;
+- a bare call to a helper, where the calling file also has a method of its name;
+- a bare call to an imported helper, where a third file has a method or a function of its name;
+- `this.run(x)` where `run` is set on `this` to a helper of another file, and a third file has a method or
+  a function of its name;
+- a helper imported by a path alias, as `@/lib/shell`, `~/lib/shell` or `lib/shell`, where the path ends
+  in that of a file that defines the name, `lib/shell.ts`, whatever other files define.
 A helper whose name or module is a word the language keeps for itself is now followed: a PHP method
 `list` or `print`, a JavaScript method `class`, a function in a Python file `lambda.py`. A call to one
 could be an advisory or go unreported, and several of them ended the helper check with exit 3. A

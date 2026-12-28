@@ -291,6 +291,7 @@ scanner("a helper whose definition could not be read is named as not checked, an
     "a package's": { "package.json": '{"dependencies":{"lodash":"4"}}', "b.js": `import { RUN } from "lodash";\n${CALL}` },
     "a built-in module's": { "b.js": `import { RUN } from "node:fs";\n${CALL}` },
     "the class's own": { "b.js": "class A { RUN(x) { return x; } b(req) { return this.RUN(req.query.a); } }\n" },
+    "the class's it extends": { "base.js": "class Base { RUN = (x) => x; }\nmodule.exports = Base;\n", "b.js": 'const Base = require("./base");\nclass B extends Base { b(req) { return this.RUN(req.query.a); } }\n' },
     "a signature": { "b.ts": ts },
     "a function with no name, exported": { "a.js": `${ESM}export default (x) => exec(x);\n`, "b.js": `import RUN from "./a";\n${CALL}` },
     "an operator that is written like a call": { "a.js": `${HEAD}${odd}const o = { delete: (x) => exec(x) };\ndelete (o.b);\n` },
@@ -315,13 +316,14 @@ scanner("a helper whose definition could not be read is named as not checked, an
     "required after a placeholder": { "b.js": `let RUN = () => {};\nif (process.env.X) RUN = require("./a").RUN;\n${CALL}` },
     "as a parameter's default": { "b.js": `const lib = require("./a");\nmodule.exports = (app, RUN = lib.RUN) => {\n${CALL}};\n` },
     "set on this after a placeholder": { "b.js": `class B { constructor() { this.RUN = () => {}; this.RUN = require("./a").RUN; }\nb(req) { return this.RUN(req.query.a); } }\n` },
+    "set on this after a placeholder, in the class it extends": { "base.js": 'class Base { constructor() { this.RUN = () => {}; this.RUN = require("./a").RUN; } }\nmodule.exports = Base;\n', "b.js": 'const Base = require("./base");\nclass B extends Base { b(req) { return this.RUN(req.query.a); } }\n' },
     "handed on by another file": { "index.js": 'export * from "./a";\n', "b.js": `import { RUN } from "./index";\n${CALL}` },
     "as a script's global": { "b.js": CALL },
     "in a class's field": { "b.js": "class A { v = RUN(q); }\n" },
     "where the caller could not be read either": { "b.js": `${odd}${CALL}` },
   };
   // The line names ten files at most.
-  for (const some of [Object.entries(its).slice(0, 9), Object.entries(its).slice(9)])
+  for (const some of [Object.entries(its).slice(0, 10), Object.entries(its).slice(10)])
     scan([withLib(Object.fromEntries(some))], (r, cases) => {
       const [line, ...rest] = r.couldNotRun;
       assert.deepEqual(rest, []);

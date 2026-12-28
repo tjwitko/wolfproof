@@ -1409,7 +1409,8 @@ Listed so that a clean verdict is read for what it is.
   advisories. Measured per language: in Go a call into another package (`store.Find(x)`) is an
   advisory, as is a method call; in JavaScript and TypeScript a helper called through its module
   object (`db.findUser(x)`) is an advisory, and the same helper imported and called bare blocks when
-  the import names the file that defines it, or the project defines that name once; in C and C++ only
+  the import names the file that defines it, by a relative path or an alias that ends in the file's own
+  (`@/lib/shell` for `lib/shell.ts`), or the project defines that name once; in C and C++ only
   bare calls are followed. In JavaScript and TypeScript the helper can be a declaration, an arrow
   function or function expression under a name, or a function set on `this`, `exports` or an object,
   and the name means what the nearest scope says. A parameter of the same name whose default is not the
@@ -1420,7 +1421,8 @@ Listed so that a clean verdict is read for what it is.
   value too (`let run = null; run = lib.run`, `lib.run || other`). With two `function` declarations of
   the name, or a method that the constructor or a field always replaces, the call is an advisory. What
   an unrelated object has under the name (`state.run = false`) changes nothing, except a method of that
-  name in another class or object, with which `this.run(x)` is an advisory. A package is the project's
+  name in another class or object, with which `this.run(x)` is an advisory. A method the class does not
+  have itself is the one of the class it `extends`, where that class can be found. A package is the project's
   own where a `package.json` in the project has that name. A helper there that is called, and whose
   definition could not be read, is reported as not checked, and the run exits 3. A value passed by name
   — `run_query(db, name=x)` in Python, `name = x` in Kotlin, `name: x` in C# and PHP — is followed like
