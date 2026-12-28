@@ -171,6 +171,7 @@ export function boundNames(raw) {
  * - exportedAs(name), passedOn(): what another file gets under a name, and the modules passed on whole.
  * - onClass(name, class): the members of that name its objects and its prototype are given.
  * - exportsName(name): whether another file can import a function of the name.
+ * - usedIn({ from, to }): what that stretch reads by a name it does not bind itself, as { name, held, spec }.
  * - calleeAt(name, at): how the call to `name` whose arguments hold `at` is written: "bare", "this" or
  *   "receiver", with the offset of the name.
  * - declares(at): whether the name at `at`, with a `(` after it, is a member's own declaration: a method of
@@ -1076,6 +1077,15 @@ function readScript(text, { jsx = false } = {}) {
     }
     return out + src.slice(a, Math.max(a, b));
   };
+  let ofTypes = null;
+  /** The names a script has for types, its own and those `import type` gives it, which nothing calls. */
+  const typeNames = () => {
+    if (!ofTypes) {
+      ofTypes = new Set([...src.matchAll(new RegExp(`(?<![\\w$.])(?:interface|type)[ \\t]+(${NAME})`, "g"))].map((m) => m[1]));
+      for (const m of src.matchAll(/(?<![\w$.])import\s+type\s*\{([^{}]*)\}/g)) for (const part of m[1].split(",")) ofTypes.add(part.trim().split(/\s+/).at(-1));
+    }
+    return ofTypes;
+  };
   const readers = {
     functions,
     visible: (name, at) => {
@@ -1179,6 +1189,36 @@ function readScript(text, { jsx = false } = {}) {
       }
       importable.set(name, new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`).test(exported));
       return importable.get(name);
+    },
+    /**
+     * The names a function's text reads that are not its own, as { name, held, spec }: the bindings the file has
+     * for one, none for a global, and for `require` and `import` the module, null where that is not told. Not a
+     * property's name, after a `.` or before the `:` of an object.
+     */
+    usedIn: ({ from, to }) => {
+      const used = [];
+      for (const m of src.slice(from, to).matchAll(new RegExp(`(?<![\\w$\\u0080-\\uffff])${NAME}`, "g"))) {
+        const at = from + m.index;
+        const name = m[0];
+        const p = back(at - 1);
+        if (isKeyword(name) && name !== "import" && name !== "super") continue;
+        // A template's `${`, and a regular expression's flags.
+        if ((name === "$" && src[at + 1] === "{") || (src[at - 1] === "/" && /^[dgimsuvy]+$/.test(name) && src[skip(at + name.length)] !== "(")) continue;
+        if (src[p] === "#" || (src[p] === "." && src[p - 1] !== ".")) continue;
+        if ("{,".includes(src[p] || " ") && src[enclosing(at)] === "{" && src[skip(at + name.length)] === ":") continue;
+        const held = readers.visible(name, at);
+        if (typeNames().has(name) && held.every((b) => b.type === "import")) continue;
+        if (held.some((b) => b.from >= from && b.to <= to) || held.some((b) => b.fn?.from === from)) continue;
+        if (name !== "require" && name !== "import") used.push({ name, held });
+        else {
+          const call = /^\w+\s*\(\s*(["'`])/.exec(src.slice(at, at + 200));
+          const open = at + (call?.[0].length || 0);
+          used.push({ name, held, spec: call ? text.slice(open, src.indexOf(call[1], open)) : null });
+        }
+      }
+      // A component is a function too, and its tag is blank in `src`.
+      if (jsx) for (const [, name] of text.slice(from, to).matchAll(/<([A-Z_$][\w$]*)/g)) used.push({ name, held: readers.visible(name, from) });
+      return used;
     },
     /** Whether a function's parameters open at `at`. */
     opensParams: (at) => starts.has(at),

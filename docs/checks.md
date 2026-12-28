@@ -1416,10 +1416,13 @@ Listed so that a clean verdict is read for what it is.
   and the name means what the nearest scope says. A parameter of the same name whose default is not the
   helper, a variable of it that holds something else, and one imported from an outside package the
   project depends on are not the helper, so the call is an advisory, as is `this.run(x)` where no object
-  is given the function `run`. A variable or a member of `this` that is given the helper
-  (`const run = lib.run`, `this.run = run.bind(this)`) is the helper, also where it can hold another
-  value too (`let run = null; run = lib.run`, `lib.run || other`). With two `function` declarations of
-  the name, or a method that the constructor or a field always replaces, the call is an advisory. What
+  is given the function `run`. Another function of the name is not the helper either where it uses only
+  its own names, packages and what the language has; where it uses anything else the project has, it can
+  pass the value on, and the call blocks if the helper is the project's only method or declaration of the
+  name. A variable or a member of `this` that is given the helper (`const run = lib.run`,
+  `this.run = run.bind(this)`) is the helper, also where it can hold another value too
+  (`let run = null; run = lib.run`, `lib.run || other`). With two `function` declarations of the name, or
+  a method that the constructor or a field always replaces, the call is an advisory. What
   an unrelated object has under the name (`state.run = false`) changes nothing, except a method of that
   name in another class or object, with which `this.run(x)` is an advisory. A method the class does not
   have itself is the one of the class it `extends`, where that class can be found. A package is the project's

@@ -337,6 +337,32 @@ test("what another file gets under a name, its own or passed on", () => {
   }
 });
 
+test("what a function uses that is not its own", () => {
+  const used = (text, options) => {
+    const js = readJs(text, options);
+    return js.usedIn(js.functions.find((f) => f.name === "run")).map((u) => u.name + (u.spec === undefined ? "" : ` ${u.spec}`));
+  };
+  for (const [text, want] of [
+    ["const run = (x) => go(x);", ["go"]],
+    ["const run = (x, f = go) => f(x);", ["go"]],
+    ["const run = (x) => [x].map(lib.go);", ["lib"]],
+    ["const run = (x) => ({ ...a, b, [c]: d, e: 1 });", ["a", "b", "c", "d"]],
+    ["const run = (x) => `go ${go(x)}`;", ["go"]],
+    ["const run = (x) => (x ? go : x.go);", ["go"]],
+    ["const run = (x) => { this.go(x); };", ["this"]],
+    ["namespace N { export function go(x) { return x; } }\nconst run = (x) => N.go(x);", ["N"]],
+    ['const run = (x) => { const { go } = require("./lib"); go(x); };', ["require ./lib"]],
+    ['const run = (x) => import("./lib").then((m) => m.go(x));', ["import ./lib"]],
+    ["const run = (x) => require(name).go(x);", ["require null", "name"]],
+    // Its own: parameters, what it declares, itself, and what is no name of a value.
+    ["const run = function me(x) { const go = (y) => y; try { go(x); } catch (e) { e.go; } for (const a of x) me(a) || run(a); };", ["of"]],
+    ["const run = (x) => { /* go(x) */ return x.go('go', /go/gi, { go: x }); };", []],
+    ["interface A {}\ntype B = string;\nimport type { C } from './c';\nimport { type D } from './d';\nconst run = (x: A, y: B, z: C): D => x;", []],
+  ])
+    assert.deepEqual(used(text), want, text);
+  assert.deepEqual(used("const run = (x) => <Go a={b}>go</Go>;", { jsx: true }), ["b", "Go"]);
+});
+
 test("a call is bare, through this, or through something else", () => {
   const form = (text) => readJs(text).calleeAt("run", text.indexOf("ARG"))?.form;
   for (const [text, want] of [
@@ -491,6 +517,10 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
   time("what a file exports, in one block", `(() => {\n${"exports.a = () => 1;\n".repeat(size / 21)}})();`, (t) => readJs(t).exportsName("run"));
   // One statement that names `exports` again and again is read once.
   time("what a file exports, in one statement", `const run = (x) => x;\n${"exports.a = ".repeat(size / 12)}void 0;`, (t) => assert.equal(readJs(t).exportsName("run"), false));
+  time("what a function uses", `const run = (x) => {\n${"go(x, /a/g);\n".repeat(size / 13)}};\n`, (t) => {
+    const js = readJs(t);
+    js.usedIn(js.functions[0]);
+  });
   time("what a file passes on", 'export * from "./a";\n'.repeat(size / 21), (t) => readJs(t).exportedAs("run"));
   assert.deepEqual(Object.entries(all).filter(([, ms]) => ms > 15_000), []);
   // Brackets past any depth a source has are not followed.

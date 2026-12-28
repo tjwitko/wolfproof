@@ -638,6 +638,22 @@ function identify(projectDir, findings) {
   }).map((f) => ({ ...f, where: f.via ? `${f.at} (via ${f.via})` : f.at }));
 }
 
+// What a script can use with no declaration of its own, and is no function of the project's: JavaScript's, Node's
+// and a browser's, and the types TypeScript has. Not `this`, `exports` or `window`, which can hold any function.
+const LANGUAGE_NAMES = new Set(
+  (
+    "true false null undefined NaN Infinity arguments Object Function Boolean Symbol Number BigInt Math Date String RegExp Array Map Set WeakMap WeakSet WeakRef " +
+    "Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array BigInt64Array BigUint64Array " +
+    "ArrayBuffer SharedArrayBuffer DataView Atomics JSON Promise Reflect Proxy Intl Iterator Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError " +
+    "eval isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape " +
+    "console process Buffer URL URLSearchParams TextEncoder TextDecoder AbortController AbortSignal Event EventTarget Blob File FormData Headers Request Response fetch crypto performance " +
+    "setTimeout setInterval setImmediate clearTimeout clearInterval clearImmediate queueMicrotask structuredClone atob btoa __dirname __filename " +
+    "document navigator location history localStorage sessionStorage alert confirm prompt requestAnimationFrame XMLHttpRequest WebSocket Node Element HTMLElement " +
+    "abstract any as asserts async await bigint boolean break constructor continue debugger from get infer is keyof let never number object of out override private protected public readonly satisfies set static string symbol unique unknown yield " +
+    "Partial Required Readonly Record Pick Omit Exclude Extract NonNullable Parameters ConstructorParameters ReturnType InstanceType Awaited PromiseLike ArrayLike Iterable AsyncIterable AsyncIterator Generator AsyncGenerator ReadonlyArray ReadonlyMap ReadonlySet NodeJS JSX"
+  ).split(" ")
+);
+
 /** A script's reader failed on a question about it, with the error it failed with. */
 class Unread extends Error {
   constructor(file, cause) {
@@ -802,6 +818,23 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const couldBe = (s, done) => projectDefs(s).filter((d) => done.has(d) || !kept.has(d));
   // Where what a name means is not found, only a method or a declaration is one it can mean, or makes a second.
   const plain = (s) => projectDefs(s).filter((d) => written.has(d));
+  const harmless = new Map();
+  /**
+   * Whether a function is shown to reach no helper: it takes nothing, or all it uses is its own, a package's or
+   * the language's. One that uses anything else, a name its file has or something from another of the project's,
+   * can hand on what it is given in more ways than are followed here, as through a second function, another
+   * name or an object's method.
+   */
+  const isHarmless = (file, fn) => {
+    const key = `${file}|${fn.from}`;
+    if (!harmless.has(key)) {
+      const isOwn = (spec) => spec === null || spec.startsWith(".") || (!isBuiltin(spec) && !fromPackage(file, spec));
+      const used = jsOf(file).usedIn(fn);
+      const isElse = ({ name, held, spec }) => (spec !== undefined ? !isOwn(spec) : held.length ? held.every((b) => b.spec && !isOwn(b.spec)) : LANGUAGE_NAMES.has(name));
+      harmless.set(key, (fn.params?.length === 0 && !used.some(({ name }) => name === "arguments")) || used.every(isElse));
+    }
+    return harmless.get(key);
+  };
   const once = (s, done) => {
     const all = couldBe(s, done);
     return all.length === 1 && done.has(all[0]);
@@ -949,7 +982,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       // What the file exports under the name comes first, which can be another function of its own or of a
       // file it passes on. Where that is not told, it is what the file has, or the project.
       const from = home ? originIn(home, name) : originOf(file, { spec, imported: name });
-      if (from) return from.name === name ? gives(from.file) : handsOn(from, file, beside);
+      if (from) return from.name === name ? gives(from.file) || unsure(from.file, from.fns.map(asHeld)) : handsOn(from, file, beside);
       if (home) return gives(home);
       const to = scriptsOf(file, spec);
       return elsewhere(file, beside, to.length > 0 && to.every((f) => jsOf(f) && !defines(jsOf(f), name)) ? counted() : undefined);
@@ -959,6 +992,15 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       const all = plain(s);
       return all.length ? all : undefined;
     };
+    // What v1.26.0 went by: the project's only one, or each its file has where the call is in it.
+    const byCount = () => {
+      const all = plain(s);
+      const here = callFile === s.file ? all.filter((d) => d.startsWith(`${s.file}|`)) : [];
+      return here.length ? here.every((d) => done.has(d)) : all.length === 1 && done.has(all[0]);
+    };
+    const asHeld = (fn) => ({ type: "function", fn });
+    // A function that is no known helper is not taken to be harmless unless that is shown.
+    const unsure = (home, held) => byCount() && held.some((b) => b.type === "function" && !isHarmless(home, b.fn));
     // A function exported under a name that is not its own is not the helper of that name, and can be a
     // helper itself. Where it is one of another kind, has a helper's name in it, so that it can hand on what
     // it is given, or is not found, the one called has to be all the project has under the name.
@@ -966,9 +1008,9 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       const helpers = [...summaries.values()];
       const its = helpers.filter((o) => o.file === home && o.index === s.index && fns.some((fn) => o.defOffset === fn.from));
       if (its.some((o) => o.base === s.base)) return true;
-      const words = new Set(fns.flatMap((fn) => readText(home).slice(fn.from, fn.to).match(/[\w$]+/g)));
+      const words = new Set(fns.filter((fn) => !isHarmless(home, fn)).flatMap((fn) => readText(home).slice(fn.from, fn.to).match(/[\w$]+/g)));
       const lost = !fns.length && !cls && !there.classNamed(name);
-      return (its.length > 0 || lost || helpers.some((o) => words.has(o.name))) && elsewhere(file, beside, counted());
+      return ((its.length > 0 || lost || helpers.some((o) => words.has(o.name))) && elsewhere(file, beside, counted())) || unsure(home, fns.map(asHeld));
     };
     const isHelper = (file, beside) => (b) => (b.type === "function" ? isDone(file, b.fn) : b.type === "import" && imported(b, file, beside));
     const call = js.calleeAt(s.name, at);
@@ -981,26 +1023,28 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       const found = heldAt(s.name, callFile, js, call.at);
       if (found) {
         const { file, set, proto } = found;
-        const is = isIn(file, [...set, ...proto]);
-        if (file !== callFile && projectDefs(s).some((d) => written.has(d) && !done.has(d))) return false;
-        if (set.length && proto.length) return [...set, ...proto].every(is);
-        if (proto.length) return proto.some(is);
-        // Given more than once, it can be any of them, but not a method that what is set always replaces.
-        return set.some((p) => !p.method && is(p)) || (set.some((p) => p.method) && !set.some((p) => !p.method && p.always));
+        const all = [...set, ...proto];
+        const is = isIn(file, all);
+        const isOne = () => {
+          if (file !== callFile && projectDefs(s).some((d) => written.has(d) && !done.has(d))) return false;
+          if (set.length && proto.length) return all.every(is);
+          if (proto.length) return proto.some(is);
+          // Given more than once, it can be any of them, but not a method that what is set always replaces.
+          return set.some((p) => !p.method && is(p)) || (set.some((p) => p.method) && !set.some((p) => !p.method && p.always));
+        };
+        return isOne() || unsure(file, all.flatMap((p) => p.held));
       }
       // Nothing found gives the object one. It can be a method or a declaration that it gets in a way not read
       // here, as by `util.inherits` or a mixin, and not an arrow or a function of some other object.
-      const all = plain(s);
       // One that is not a method is on an object here, or in a class that extends one, in any file.
       const onObject = () => each.some((p) => p.holder === null && isIn(callFile, each)(p)) || onAnObject(s, callFile);
       const inherited = () => Boolean(js.thisAt(call.at).parent) && givenIn(s, isIn).some((f) => f !== callFile);
       if (s.bare && !onObject() && !inherited()) return false;
-      const here = callFile === s.file ? all.filter((d) => d.startsWith(`${s.file}|`)) : [];
-      return here.length ? here.every((d) => done.has(d)) : all.length === 1 && done.has(all[0]);
+      return byCount();
     }
     const seen = js.visible(s.name, call.at);
     if (!seen.length) return elsewhere(callFile);
-    return canBe(seen, isHelper(callFile, seen));
+    return canBe(seen, isHelper(callFile, seen)) || unsure(callFile, seen);
   };
   const resolves = (s, form, callFile, at) => {
     if (form === "receiver") return false;
