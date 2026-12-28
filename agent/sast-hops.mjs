@@ -210,15 +210,23 @@ function locate(text, name, param, sinkOffset) {
 
 const squeeze = (s) => s.replace(/\s+/g, "");
 
-/** The function in `js` (js-functions.mjs) that a summary names: the innermost around its sink. */
+/**
+ * The function in `js` (js-functions.mjs) that a summary names: the innermost around its sink. The sink can
+ * be outside it, where the parameter is kept in a variable that another function reads: then it is the only
+ * function with that name and parameter, or null when there are two.
+ */
 function locateJs(js, name, param, sinkOffset) {
   let best = null;
+  const outside = [];
   for (const f of js.functions) {
-    if (f.name !== name || sinkOffset < f.from || sinkOffset >= f.to) continue;
+    if (f.name !== name) continue;
     const index = f.params.findIndex((p) => (/^[{[]/.test(param) ? squeeze(p).startsWith(squeeze(param)) : boundNames(p).some((b) => b.name === param)));
-    if (index >= 0 && (!best || f.to - f.from <= best.to - best.from)) best = { ...f, offset: f.from, index, shift: 0 };
+    if (index < 0) continue;
+    const found = { ...f, offset: f.from, index, shift: 0 };
+    if (sinkOffset < f.from || sinkOffset >= f.to) outside.push(found);
+    else if (!best || f.to - f.from <= best.to - best.from) best = found;
   }
-  return best;
+  return best || (new Set(outside.map((f) => f.from)).size === 1 ? outside[0] : null);
 }
 
 // ---------------------------------------------------------------------------------------------

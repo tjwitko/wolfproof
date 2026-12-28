@@ -2475,7 +2475,8 @@ another file has a function of the same name. A helper that is called, and whose
 read, is reported as not checked (exit 3).
 A helper whose name or module is a word the language keeps for itself is now followed: a PHP method
 `list` or `print`, a JavaScript method `class`, a function in a Python file `lambda.py`. A call to one
-could be an advisory or go unreported, and several of them ended the helper check with exit 3.
+could be an advisory or go unreported, and several of them ended the helper check with exit 3. So is a
+JavaScript or TypeScript helper that keeps its parameter in a variable another function passes on.
 Measured on 40 pinned projects, with the two changes below: no advisory became a blocking finding, and
 no blocking finding was added or lost. The only new advisories, two, come from the next change. The
 scans take longer in projects with many scripts, since more helpers are followed. Timed back to back on

@@ -421,6 +421,26 @@ for (const [ext, { names, text }] of Object.entries(REFUSED)) {
   });
 }
 
+scanner("a helper whose parameter reaches the shell in another function, through a variable they share, is followed", () => {
+  const app = (more = "") => `const { exec } = require("child_process");
+function setup(app) {
+  let kept = "";
+  const flush = () => { exec("ls " + kept); };
+  const keep = (dir) => { kept = dir; flush(); };
+  app.get("/a", (req, res) => { keep(req.query.dir); });
+}
+${more}`;
+  const read = (text) => within({ "app.js": text }, (d) => sastFailures(d));
+  const one = read(app());
+  assert.equal(one.couldNotRun, undefined, JSON.stringify(one.couldNotRun));
+  assert.match(one.failures.join("\n"), /app\.js:6 \(via keep\(\) at app\.js:5\)/);
+  // Another with that name and another parameter is not the one.
+  assert.match(read(app("function keep(name) { return name; }\n")).failures.join("\n") + "", /via keep\(\) at app\.js:5/);
+  // Two with that name and parameter: which one Semgrep means is not known, and that is said.
+  const two = read(app("function other() { const keep = (dir) => dir.length; return keep; }\n"));
+  assert.match(two.couldNotRun.join("\n"), /definition could not be read.*: keep in app\.js\./);
+});
+
 scanner("a method looked for by its name is that method, of that class", () => {
   const files = {
     "a.php": '<?php\nclass A {\n  static function print($x) { system("ls " . $x); }\n  static function printed($x) { echo_safe($x); }\n}\n',
