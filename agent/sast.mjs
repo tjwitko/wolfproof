@@ -770,29 +770,41 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const resolvesJs = (s, js, callFile, at) => {
     const done = summarisedAt(s);
     const isDone = (f, d) => done.has(`${f}|${d.from}`);
+    // A name that can hold one of several values is the helper where any of them is: request data can
+    // reach it. Of two declarations only the last counts, and which is not told apart.
+    const canBe = (held, is) => (held.filter((b) => b.fn?.declared).length > 1 ? held.every(is) : held.some(is));
     // A class's method is not what a bare name in another file is.
-    const elsewhere = () => !s.ofClass && once(s, done);
-    const imported = ({ imported: name, spec }) => {
+    const elsewhere = (beside = []) => {
+      const others = projectDefs(s).filter((d) => !beside.some((b) => b.fn && d === `${callFile}|${b.fn.from}`));
+      return !s.ofClass && others.length === 1 && done.has(others[0]);
+    };
+    // `beside` is what else the name is given: a function among it is not the one imported.
+    const imported = ({ imported: name, spec }, beside) => {
       if (name !== s.name || isBuiltin(spec)) return false;
-      if (!spec.startsWith(".")) return !fromPackage(callFile, spec) && elsewhere();
+      if (!spec.startsWith(".")) return !fromPackage(callFile, spec) && elsewhere(beside);
       const there = imports(callFile, spec, s.file) ? jsOf(s.file) : null;
-      if (!there) return elsewhere();
+      if (!there) return elsewhere(beside);
       const own = reachable(there, s.name);
       const { imports: got, other } = there.members(s.name);
-      return own.length > 0 && !got.length && !other && own.every((d) => isDone(s.file, d));
+      if (!own.length || got.length || other) return false;
+      const names = own.filter((d) => d.kind === "name").map((fn) => ({ fn }));
+      return own.every((d) => d.kind === "name" || isDone(s.file, d)) && (!names.length || canBe(names, (b) => isDone(s.file, b.fn)));
     };
+    const isHelper = (beside) => (b) => (b.type === "function" ? isDone(callFile, b.fn) : b.type === "import" && imported(b, beside));
     const call = js.calleeAt(s.name, at);
     if (!call || call.form === "receiver") return false;
     if (call.form === "this") {
-      const { functions: own, imports: got, other } = js.members(s.name);
-      if (other) return false;
-      if (own.length || got.length) return own.every((d) => isDone(callFile, d)) && got.every(imported);
+      // Given more than once to one object, it can be any of them, unless one is a method, which what is
+      // set on the object replaces. Two objects' are each looked at, since which is called is not known.
+      const { each } = js.members(s.name);
+      const one = each.length > 1 && each.every((p) => p.holder !== null && p.holder >= 0 && p.holder === each[0].holder && !p.method);
+      const is = (p) => canBe(p.held, isHelper(each.flatMap((q) => q.held)));
+      if (each.length) return one ? each.some(is) : each.every(is);
       return (!s.bare || onAnObject(s, callFile)) && once(s, done);
     }
     const seen = js.visible(s.name, call.at);
     if (!seen.length) return elsewhere();
-    if (seen.every((b) => b.type === "function")) return seen.every((b) => isDone(callFile, b.fn));
-    return seen.length === 1 && seen[0].type === "import" && imported(seen[0]);
+    return canBe(seen, isHelper(seen));
   };
   const resolves = (s, form, callFile, at) => {
     if (form === "receiver") return false;
@@ -945,16 +957,21 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     if (!own && /\.\s*$/.test(before)) return false;
     // In the helper's own file what was read is not to be relied on, nor where the reader saw no call.
     if (f === home || !js?.calleeAt(name, open + 1)) return true;
-    if (own) return !js.members(name).functions.length;
+    const fromHelper = ({ spec, imported }) => {
+      if (imported !== name || isBuiltin(spec)) return false;
+      if (!spec.startsWith(".")) return !fromPackage(f, spec);
+      // The file imported can be the helper's own, or hand it on from there.
+      const key = JSON.stringify([f, spec, name]);
+      if (!handedOn.has(key)) handedOn.set(key, files.some((p) => imports(f, spec, p) && jsOf(p) && reachable(jsOf(p), name).length));
+      return !handedOn.get(key);
+    };
+    // A name or a property given several values can be the helper where any of them can.
+    if (own) {
+      const { functions, imports: got } = js.members(name);
+      return !functions.length || got.some(fromHelper);
+    }
     const seen = js.visible(name, index);
-    if (!seen.length) return !Object.hasOwn(globalThis, name);
-    const [{ spec, imported }] = seen;
-    if (imported !== name || isBuiltin(spec)) return false;
-    if (!spec.startsWith(".")) return !fromPackage(f, spec);
-    // The file imported can be the helper's own, or hand it on from there.
-    const key = JSON.stringify([f, spec, name]);
-    if (!handedOn.has(key)) handedOn.set(key, files.some((p) => imports(f, spec, p) && jsOf(p) && reachable(jsOf(p), name).length));
-    return !handedOn.get(key);
+    return seen.length ? seen.some(fromHelper) : !Object.hasOwn(globalThis, name);
   };
   const called = (name, home) =>
     files.some((f) => {

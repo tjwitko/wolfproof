@@ -2466,10 +2466,12 @@ passed can fail on this.** The finding names the call and the helper; pass the v
 an argument list, or check it before the call.
 What a name means is now read from its scope. A call is an advisory, where the same name could block
 before, through a parameter that has the helper's name; a variable of that name that holds something
-else, such as the helper wrapped, or is given two values; a name imported from an outside package the
-project depends on; or `this.run(x)` where no object is given the function `run`. A variable or a
-member of `this` that is only given the helper, as in `const run = lib.run` or
-`this.run = run.bind(this)`, is the helper. A package of the project's own, as in a workspace, is not an
+else, such as the helper wrapped; a name imported from an outside package the project depends on; or
+`this.run(x)` where no object is given the function `run`. A variable or a member of `this` that is
+given the helper, as in `const run = lib.run` or `this.run = run.bind(this)`, is the helper, and still is
+where it is given something else too: `null` first, a placeholder, or the other side of
+`lib.run || other`. The exceptions, which are advisories, are a name with two `function` declarations and
+a method that something set on `this` replaces. A package of the project's own, as in a workspace, is not an
 outside one, however its version is written. A helper imported from the file that defines it blocks when
 another file has a function of the same name. A helper that is called, and whose definition could not be
 read, is reported as not checked (exit 3).

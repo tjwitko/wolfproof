@@ -414,16 +414,14 @@ function readScript(text, { jsx = false } = {}) {
     const of = bindings.get(name);
     const key = `${from}:${to}`;
     if (!of.scopes.has(key)) {
-      of.scopes.set(key, { from, to, held: [], plain: new Map() });
+      of.scopes.set(key, { from, to, held: [], plain: new Set() });
       of.sorted = null;
     }
     const scope = of.scopes.get(key);
-    // A value given twice says no more than one given once, nor does a module's member given three times.
-    if (b.type === "value" || b.type === "empty" || b.type === "param") {
-      const kind = b.of || b.whole ? "module" : b.type;
-      const times = (scope.plain.get(kind) || 0) + 1;
-      if (times > (kind === "module" ? 2 : 1)) return;
-      scope.plain.set(kind, times);
+    // A value given twice says no more than one given once. One that can be a module's is kept.
+    if (!b.of && !b.whole && b.type !== "function" && b.type !== "import") {
+      if (scope.plain.has(b.type)) return;
+      scope.plain.add(b.type);
     }
     scope.held.push({ from, to, ...b });
   };
@@ -494,6 +492,7 @@ function readScript(text, { jsx = false } = {}) {
     const [from, to] = declared ? blockAround(m.index) : [f.open, f.to];
     fn.top &&= declared;
     fn.exported = declared;
+    fn.declared = declared;
     bind(f.own, { type: "function", fn, from, to });
   }
 
@@ -524,16 +523,24 @@ function readScript(text, { jsx = false } = {}) {
   }
 
   // --- declarations and assignments -----------------------------------------------------------------
-  const memberOther = new Set();
-  const memberSame = [];
+  // What is held under a property's name, each as { holder, held }.
+  const properties = new Map();
+  const property = (name, holder, held) => {
+    if (!properties.has(name)) properties.set(name, []);
+    if (held.length) properties.get(name).push({ holder, held });
+  };
+  /** The class, or else the function, whose `this` has what is set on `this` at `at`: its bracket, or null. */
+  const holderAt = (at) => {
+    let f = null;
+    for (let o = enclosing(at); o >= 0; o = around.get(o)) {
+      if (classBodies.has(o)) return o;
+      if (src[o] === "{" && ends.has(close.get(o) + 1)) f ??= o;
+    }
+    return f;
+  };
   // What a property of that name is given at `at`: `run`, or `run.bind(this)`, is what the name `run` is,
   // and `lib.run` what a name given it would be.
-  const hold = (name, at) => {
-    const b = holding(name, skip(at));
-    if (b.of?.object === name && !b.of.member) memberSame.push({ name, at: b.of.at });
-    else if (b.type === "import" || b.of) memberSame.push({ name, at, given: b });
-    else memberOther.add(name);
-  };
+  const hold = (name, at, holder) => property(name, holder, holdings(name, at).filter((b) => b.type !== "empty"));
   const assigned = [];
   const declared = new Set();
   /** Whether the value read up to `i` is the whole of what is given there. */
@@ -588,12 +595,54 @@ function readScript(text, { jsx = false } = {}) {
     }
   };
   /** What a name holds that is given the value at `i`: `from` is the property a pattern takes of it. */
-  const holding = (name, i, from = null) => {
+  const holding = (name, i, from = null, to = null) => {
+    const ended = (at) => (to === null ? endsAt(at) : skip(at) >= to || /^as(?![\w$])/.test(src.slice(skip(at), skip(at) + 3)));
+    // Nothing that can be called, as in `let run;`.
+    const none = /^(?:null|undefined|void\s+0)(?![\w$])/.exec(src.slice(i, i + 40));
+    if (none && !from && ended(i + none[0].length)) return { type: "empty" };
     const v = read(i);
-    if (!v || (from && (v.member || v.bound)) || (v.object && !endsAt(v.end))) return { type: "value" };
+    if (!v || (from && (v.member || v.bound)) || ((v.object || to !== null) && !ended(v.end))) return { type: "value" };
     const member = v.member || from;
     if (v.object) return { type: "value", of: { name, object: v.object, member, at: v.at } };
     return { type: "import", spec: v.spec, imported: member || name, whole: !member };
+  };
+  /**
+   * The values the expression from `i` to `to` can give, each as [from, to]: both sides of `a || b` and
+   * `a ?? b`, the last of `a && b`, and either of `x ? a : b`. Not what is in a function.
+   */
+  const sides = (i, to, depth = 0) => {
+    i = skip(i);
+    if (depth > 20 || functionAt(i)) return [[i, to]];
+    if (src[i] === "(" && skip(close.get(i) + 1) >= to) return sides(i + 1, close.get(i), depth + 1);
+    const parts = [];
+    let from = i;
+    let asked = -1;
+    let open = 0;
+    for (let k = i; k < to; k++) {
+      const c = src[k];
+      const next = src[k + 1];
+      if (c === "(" || c === "[" || c === "{") k = close.get(k);
+      // `a = b = c`, and `(a, b)`: not read.
+      else if (c === "," || (c === "=" && next !== "=" && next !== ">" && !"=!<>".includes(src[k - 1]))) return [[i, to]];
+      else if (c === next && "|?&".includes(c)) {
+        if (asked < 0) {
+          if (c !== "&") parts.push([from, k]);
+          from = k + 2;
+        }
+        k++;
+      } else if (c === "?" && (next !== "." || /\d/.test(src[k + 2]))) {
+        if (asked < 0) asked = k;
+        open++;
+      } else if (c === ":" && open && --open === 0) return [...sides(asked + 1, k, depth + 1), ...sides(k + 1, to, depth + 1)];
+    }
+    if (!parts.length && from === i) return [[i, to]];
+    return [...parts, [from, to]].flatMap(([a, b]) => sides(a, b, depth + 1));
+  };
+  /** What a name or a property holds that is given the value at `i`: one, or each it can be. */
+  const holdings = (name, i) => {
+    i = skip(i);
+    const all = sides(i, expressionEnd(i));
+    return all.length < 2 && all[0][0] === i ? [holding(name, i)] : all.map(([a, b]) => holding(name, a, null, b));
   };
   const value = (name, eq, scope) => {
     const f = functionAt(pastChain(eq + 1));
@@ -604,7 +653,7 @@ function readScript(text, { jsx = false } = {}) {
       fn.exported = true;
       return bind(name, { type: "function", fn, from: scope.from, to: scope.to });
     }
-    bind(name, { ...holding(name, skip(eq + 1)), from: scope.from, to: scope.to });
+    for (const b of holdings(name, eq + 1)) bind(name, { ...b, from: scope.from, to: scope.to });
   };
 
   // `const a = ..., { b, c: d } = ...;`: each declarator, to the end of the statement.
@@ -744,7 +793,7 @@ function readScript(text, { jsx = false } = {}) {
       if (field && enclosing(from + field.index + field[0].length - 1) === holder) {
         const f = functionAt(i + 1);
         if (f) define(field[1], "member", from + field.index + field[0].indexOf(field[1]), f);
-        else hold(field[1], i + 1);
+        else hold(field[1], i + 1, holder);
         continue;
       }
     }
@@ -755,20 +804,22 @@ function readScript(text, { jsx = false } = {}) {
     if (!name || (RESERVED.has(name) && src[d] !== "." && !classBodies.has(enclosing(s)))) continue;
     if (src[d] === "." || (src[d] === "#" && classBodies.has(enclosing(s)))) {
       const f = functionAt(pastChain(i + 1));
-      if (f) define(name, "member", s, f);
+      const w = back((src[d] === "#" ? back(d - 1) : d) - 1);
+      const onThis = src.slice(wordStart(w), w + 1) === "this";
+      if (f) define(name, "member", s, f).holder = onThis ? holderAt(s) : null;
       else {
         // `exports.run = run` holds what the name does; anything else is something that is not read.
         // `this.run = this.run.bind(this)` is the method it was, and `exports.run = exports.go = f` is read at `f`.
         const v = skip(i + 1);
         const bound = /^this\s*\.\s*([\w$]+)\s*\.\s*bind\s*\(\s*this\s*\)\s*(?:[;,}\n]|$)/.exec(src.slice(v, v + name.length + 80));
-        if (bound?.[1] !== name) hold(name, v);
+        if (bound?.[1] !== name) hold(name, v, onThis ? holderAt(s) : null);
       }
       continue;
     }
     if (classBodies.has(enclosing(s))) {
       const f = functionAt(i + 1);
       if (f) define(name, "member", s, f);
-      else hold(name, i + 1);
+      else hold(name, i + 1, enclosing(s));
       continue;
     }
     // A declaration's own `=` was read above, and a parameter's default belongs to its parameter.
@@ -785,15 +836,15 @@ function readScript(text, { jsx = false } = {}) {
     // `module.exports = { run: wrap(run) }` gives an importer something else under the name.
     else if (/(?:^|[^\w$.])(?:(?:module\s*\.\s*)?exports\s*=|export\s+default)\s*$/.test(src.slice(Math.max(0, holder - 60), holder))) {
       const w = skip(v);
-      if (wordAt(w) !== m[1] || !/[,}]/.test(src[skip(w + m[1].length)] || "")) memberOther.add(m[1]);
+      if (wordAt(w) !== m[1] || !/[,}]/.test(src[skip(w + m[1].length)] || "")) property(m[1], null, [{ type: "value" }]);
     }
   }
 
   // Scopes lie one in another or apart: the last to open before `at`, or the nearest around that one
   // that is still open there.
-  const visible = (name, at) => {
+  const scopeOf = (name, at) => {
     const of = bindings.get(name);
-    if (!of) return [];
+    if (!of) return undefined;
     if (!of.sorted) {
       of.sorted = [...of.scopes.values()].sort((a, b) => a.from - b.from);
       const stack = [];
@@ -805,8 +856,9 @@ function readScript(text, { jsx = false } = {}) {
     }
     let s = of.sorted[firstAt(of.sorted, (x) => x.from > at) - 1];
     while (s && s.to <= at) s = s.outer;
-    return s ? s.held : [];
+    return s;
   };
+  const visible = (name, at) => scopeOf(name, at)?.held || [];
   // An assignment changes the binding in sight of it, wherever it stands.
   const known = new Set();
   for (const f of functions) known.add(f.offset);
@@ -822,13 +874,24 @@ function readScript(text, { jsx = false } = {}) {
       const fn = define(a.name, "name", a.at, f);
       fn.exported = true;
       bind(a.name, { type: "function", fn, ...scope });
-    } else bind(a.name, { ...(a.pattern && !a.from ? { type: "value" } : holding(a.name, skip(a.eq + 1), a.from)), ...scope });
+    } else {
+      const held = !a.pattern ? holdings(a.name, a.eq + 1) : [a.from ? holding(a.name, skip(a.eq + 1), a.from) : { type: "value" }];
+      for (const b of held) bind(a.name, { ...b, ...scope });
+    }
   }
   // A name given `lib.run` is the import `run` of the module `lib` holds, where it holds nothing else, and
   // `lib` can be given the module by another name. A name can be given itself in a round, so few are followed.
   const settled = (b, names = 0) => {
     if (!b.of || names > 4) return b;
-    const [given, second] = visible(b.of.object, b.of.at).filter((x) => x.type !== "empty");
+    let given, second;
+    for (const x of visible(b.of.object, b.of.at)) {
+      if (x.type === "empty") continue;
+      if (given) {
+        second = x;
+        break;
+      }
+      given = x;
+    }
     const m = given && !second && settled(given, names + 1);
     if (!m?.spec || (b.of.member && !m.whole)) return b;
     if (b.of.member) return { type: "import", spec: m.spec, imported: b.of.member, from: b.from, to: b.to };
@@ -838,27 +901,46 @@ function readScript(text, { jsx = false } = {}) {
   functions.sort((a, b) => a.offset - b.offset);
   const starts = new Set(functions.map((f) => f.from));
   const held = new Map();
+  const identity = (b) => JSON.stringify([b.type, b.spec, b.imported, b.fn?.from]);
+  // What a name is given in its scope, each once.
+  const given = (name, at) => {
+    const s = scopeOf(name, at);
+    if (!s) return [];
+    if (!s.given) {
+      // `let f;` and then `f = (x) => ...`: the declaration itself holds nothing.
+      const bs = s.held.filter((b) => b.type !== "empty").map((b) => settled(b));
+      s.given = [...new Map(bs.map((b) => [identity(b), b])).values()];
+    }
+    return s.given;
+  };
   return {
     functions,
     visible: (name, at) => {
-      const bs = visible(name, at);
-      // `let f;` and then `f = (x) => ...`: the declaration itself holds nothing.
-      const given = bs.filter((b) => b.type !== "empty").map((b) => settled(b));
-      return given.length ? given : bs;
+      const bs = given(name, at);
+      return bs.length ? bs : visible(name, at);
     },
+    /**
+     * What is held under a property's name: its `functions` and `imports`, whether anything else is
+     * (`other`), and all of it by where it is given, `each` as { holder, method, held }.
+     */
     members: (name) => {
       if (held.has(name)) return held.get(name);
-      const own = functions.filter((f) => f.name === name && f.kind !== "name");
-      const imports = [];
-      let other = memberOther.has(name);
-      for (const m of memberSame) {
-        if (m.name !== name) continue;
-        const seen = m.given ? [settled(m.given)] : visible(name, m.at).filter((b) => b.type !== "empty").map((b) => settled(b));
-        if (seen.length && seen.every((b) => b.type === "function")) own.push(...seen.map((b) => b.fn));
-        else if (seen.length === 1 && seen[0].type === "import") imports.push(seen[0]);
-        else other = true;
+      let each = functions
+        .filter((f) => f.name === name && f.kind !== "name")
+        .map((f) => ({ holder: f.holder === undefined ? enclosing(f.offset) : f.holder, method: f.kind === "method", held: [{ type: "function", fn: f }] }));
+      for (const p of properties.get(name) || []) {
+        // `this.run = run` holds what the name does.
+        const bs = p.held.flatMap((b) => {
+          if (b.of?.object !== name || b.of.member) return [settled(b)];
+          const seen = given(name, b.of.at);
+          return seen.length ? seen : [{ type: "value" }];
+        });
+        each.push({ holder: p.holder, method: false, held: bs });
       }
-      held.set(name, { functions: own, imports, other });
+      each = [...new Map(each.map((p) => [JSON.stringify([p.holder, p.method, p.held.map(identity)]), p])).values()];
+      const all = each.flatMap((p) => p.held);
+      const known = (p) => p.held.some((b) => b.type === "function" || b.type === "import");
+      held.set(name, { functions: all.filter((b) => b.type === "function").map((b) => b.fn), imports: all.filter((b) => b.type === "import"), other: !each.every(known), each });
       return held.get(name);
     },
     /** Whether a function's parameters open at `at`. */
