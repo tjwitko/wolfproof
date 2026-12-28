@@ -642,7 +642,7 @@ function identify(projectDir, findings) {
 // and a browser's, and the types TypeScript has. Not `this`, `exports` or `window`, which can hold any function.
 const LANGUAGE_NAMES = new Set(
   (
-    "true false null undefined NaN Infinity arguments Object Function Boolean Symbol Number BigInt Math Date String RegExp Array Map Set WeakMap WeakSet WeakRef " +
+    "true false null undefined NaN Infinity Object Function Boolean Symbol Number BigInt Math Date String RegExp Array Map Set WeakMap WeakSet WeakRef " +
     "Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array BigInt64Array BigUint64Array " +
     "ArrayBuffer SharedArrayBuffer DataView Atomics JSON Promise Reflect Proxy Intl Iterator Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError " +
     "eval isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape " +
@@ -820,18 +820,19 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const plain = (s) => projectDefs(s).filter((d) => written.has(d));
   const harmless = new Map();
   /**
-   * Whether a function is shown to reach no helper: it takes nothing, or all it uses is its own, a package's or
-   * the language's. One that uses anything else, a name its file has or something from another of the project's,
-   * can hand on what it is given in more ways than are followed here, as through a second function, another
-   * name or an object's method.
+   * Whether a function that is given the data at `index` is shown to reach no helper: it takes nothing, or it
+   * calls nothing it is given, and all it uses is its own, a package's or the language's. One that uses anything
+   * else, a name its file has or something from another of the project's, can hand on what it is given in more
+   * ways than are followed here, as through a second function, another name or an object's method.
    */
-  const isHarmless = (file, fn) => {
-    const key = `${file}|${fn.from}`;
+  const isHarmless = (file, fn, index) => {
+    const key = `${file}|${fn.from}|${index}`;
     if (!harmless.has(key)) {
       const isOwn = (spec) => spec === null || spec.startsWith(".") || (!isBuiltin(spec) && !fromPackage(file, spec));
-      const used = jsOf(file).usedIn(fn);
+      const js = jsOf(file);
+      const used = js.usedIn(fn);
       const isElse = ({ name, held, spec }) => (spec !== undefined ? !isOwn(spec) : held.length ? held.every((b) => b.spec && !isOwn(b.spec)) : LANGUAGE_NAMES.has(name));
-      harmless.set(key, (fn.params?.length === 0 && !used.some(({ name }) => name === "arguments")) || used.every(isElse));
+      harmless.set(key, (fn.params?.length === 0 && !used.some(({ name }) => name === "arguments")) || (used.every(isElse) && !js.callsGiven(fn, index)));
     }
     return harmless.get(key);
   };
@@ -1000,7 +1001,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     };
     const asHeld = (fn) => ({ type: "function", fn });
     // A function that is no known helper is not taken to be harmless unless that is shown.
-    const unsure = (home, held) => byCount() && held.some((b) => b.type === "function" && !isHarmless(home, b.fn));
+    const unsure = (home, held) => byCount() && held.some((b) => b.type === "function" && !isHarmless(home, b.fn, s.index));
     // A function exported under a name that is not its own is not the helper of that name, and can be a
     // helper itself. Where it is one of another kind, has a helper's name in it, so that it can hand on what
     // it is given, or is not found, the one called has to be all the project has under the name.
@@ -1008,7 +1009,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       const helpers = [...summaries.values()];
       const its = helpers.filter((o) => o.file === home && o.index === s.index && fns.some((fn) => o.defOffset === fn.from));
       if (its.some((o) => o.base === s.base)) return true;
-      const words = new Set(fns.filter((fn) => !isHarmless(home, fn)).flatMap((fn) => readText(home).slice(fn.from, fn.to).match(/[\w$]+/g)));
+      const words = new Set(fns.filter((fn) => !isHarmless(home, fn, s.index)).flatMap((fn) => readText(home).slice(fn.from, fn.to).match(/[\w$]+/g)));
       const lost = !fns.length && !cls && !there.classNamed(name);
       return ((its.length > 0 || lost || helpers.some((o) => words.has(o.name))) && elsewhere(file, beside, counted())) || unsure(home, fns.map(asHeld));
     };

@@ -42,9 +42,10 @@ const HARMLESS = {
   "the language's": ["", "return Math.max(parseInt(x, 10), 1) + JSON.stringify({ x });"],
   "a package's": ['import path from "path";\n', "return path.join('a', x);"],
   "a package asked for there": ["", 'return require("path").join("a", x);'],
+  "a second parameter it does not call": ["", "return (y, n) => y.slice(0, n) + x;"],
   "names of its own": ["", "const go_RUN = (y) => y; return go_RUN(x);"],
   "a type": ["interface Out_RUN { a: string }\n", "const y: Out_RUN = { a: x }; return y;"],
-  "a helper's name in a comment, a string and a key": [GO, "/* go_RUN(x) */ return { go_RUN: 'go_RUN' + x };"],
+  "a helper's name in a comment, a string and a key": [GO, "/* go_RUN(x) */ return { go_RUN: 'go_RUN' + x.trim() };"],
 };
 const CALL = 'app.get("/x", (req, res) => { RUN(req.query.a); });\n';
 const imports = (file) => `import { RUN } from "./${file}_RUN";\n${CALL}`;
@@ -98,6 +99,11 @@ test("a function that can reach a helper in a way not followed does not overrule
   const [top, body] = REACHES["an object's method"];
   cases.push(...each(PLACES, (place, files) => [{ name: `${place} | a method elsewhere`, files: { ...files(top, arrow(body)), "o.ts": HELPER["a method"] }, want: "blocks" }]));
   cases.push(...each(PLACES, (place, files) => [{ name: `${place} | and a harmless one elsewhere`, files: { ...files(top, arrow(body)), "o.ts": HELPER["a function"], "p.ts": "export function RUN(x) { return x; }\n" }, want: "does not" }]));
+  // It is given the helper: what it calls of its own parameters, but for a method of the data.
+  const GIVEN = { "a parameter": "(x, f) => f(x)", "a parameter's method": "(x, f) => f.call(null, x)", "one in a pattern": "(x, { go }) => go(x)", "one it hands on": "(x, f) => [x].map(f)", "its arguments": "function () { return arguments[1](arguments[0]); }" };
+  const call = (what) => (what === "one in a pattern" ? "{ go: go_RUN }" : "go_RUN");
+  const pass = (files, what) => ({ ...files, "a.ts": `import { go_RUN } from "./lib_RUN";\n${files["a.ts"].replace("req.query.a", `req.query.a, ${call(what)}`)}`, ...LIB });
+  for (const place of ["in the file", "imported", "renamed", "set in the class"]) cases.push(...each(GIVEN, (what, f) => [{ name: `${place} | ${what}`, files: { ...pass(PLACES[place]("", f), what), "o.ts": HELPER["a function"] }, want: "blocks" }]));
   assert.deepEqual(wrong(cases), []);
 });
 

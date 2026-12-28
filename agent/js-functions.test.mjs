@@ -354,6 +354,7 @@ test("what a function uses that is not its own", () => {
     ['const run = (x) => { const { go } = require("./lib"); go(x); };', ["require ./lib"]],
     ['const run = (x) => import("./lib").then((m) => m.go(x));', ["import ./lib"]],
     ["const run = (x) => require(name).go(x);", ["require null", "name"]],
+    ["const run = (x) => { x.a; top: for (;;) break top; };\n", ["break"]],
     // Its own: parameters, what it declares, itself, and what is no name of a value.
     ["const run = function me(x) { const go = (y) => y; try { go(x); } catch (e) { e.go; } for (const a of x) me(a) || run(a); };", ["of"]],
     ["const run = (x) => { /* go(x) */ return x.go('go', /go/gi, { go: x }); };", []],
@@ -361,6 +362,81 @@ test("what a function uses that is not its own", () => {
   ])
     assert.deepEqual(used(text), want, text);
   assert.deepEqual(used("const run = (x) => <Go a={b}>go</Go>;", { jsx: true }), ["b", "Go"]);
+});
+
+test("whether a function can call something it is given, beside the methods of the data", () => {
+  const calls = (f) => {
+    const js = readJs(`const run = ${f};\nconst z = 1;`);
+    return js.callsGiven(js.functions.find((d) => d.name === "run"), 0);
+  };
+  for (const f of [
+    "(x, f) => f(x)",
+    "(x, f) => f.go(x)",
+    "(x, { f }) => f(x)",
+    "({ x, f }) => f(x)",
+    "({ x, f }) => x.trim()",
+    "(x, f) => f?.(x)",
+    "(x, f) => f?.go?.(x)",
+    "(x, f) => f['go'](x)",
+    "(x, f) => f[0](x)",
+    "(x, f) => (f)(x)",
+    "(x, f) => (f || g)(x)",
+    "(x, f) => (0, f)(x)",
+    "(x, f) => (f as Go)(x)",
+    "(x, f) => f!(x)",
+    "(x, f) => new f(x)",
+    "(x, f) => f`${x}`",
+    "(x, f) => [x].map(f)",
+    "(x, f) => Promise.resolve(x).then(f)",
+    "(x, f) => setTimeout(f, 1, x)",
+    "(x, f) => Reflect.apply(f, null, [x])",
+    "(x, f) => { const g = f; g(x); }",
+    "(x, o) => { const { go } = o; go(x); }",
+    "(x, ...fs) => { for (const f of fs) f(x); }",
+    "(...a) => a[1](a[0])",
+    "(...a) => a.pop()(a[0])",
+    "(x) => x(1)",
+    "(x) => x['go'](1)",
+    "(x, f = go) => f(x)",
+    "(x, f) => { return (f)(x); }",
+    "(x, f) => ((f))(x)",
+    "function (x, f) { if (f) f(x); }",
+    "(x, f) => { [1].forEach(() => f(x)); }",
+    "(x, f) => (x ? f : g)(x)",
+    "(x, f) => f.a.b.call(null, x)",
+    "(x, f) => f /* a */ (x)",
+  ])
+    assert.equal(calls(f), true, f);
+  for (const f of [
+    "(x) => x",
+    "(x) => x.trim().length",
+    "(x) => x?.a.trim()",
+    "(x) => (x || '').trim()",
+    "(x) => { const y = x; return y.trim(); }",
+    "(x, n) => x.slice(0, n)",
+    "(x, n) => x + n",
+    "(x, n) => list[0](n).trim()",
+    "(x, n) => x.all()(n).trim()",
+    "(x, n) => ({ x, n })",
+    "(x, o) => o.a + x",
+    "(x, n) => (n + 1) * x",
+    "(x, n) => { if (n) (x); }",
+    "(x, n) => { if (n) return x; }",
+    "(x, n) => n === x",
+    "(x, n) => { let t = 1; t += n; return t; }",
+    "(x, f) => ((f) => f(x))",
+    "(x, f) => o.f(x)",
+    "({ x }) => x.trim()",
+    "({ a: x }) => x.trim()",
+    "(x, n) => { const f = (y) => y; return f(n); }",
+    "(x, n) => Math.max(x, n)",
+    "(x, n) => { for (;;) { n; } }",
+    "(x) => [x].map(String)",
+    "(x) => `${x}`",
+    "(x, n) => `${n}`",
+    "(x, n) => { while (n) { n--; } }",
+  ])
+    assert.equal(calls(f), false, f);
 });
 
 test("a call is bare, through this, or through something else", () => {
@@ -521,6 +597,13 @@ test("the time to read a file grows with its length, whatever it repeats", () =>
     const js = readJs(t);
     js.usedIn(js.functions[0]);
   });
+  for (const unit of ["f.a;", "f.a", "(f)", "f = f;", "("]) {
+    const many = unit.repeat(Math.floor(size / 2 / unit.length));
+    time(`what a function calls: ${unit}`, `const run = (x, ${Array.from({ length: size / 80 }, (_, i) => `a${i}`)}, f) => {\n${unit === "(" ? `${"(".repeat(900)}f${")".repeat(900)};`.repeat(size / 3600) : many}};\n`, (t) => {
+      const js = readJs(t);
+      js.callsGiven(js.functions[0], 0);
+    });
+  }
   time("what a file passes on", 'export * from "./a";\n'.repeat(size / 21), (t) => readJs(t).exportedAs("run"));
   assert.deepEqual(Object.entries(all).filter(([, ms]) => ms > 15_000), []);
   // Brackets past any depth a source has are not followed.

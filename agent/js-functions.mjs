@@ -18,6 +18,11 @@ const NAME = "[A-Za-z_$\\u0080-\\uffff][\\w$\\u0080-\\uffff]*";
 const WORD = new RegExp(NAME, "y");
 const IDENT = /[\w$\u0080-\uffff]/;
 
+// What calls a function it is given.
+const TAKES_FUNCTION = new Set(
+  ("map forEach filter find findIndex findLast findLastIndex some every flatMap reduce reduceRight sort toSorted from then catch finally replace replaceAll " +
+    "call apply construct setTimeout setInterval setImmediate queueMicrotask nextTick").split(" ")
+);
 // Words that are followed by a bracket and a block, or by a value, and never name a function.
 const RESERVED = new Set(
   ("if for while switch catch with return typeof instanceof in of new delete void throw case do else yield await function class " +
@@ -172,6 +177,7 @@ export function boundNames(raw) {
  * - onClass(name, class): the members of that name its objects and its prototype are given.
  * - exportsName(name): whether another file can import a function of the name.
  * - usedIn({ from, to }): what that stretch reads by a name it does not bind itself, as { name, held, spec }.
+ * - callsGiven({ from, to }, index): whether that function can call something it is given.
  * - calleeAt(name, at): how the call to `name` whose arguments hold `at` is written: "bare", "this" or
  *   "receiver", with the offset of the name.
  * - declares(at): whether the name at `at`, with a `(` after it, is a member's own declaration: a method of
@@ -1205,7 +1211,9 @@ function readScript(text, { jsx = false } = {}) {
         // A template's `${`, and a regular expression's flags.
         if ((name === "$" && src[at + 1] === "{") || (src[at - 1] === "/" && /^[dgimsuvy]+$/.test(name) && src[skip(at + name.length)] !== "(")) continue;
         if (src[p] === "#" || (src[p] === "." && src[p - 1] !== ".")) continue;
-        if ("{,".includes(src[p] || " ") && src[enclosing(at)] === "{" && src[skip(at + name.length)] === ":") continue;
+        // A key, or a label and what goes to it.
+        if ("{,;}".includes(src[p] || " ") && src[enclosing(at)] === "{" && src[skip(at + name.length)] === ":") continue;
+        if (/^(?:break|continue)$/.test(src.slice(wordStart(p), p + 1))) continue;
         const held = readers.visible(name, at);
         if (typeNames().has(name) && held.every((b) => b.type === "import")) continue;
         if (held.some((b) => b.from >= from && b.to <= to) || held.some((b) => b.fn?.from === from)) continue;
@@ -1219,6 +1227,56 @@ function readScript(text, { jsx = false } = {}) {
       // A component is a function too, and its tag is blank in `src`.
       if (jsx) for (const [, name] of text.slice(from, to).matchAll(/<([A-Z_$][\w$]*)/g)) used.push({ name, held: readers.visible(name, from) });
       return used;
+    },
+    /**
+     * Whether a function can call something it is given: `f(x)`, `f.go(x)`, `[x].map(f)`, or another name given
+     * `f`, for a parameter `f`. A method of the parameter at `index`, which the data goes into, is the data's own.
+     */
+    callsGiven: ({ from, to }, index) => {
+      const params = paramsOf(extents.get(from).inner);
+      const names = params.map((q) => boundNames(q).map((b) => b.name));
+      const given = new Set(names.flat());
+      // Of several names in a pattern, which has the data is not told.
+      const data = names[index]?.length === 1 && !params[index].startsWith("...") ? names[index][0] : null;
+      /** Past the members read of the value that ends at `end`: where they end, how many, and whether one is `[...]`. */
+      const pastMembers = (end) => {
+        for (let count = 0, computed = false; ; count++) {
+          const i = skip(end);
+          const dot = src[i] === "." ? i : src[i] === "?" && src[i + 1] === "." ? i + 1 : -1;
+          const word = dot < 0 ? -1 : skip(dot + 1);
+          const o = src[i] === "[" ? i : word;
+          if (src[i] === "!" && src[i + 1] !== "=") end = i + 1;
+          else if (src[o] === "[") {
+            end = close.get(o) + 1;
+            computed = true;
+          } else if (word >= 0 && src[word] !== "(") end = word + (src[word] === "#") + wordAt(word + (src[word] === "#")).length;
+          else return { next: word >= 0 ? word : i, count, computed };
+        }
+      };
+      for (const m of src.slice(from, to).matchAll(new RegExp(`(?<![\\w$\\u0080-\\uffff])${NAME}`, "g"))) {
+        const name = m[0];
+        let start = from + m.index;
+        let p = back(start - 1);
+        if (!given.has(name) || src[p] === "#" || (src[p] === "." && src[p - 1] !== ".")) continue;
+        if (!readers.visible(name, start).some((b) => b.type === "param" && b.from === from)) continue;
+        const isData = name === data;
+        // The value itself, then the brackets it is in: `(f)(x)`, `(f || g)(x)`.
+        for (let end = start + name.length; ; ) {
+          const { next, count, computed } = pastMembers(end);
+          const word = src.slice(wordStart(p), p + 1);
+          if ((src[next] === "(" || src[next] === "`") && !(isData && count && !computed)) return true;
+          // Another name for it, and what calls the function it is given: `[x].map(f)`, `p.then(f)`.
+          if (!isData && (word === "of" || (src[p] === "=" && !"=!<>+-*/%".includes(src[p - 1])))) return true;
+          const o = enclosing(start);
+          if (o <= from || src[o] !== "(") break;
+          const q = back(o - 1);
+          const before = src.slice(wordStart(q), q + 1);
+          if (!isData && TAKES_FUNCTION.has(before)) return true;
+          if (before ? !isKeyword(before) || STATEMENT.has(before) : ")]>".includes(src[q]) && src[q - 1] !== "=") break;
+          [start, p, end] = [o, q, close.get(o) + 1];
+        }
+      }
+      return false;
     },
     /** Whether a function's parameters open at `at`. */
     opensParams: (at) => starts.has(at),
