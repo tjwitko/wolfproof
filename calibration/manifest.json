@@ -414,8 +414,12 @@
       "expected": {
         "files": 3400,
         "blocking": 0,
-        "advisory": 100,
+        "advisory": 101,
         "byRule": {
+          "go-path-traversal--via-helper": {
+            "blocking": 0,
+            "advisory": 1
+          },
           "go-sql-string-built": {
             "blocking": 0,
             "advisory": 71

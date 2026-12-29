@@ -2558,6 +2558,35 @@ any class allowed it does.
 On the 16 pinned projects in these languages, no finding changed and the scans took as long as before.
 → [What it does not check](checks.md#what-it-does-not-check)
 
+**After v1.26.0: a Go handler is read whether or not it has a name.** Request data that reaches a
+shell, SQL, an outbound request's host or a file path now blocks in a function written in place, as in
+`http.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) { ... })` or
+`router.GET("/x", func(c *gin.Context) { ... })`, and in one held in a variable, a map or a field or
+returned by another function, as it does in a named handler. A server a test makes for itself, inside a
+function that takes `*testing.T`, is not read. **A project that passed can fail on
+this.** Pass the value as a query parameter or a separate argument, or check it first.
+Measured on 12 open-source projects with Go in them, about 6,700 files: nothing new blocked. There
+were five new advisories, all false: four in alist and one in Gitea. The scans took about 5% longer.
+→ [Injection](checks.md#injection)
+
+**After v1.26.0: reading a parameter in a Gin handler is not SQL injection.** `c.Query("id")` was
+reported as a query built from request data in every named handler that had it, with no database in
+sight: it reads the request, and only has the name of a database's `Query`. A query built from what it
+returns still blocks. **A project blocked only by this now passes.**
+On the same projects 118 such findings went, in six that use Gin, and no other finding did.
+
+**After v1.26.0: a number parsed in Go is not request data, and the error beside it is.** What
+`strconv.Atoi`, `ParseInt`, `ParseUint`, `ParseFloat` and `ParseBool` give back is a number or a bool, so
+`n, err := strconv.Atoi(r.FormValue("n"))` followed by a command, a query, a URL or a path built from `n` no
+longer blocks. Only the SQL and path rules knew that before, and only of `Atoi`. **A project blocked only by
+this now passes.** The error holds the text it was given: built into a SQL statement or a path after
+`Atoi`, `err.Error()` was missed, and now blocks, as it did in a command or a URL. So was text that has the
+number's name further out, as `v` has after `if v, err := strconv.Atoi(v); err == nil { ... }`, or that is in
+another entry of the map or slice the number was put in. A number put straight into a map or slice that can
+hold text, as in `m["n"], err = strconv.Atoi(s)` with a `map[string]any`, is still taken for request data, and
+now in a query or a path as well. **A project that passed can fail on any of these.** Leave the error out of
+the query or the path, use the number, not the text, and keep the number in a variable of its own.
+
 **After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
 terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
 blocked in `aws_security_group` and `aws_vpc_security_group_ingress_rule`, and passed the plan rules

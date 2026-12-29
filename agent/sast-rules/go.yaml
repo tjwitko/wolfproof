@@ -1,5 +1,7 @@
 # Injection rules for Go, written for wolfproof. See python.yaml for the split between blocking taint
-# rules and advisory pattern rules.
+# rules and advisory pattern rules. A handler is a function with a name or without one: `func $F(...)`
+# matches only the first. One without a name inside a test is a server the test makes for itself, and
+# what it reads is what the test sends.
 rules:
   - id: go-command-injection
     mode: taint
@@ -9,10 +11,24 @@ rules:
     metadata: { category: command injection }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -22,10 +38,24 @@ rules:
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
       - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
@@ -40,6 +70,161 @@ rules:
               - pattern: exec.CommandContext($CTX, "sh", "-c", $CMD, ...)
               - pattern: exec.CommandContext($CTX, "bash", "-c", $CMD, ...)
           - focus-metavariable: $CMD
+    pattern-sanitizers:
+      # What strconv parses is a number or a bool. Only the first result: the text is in the error's.
+      # These four are in each of the four rules that follow request data, and a test holds them alike
+      # (semgrep's --validate refuses YAML anchors). `=` matches `:=` too.
+      - by-side-effect: true
+        patterns:
+          - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $N
+      # A number declared here is clean where it is read, in its own block and nowhere else: after
+      # `if v, err := strconv.Atoi(v); err == nil { ... }` the outer v is still text. Semgrep reads
+      # `if v := x; c { }` as `v := x` in a block.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          # A name declared as `any` can be given text later.
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          # The name declared again further in, for something else: each way Go has to declare one.
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              switch $N := $T.(type) { case ...: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case $N := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case ..., $N, ... := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) ($N $T) { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) (..., $N $T, ...) { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      # An entry of a slice or a map that holds nothing but numbers. `make([]int, 9)` matches `[]$T{...}`.
+      # One that can hold text may be given some through another name or a call, so its entries are not clean.
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      # Semgrep reads `var n, err = f(x)` as `var n = f(x)`. A `must` returns no error.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: var $N = strconv.$F(...)
+              - patterns:
+                  - pattern-inside: $W(strconv.$F(...))
+                  - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern: strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
 
   - id: go-sql-injection
     mode: taint
@@ -49,10 +234,24 @@ rules:
     metadata: { category: SQL injection }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -61,11 +260,28 @@ rules:
               - pattern: $R.Header.Get(...)
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
-      - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+      # exact: the name in `c.Query("id")` is not request data. It was read as such, and the call has the
+      # shape of a database's `Query`, so every such call was a finding.
+      - exact: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
@@ -82,7 +298,154 @@ rules:
               - pattern: $DB.ExecContext($CTX, $Q, ...)
           - focus-metavariable: $Q
     pattern-sanitizers:
-      - pattern: strconv.Atoi(...)
+      # A parsed number, and not its error: see go-command-injection.
+      - by-side-effect: true
+        patterns:
+          - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $N
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              switch $N := $T.(type) { case ...: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case $N := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case ..., $N, ... := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) ($N $T) { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) (..., $N $T, ...) { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      - patterns:
+          - pattern-either:
+              - pattern-inside: var $N = strconv.$F(...)
+              - patterns:
+                  - pattern-inside: $W(strconv.$F(...))
+                  - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern: strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      # Given to another function with its error. What that gives back is most often the number.
+      - patterns:
+          - pattern-inside: $W(strconv.Atoi(...))
+          - pattern: strconv.Atoi(...)
 
   - id: go-sql-string-built
     languages: [go]
@@ -179,10 +542,24 @@ rules:
     metadata: { category: SSRF }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -192,10 +569,24 @@ rules:
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
       - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
@@ -219,6 +610,150 @@ rules:
           - metavariable-regex:
               metavariable: $P
               regex: ^https?://[^/%]+/
+      # A parsed number, and not its error: see go-command-injection.
+      - by-side-effect: true
+        patterns:
+          - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $N
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              switch $N := $T.(type) { case ...: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case $N := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case ..., $N, ... := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) ($N $T) { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) (..., $N $T, ...) { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      - patterns:
+          - pattern-either:
+              - pattern-inside: var $N = strconv.$F(...)
+              - patterns:
+                  - pattern-inside: $W(strconv.$F(...))
+                  - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern: strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
 
   # Path traversal: request data naming a file the server opens, writes or deletes. filepath.Join and
   # filepath.Clean do not stop "../"; filepath.Base does.
@@ -230,10 +765,24 @@ rules:
     metadata: { category: path traversal }
     pattern-sources:
       - patterns:
-          - pattern-inside: |
-              func $F(..., $R *http.Request, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $R *http.Request, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $R *http.Request, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $R.URL.Query()
               - pattern: $R.URL.Path
@@ -243,10 +792,24 @@ rules:
               - pattern: $R.Body
               - pattern: $R.PathValue(...)
       - patterns:
-          - pattern-inside: |
-              func $F(..., $C *gin.Context, ...) {
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  func $F(..., $C *gin.Context, ...) {
+                    ...
+                  }
+              - patterns:
+                  - pattern-inside: |
+                      func(..., $C *gin.Context, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ *testing.$KIND, ...) {
+                        ...
+                      }
+                  - pattern-not-inside: |
+                      func $T(..., $_ testing.TB, ...) {
+                        ...
+                      }
           - pattern-either:
               - pattern: $C.Query(...)
               - pattern: $C.Param(...)
@@ -268,4 +831,151 @@ rules:
     pattern-sanitizers:
       - pattern: filepath.Base(...)
       - pattern: path.Base(...)
-      - pattern: strconv.Atoi(...)
+      # A parsed number, and not its error: see go-command-injection.
+      - by-side-effect: true
+        patterns:
+          - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $N
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; $C; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; $P { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for ..., $N, ... := $T; ; { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              switch $N := $T.(type) { case ...: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case $N := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              select { case ..., $N, ... := <-$T: ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) ($N $T) { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              func(...) (..., $N $T, ...) { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      - patterns:
+          - pattern-either:
+              - pattern-inside: var $N = strconv.$F(...)
+              - patterns:
+                  - pattern-inside: $W(strconv.$F(...))
+                  - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern: strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      # Given to another function with its error. What that gives back is most often the number.
+      - patterns:
+          - pattern-inside: $W(strconv.Atoi(...))
+          - pattern: strconv.Atoi(...)
