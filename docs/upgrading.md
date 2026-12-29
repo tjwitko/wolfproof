@@ -2566,7 +2566,7 @@ returned by another function, as it does in a named handler. A server a test mak
 function that takes `*testing.T`, is not read. **A project that passed can fail on
 this.** Pass the value as a query parameter or a separate argument, or check it first.
 Measured on 12 open-source projects with Go in them, about 6,700 files: nothing new blocked. There
-were five new advisories, all false: four in alist and one in Gitea. The scans took as long as before.
+were five new advisories, all false: four in alist and one in Gitea. The scans took about 5% longer.
 → [Injection](checks.md#injection)
 
 **After v1.26.0: reading a parameter in a Gin handler is not SQL injection.** `c.Query("id")` was
