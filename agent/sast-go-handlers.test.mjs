@@ -92,8 +92,53 @@ const GIN_QUIET = [
   `func boundWhereDatabaseIsC(ctx *gin.Context, c *sql.DB) { c.Query("SELECT * FROM t WHERE n = $1", ctx.Query("a")) }`,
 ];
 
-const IMPORTS = ["database/sql", "fmt", "net/http", "net/http/httptest", "os", "os/exec", "path/filepath", "strconv", "testing", "github.com/gin-gonic/gin"];
-const HEAD = `package main\n\nimport (\n${IMPORTS.map((i) => `\t"${i}"\n`).join("")})\n\nfunc runIt(cmd string) { exec.Command("sh", "-c", cmd).Run() }\n`;
+// What strconv parses is a number or a bool. The text it was given is in its error.
+const PARSERS = { Atoi: "", ParseInt: ", 10, 64", ParseUint: ", 10, 64", ParseFloat: ", 64", ParseBool: "" };
+const parsed = (f, v = Q) => `strconv.${f}(${v}${PARSERS[f]})`;
+// A handler with a name and one without, for each body.
+let bodies = 0;
+const both = (body) => [`func body${bodies}(${HTTP}) { ${body} }`, `func bodies${bodies++}() { http.HandleFunc("/a", func(${HTTP}) { ${body} }) }`];
+const each = (body) => Object.values(SINKS).flatMap((sink) => Object.keys(PARSERS).flatMap((f) => both(body(sink, f))));
+const PARSED_BLOCKS = [
+  ...each((sink, f) => `_, err := ${parsed(f)}; ${sink("err.Error()")}`),
+  ...[
+    `n, err := ${parsed("Atoi")}; ${run("fmt.Sprint(n, err)")}`,
+    `if n, err := ${parsed("Atoi")}; err != nil { log.Print(n); ${run("err.Error()")} }`,
+    `var n int; var err error; n, err = ${parsed("Atoi")}; log.Print(n); ${run("err.Error()")}`,
+    `${run(`fmt.Sprint(${parsed("Atoi")})`)}`,
+    // The text that was parsed is still text.
+    `s := ${Q}; if _, err := ${parsed("Atoi", "s")}; err != nil { return }; ${run("s")}`,
+    `n, _ := ${parsed("Atoi")}; log.Print(n); { n := ${Q}; ${run("n")} }`,
+    `var n any; n, _ = ${parsed("Atoi")}; n = ${Q}; ${run("fmt.Sprint(n)")}`,
+    `var n any = ${Q}; if w != nil { n, _ = strconv.Atoi("1") }; ${run("fmt.Sprint(n)")}`,
+    // These give text back.
+    ...Object.values(SINKS).flatMap((sink) => [`s, _ := strconv.Unquote(${Q}); ${sink("s")}`, sink(`strconv.Quote(${Q})`)]),
+    // Through a helper of the project's.
+    `_, err := ${parsed("Atoi")}; runIt(err.Error())`,
+  ].flatMap(both),
+];
+const PARSED_QUIET = [
+  ...each((sink, f) => `n, err := ${parsed(f)}; if err != nil { return }; ${sink("fmt.Sprint(n)")}`),
+  // Each way to be given it, and what is done with it after.
+  ...Object.values(SINKS).flatMap((sink) =>
+    [
+      `n, _ := ${parsed("Atoi")}; ${sink("strconv.Itoa(n)")}`,
+      `var n int; var err error; n, err = ${parsed("Atoi")}; log.Print(err); ${sink("strconv.Itoa(n)")}`,
+      `var n, err = ${parsed("Atoi")}; log.Print(err); ${sink("strconv.Itoa(n)")}`,
+      `if n, err := ${parsed("Atoi")}; err == nil { ${sink("strconv.Itoa(n)")} }`,
+      `n, _ := ${parsed("ParseInt")}; m := int(n); ${sink('fmt.Sprintf("%d", m)')}`,
+      `s := ${Q}; n, _ := ${parsed("Atoi", "s")}; m := n*2 + 1; ${sink("fmt.Sprint(m)")}`,
+      `n := must(${parsed("Atoi")}); ${sink("strconv.Itoa(n)")}`,
+      `n := lo.Must(${parsed("ParseInt")}); ${sink("fmt.Sprint(n)")}`,
+    ].flatMap(both)
+  ),
+  ...[`n, _ := ${parsed("Atoi")}; runIt(strconv.Itoa(n))`, `parseAndRun(${Q})`].flatMap(both),
+  // Not told apart where another function is given both, and only the SQL and path rules took it for a number.
+  ...["SQL injection", "path traversal"].flatMap((k) => both(`n := orZero(${parsed("Atoi")}); ${SINKS[k]("strconv.Itoa(n)")}`)),
+];
+
+const IMPORTS = ["database/sql", "fmt", "log", "net/http", "net/http/httptest", "os", "os/exec", "path/filepath", "strconv", "testing", "github.com/gin-gonic/gin"];
+const HEAD = `package main\n\nimport (\n${IMPORTS.map((i) => `\t"${i}"\n`).join("")})\n\nfunc runIt(cmd string) { exec.Command("sh", "-c", cmd).Run() }\nfunc parseAndRun(s string) { n, _ := strconv.Atoi(s); exec.Command("sh", "-c", strconv.Itoa(n)).Run() }\n`;
 
 const judged = (name, blocks, quiet) =>
   test(name, { skip: !haveSemgrep && !required && "semgrep not installed" }, () => {
@@ -115,3 +160,4 @@ const judged = (name, blocks, quiet) =>
 
 judged("request data blocks in a Go handler with a name or without one, wherever it is written", BLOCKS, QUIET);
 judged("Gin's c.Query is a read of the request and not a query, and a query built from it blocks", GIN_BLOCKS, GIN_QUIET);
+judged("a number strconv parses is not request data, and the error that has the text in it is", PARSED_BLOCKS, PARSED_QUIET);

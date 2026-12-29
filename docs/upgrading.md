@@ -2575,6 +2575,14 @@ sight: it reads the request, and only has the name of a database's `Query`. A qu
 returns still blocks. **A project blocked only by this now passes.**
 On the same projects 118 such findings went, in six that use Gin, and no other finding did.
 
+**After v1.26.0: a number parsed in Go is not request data, and the error beside it is.** What
+`strconv.Atoi`, `ParseInt`, `ParseUint`, `ParseFloat` and `ParseBool` give back is a number or a bool, so
+`n, err := strconv.Atoi(r.FormValue("n"))` followed by a command, a query, a URL or a path built from `n` no
+longer blocks. Only the SQL and path rules knew that before, and only of `Atoi`. **A project blocked only by
+this now passes.** The error holds the text it was given: built into a SQL statement or a path after
+`Atoi`, `err.Error()` was missed, and now blocks, as it did in a command or a URL. **A project that passed
+can fail on that.** Leave the error out of the query or the path.
+
 **After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
 terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
 blocked in `aws_security_group` and `aws_vpc_security_group_ingress_rule`, and passed the plan rules
