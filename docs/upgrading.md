@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.26.0
+wolfproof 1.26.1
   terraform-guard  v1.4.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.26.0
-- uses: tjwitko/wolfproof@v1.26.0
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.26.1
+- uses: tjwitko/wolfproof@v1.26.1
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.26.0
+npm install --save-dev github:tjwitko/wolfproof#v1.26.1
 ```
 
 ## 3. Refresh what setup wrote
@@ -2455,7 +2455,7 @@ project are could-not-run. Inside the image, and nowhere else, the Go build uses
 (`WOLFPROOF_SANDBOX=1` and a file only the image has); a `go.mod` asking for a newer one is
 could-not-run, naming both. The gate run outside the sandbox does not change. → [Running it in a container](sandbox.md)
 
-### After v1.26.0
+### In v1.26.1
 
 Six of these changes find something v1.26.0 missed, so **a project that passed can fail**: helpers in
 JavaScript and TypeScript, helpers called with type arguments, two helpers of one name, unsafe loaders in
@@ -2463,7 +2463,7 @@ Python, Ruby and PHP, Go handlers without a name, and open ports in more AWS res
 are gone: two in Go, one in PHP and one in Terraform. On the 48 calibration applications, the four
 controls and wolfproof itself, no authentication finding changed.
 
-**After v1.26.0: JavaScript and TypeScript helpers are followed however they are written.** Request
+**In v1.26.1: JavaScript and TypeScript helpers are followed however they are written.** Request
 data passed to a helper of the project's that runs it in a shell, SQL, an evaluator or a file path
 now blocks when the helper is an arrow function, async or not, a typed one or a function expression,
 as it does for a `function` declaration, and when it is set on `this` and called through `this` in the
@@ -2531,20 +2531,20 @@ one machine, wolfproof's own repository as the middle of three runs and the othe
 The longest single Semgrep call was 124 seconds, in CTFd, where the gate stops one at 5 minutes;
 the longest there was 110 before. → [What it does not check](checks.md#what-it-does-not-check)
 
-**After v1.26.0: a helper called with type arguments is followed.** In C#, Kotlin, C++, Rust and
+**In v1.26.1: a helper called with type arguments is followed.** In C#, Kotlin, C++, Rust and
 TypeScript, a file whose only calls to a helper carried type arguments, such as `Run<int>(x)` or Rust's
 `run::<i32>(x)`, was not read for them, and request data passed that way was missed. It now blocks like
 `Run(x)`. **A project that passed can fail on this.** On the same projects it added two advisories,
 both in Bitwarden's server and both false.
 
-**After v1.26.0: two helpers of one name are told apart in a file with characters outside ASCII, in
+**In v1.26.1: two helpers of one name are told apart in a file with characters outside ASCII, in
 every language.** When a file defines a helper's name more than once, as two classes with a `run`
 method do, and has accented letters or other characters outside ASCII above them, a call could be
 reported as an advisory that named the wrong definition. It now names the right one, and blocks where
 the same file without those characters already did. **A project that passed can fail on this.**
 On the same projects it added and removed nothing.
 
-**After v1.26.0: Semgrep is stopped whole.** When a Semgrep call reached its time limit, the gate stopped
+**In v1.26.1: Semgrep is stopped whole.** When a Semgrep call reached its time limit, the gate stopped
 `semgrep` but not the `semgrep-core` it had started, which went on using the processor while the gate
 tried again with fewer files. And when the gate itself was stopped by a signal that reached only the
 gate, as `kill` sends one, both went on until they were done. Now everything a Semgrep call started is
@@ -2553,7 +2553,7 @@ change. While Semgrep runs there is one more `node` process, which does the stop
 gate but not a Semgrep call that is already running, which goes on until it ends or reaches its time limit;
 `fg` carries on with the same result.
 
-**After v1.26.0: more forms of the unsafe YAML and Marshal loaders block, and `unserialize` with no
+**In v1.26.1: more forms of the unsafe YAML and Marshal loaders block, and `unserialize` with no
 class allowed does not.** Request data now blocks when it reaches one of these:
 
 - **Python:** `yaml.load` or `yaml.load_all` with `Loader`, `UnsafeLoader`, `CLoader` or
@@ -2573,7 +2573,7 @@ any class allowed it does.
 On the 16 pinned projects in these languages, no finding changed and the scans took as long as before.
 → [What it does not check](checks.md#what-it-does-not-check)
 
-**After v1.26.0: a Go handler is read whether or not it has a name.** Request data that reaches a
+**In v1.26.1: a Go handler is read whether or not it has a name.** Request data that reaches a
 shell, SQL, an outbound request's host or a file path now blocks in a function written in place, as in
 `http.HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) { ... })` or
 `router.GET("/x", func(c *gin.Context) { ... })`, and in one held in a variable, a map or a field or
@@ -2584,13 +2584,13 @@ Measured on 12 open-source projects with Go in them, about 6,700 files: nothing 
 were five new advisories, all false: four in alist and one in Gitea. The scans took about 5% longer.
 → [Injection](checks.md#injection)
 
-**After v1.26.0: reading a parameter in a Gin handler is not SQL injection.** `c.Query("id")` was
+**In v1.26.1: reading a parameter in a Gin handler is not SQL injection.** `c.Query("id")` was
 reported as a query built from request data in every named handler that had it, with no database in
 sight: it reads the request, and only has the name of a database's `Query`. A query built from what it
 returns still blocks. **A project blocked only by this now passes.**
 On the same projects 118 such findings went, in six that use Gin, and no other finding did.
 
-**After v1.26.0: a number parsed in Go is not request data, and the error beside it is.** What
+**In v1.26.1: a number parsed in Go is not request data, and the error beside it is.** What
 `strconv.Atoi`, `ParseInt`, `ParseUint`, `ParseFloat` and `ParseBool` give back is a number or a bool, so
 `n, err := strconv.Atoi(r.FormValue("n"))` followed by a command, a query, a URL or a path built from `n` no
 longer blocks. Only the SQL and path rules knew that before, and only of `Atoi`. **A project blocked only by
@@ -2602,7 +2602,7 @@ hold text, as in `m["n"], err = strconv.Atoi(s)` with a `map[string]any`, is sti
 now in a query or a path as well. **A project that passed can fail on any of these.** Leave the error out of
 the query or the path, use the number, not the text, and keep the number in a variable of its own.
 
-**After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
+**In v1.26.1: a port open to the internet is found in more AWS resources.** The pin moves to
 terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
 blocked in `aws_security_group` and `aws_vpc_security_group_ingress_rule`, and passed the plan rules
 written another way. It now blocks as well in:

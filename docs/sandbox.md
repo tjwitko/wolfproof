@@ -70,7 +70,7 @@ docker run --rm --pull=never --name wolfproof-sandbox-<random> --network none \
 The report is the gate's, under one line naming the image and the network:
 
 ```
-sandbox: wolfproof-sandbox:1.26.0 (sha256:…), network: none
+sandbox: wolfproof-sandbox:1.26.1 (sha256:…), network: none
 ```
 
 - **`--json`.** The gate's document, with one more key, `sandbox: { image, digest, network }`.
