@@ -72,19 +72,180 @@ rules:
           - focus-metavariable: $CMD
     pattern-sanitizers:
       # What strconv parses is a number or a bool. Only the first result: the text is in the error's.
-      # `=` matches `:=` too.
+      # These five are in each of the four rules that follow request data, and a test holds them alike
+      # (semgrep's --validate refuses YAML anchors). `=` matches `:=` too.
       - by-side-effect: true
         patterns:
           - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
           - focus-metavariable: $N
-      # Semgrep reads `var n, err = f(x)` as `var n = f(x)`. A `must` returns no error.
+      # A number declared here is clean where it is read, in its own block and nowhere else: after
+      # `if v, err := strconv.Atoi(v); err == nil { ... }` the outer v is still text. Semgrep reads
+      # `if v := x; c { }` as `v := x` in a block, and `var n, err = f(x)` as `var n = f(x)`.
       - patterns:
           - pattern-either:
-              - pattern-inside: var $N = strconv.$F(...)
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+              - pattern-inside: |
+                  var $N = strconv.$F($A, ...)
+                  ...
               - patterns:
-                  - pattern-inside: $W(strconv.$F(...))
+                  - pattern-inside: |
+                      $N := $W(strconv.$F($A, ...))
+                      ...
                   - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          # A name declared as `any` can be given text later.
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          # The name declared again further in, for something else.
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      # An entry of a slice or a map that holds nothing but numbers. `make([]int, 9)` matches `[]$T{...}`.
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      # Another entry is clean where it is read after, if nothing else can have been put there. The rest of
+      # the map or slice is what it was.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M[$K], $E = strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+                  ...
+          - pattern-not-inside: $M[$K], $E = strconv.$F(...)
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C {
+                ...
+                $M[$K] = $X
+                ...
+              }
+              ...
+          - pattern: $M[$K]
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      # A `must` returns no error.
+      - patterns:
+          - pattern-inside: $W(strconv.$F(...))
+          - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N := $W(strconv.$F(...))
           - pattern: strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
 
@@ -164,14 +325,166 @@ rules:
       - by-side-effect: true
         patterns:
           - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
           - focus-metavariable: $N
       - patterns:
           - pattern-either:
-              - pattern-inside: var $N = strconv.$F(...)
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+              - pattern-inside: |
+                  var $N = strconv.$F($A, ...)
+                  ...
               - patterns:
-                  - pattern-inside: $W(strconv.$F(...))
+                  - pattern-inside: |
+                      $N := $W(strconv.$F($A, ...))
+                      ...
                   - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M[$K], $E = strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+                  ...
+          - pattern-not-inside: $M[$K], $E = strconv.$F(...)
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C {
+                ...
+                $M[$K] = $X
+                ...
+              }
+              ...
+          - pattern: $M[$K]
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - patterns:
+          - pattern-inside: $W(strconv.$F(...))
+          - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N := $W(strconv.$F(...))
           - pattern: strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
       # Given to another function with its error. What that gives back is most often the number.
@@ -346,14 +659,166 @@ rules:
       - by-side-effect: true
         patterns:
           - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
           - focus-metavariable: $N
       - patterns:
           - pattern-either:
-              - pattern-inside: var $N = strconv.$F(...)
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+              - pattern-inside: |
+                  var $N = strconv.$F($A, ...)
+                  ...
               - patterns:
-                  - pattern-inside: $W(strconv.$F(...))
+                  - pattern-inside: |
+                      $N := $W(strconv.$F($A, ...))
+                      ...
                   - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M[$K], $E = strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+                  ...
+          - pattern-not-inside: $M[$K], $E = strconv.$F(...)
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C {
+                ...
+                $M[$K] = $X
+                ...
+              }
+              ...
+          - pattern: $M[$K]
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - patterns:
+          - pattern-inside: $W(strconv.$F(...))
+          - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N := $W(strconv.$F(...))
           - pattern: strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
 
@@ -437,14 +902,166 @@ rules:
       - by-side-effect: true
         patterns:
           - pattern: $N, $E = strconv.$F(...)
+          - pattern-not: $N, $E := strconv.$F(...)
+          - pattern-not: $M[$K], $E = strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
           - focus-metavariable: $N
       - patterns:
           - pattern-either:
-              - pattern-inside: var $N = strconv.$F(...)
+              - pattern-inside: |
+                  $N, $E := strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  for $N, $E := strconv.$F($A, ...); ...; ... { ... }
+              - pattern-inside: |
+                  var $N = strconv.$F($A, ...)
+                  ...
               - patterns:
-                  - pattern-inside: $W(strconv.$F(...))
+                  - pattern-inside: |
+                      $N := $W(strconv.$F($A, ...))
+                      ...
                   - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N, $E := strconv.$F(...)
+          - pattern-not-inside: |
+              var $N any
+              ...
+          - pattern-not-inside: |
+              var $N interface{}
+              ...
+          - pattern-not-inside: |
+              var $N any = $X
+              ...
+          - pattern-not-inside: |
+              var $N interface{} = $X
+              ...
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N := $W(strconv.$F($A, ...))
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              var $N = strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              ..., $N, ... := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              $N := $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              var $N = $T
+              ...
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $_, $N := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N, $_ := range $T { ... }
+          - pattern-not-inside: |
+              $N, $E := strconv.$F($A, ...)
+              ...
+              for $N := range $T { ... }
+          - pattern: $N
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M := []$T{...}
+                  ...
+              - pattern-inside: |
+                  $M := map[$S]$T{...}
+                  ...
+              - pattern-inside: |
+                  var $M []$T
+                  ...
+              - pattern-inside: |
+                  var $M [$L]$T
+                  ...
+              - pattern-inside: |
+                  var $M map[$S]$T
+                  ...
+          - metavariable-regex: { metavariable: $T, regex: "^(u?int[0-9]*|float[0-9]+|bool)$" }
+          - pattern: $M[$K], $E = strconv.$F(...)
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+          - focus-metavariable: $M
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $M[$K], $E = strconv.$F($A, ...)
+                  ...
+              - pattern-inside: |
+                  if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+                  ...
+          - pattern-not-inside: $M[$K], $E = strconv.$F(...)
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              $M[$K], $E = strconv.$F($A, ...)
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M[$K] = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $M = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C { ... }
+              ...
+              $K = $X
+              ...
+          - pattern-not-inside: |
+              if $M[$K], $E = strconv.$F($A, ...); $C {
+                ...
+                $M[$K] = $X
+                ...
+              }
+              ...
+          - pattern: $M[$K]
+          - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
+      - patterns:
+          - pattern-inside: $W(strconv.$F(...))
+          - metavariable-regex: { metavariable: $W, regex: '^(\w+\.)?[Mm]ust\w*(\[.*\])?$' }
+          - pattern-not-inside: $N := $W(strconv.$F(...))
           - pattern: strconv.$F(...)
           - metavariable-regex: { metavariable: $F, regex: "^(Atoi|Parse(Int|Uint|Float|Bool))$" }
       # Given to another function with its error. What that gives back is most often the number.

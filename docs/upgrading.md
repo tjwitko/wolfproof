@@ -2580,8 +2580,10 @@ On the same projects 118 such findings went, in six that use Gin, and no other f
 `n, err := strconv.Atoi(r.FormValue("n"))` followed by a command, a query, a URL or a path built from `n` no
 longer blocks. Only the SQL and path rules knew that before, and only of `Atoi`. **A project blocked only by
 this now passes.** The error holds the text it was given: built into a SQL statement or a path after
-`Atoi`, `err.Error()` was missed, and now blocks, as it did in a command or a URL. **A project that passed
-can fail on that.** Leave the error out of the query or the path.
+`Atoi`, `err.Error()` was missed, and now blocks, as it did in a command or a URL. So was text that has the
+number's name further out, as `v` has after `if v, err := strconv.Atoi(v); err == nil { ... }`, or that is in
+another entry of the map or slice the number was put in. **A project that passed can fail on either.** Leave
+the error out of the query or the path, and use the number, not the text.
 
 **After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
 terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
