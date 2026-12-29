@@ -2457,6 +2457,87 @@ could-not-run, naming both. The gate run outside the sandbox does not change. â†
 
 ### After v1.26.0
 
+**After v1.26.0: JavaScript and TypeScript helpers are followed however they are written.** Request
+data passed to a helper of the project's that runs it in a shell, SQL, an evaluator or a file path
+now blocks when the helper is an arrow function, async or not, a typed one or a function expression,
+as it does for a `function` declaration, and when it is set on `this` and called through `this` in the
+same file. A callback passed in the same call no longer makes that call an advisory. **A project that
+passed can fail on this.** The finding names the call and the helper; pass the value as a parameter or
+an argument list, or check it before the call.
+What a name means is now read from its scope. A call is an advisory, where the same name could block
+before, through a parameter that has the helper's name, unless the helper is its default; a variable of
+that name that holds something else, such as the helper wrapped; a name imported from an outside package
+the project depends on; or `this.run(x)` where no object is given the function `run`. A variable or a
+member of `this` that is given the helper, as in `const run = lib.run` or `this.run = run.bind(this)`,
+is the helper, and still is where it is given something else too: `null` first, a placeholder, or the
+other side of `lib.run || other`. One such form was only an advisory before and now blocks: a
+`function run() {}` that is later given the helper, as in `if (x) run = lib.run`. The exceptions, which
+are advisories, are a name with two `function` declarations and a method that the constructor or a field
+always replaces, as `this.run = o.run` does. Replaced only in an `if`, or by `o.run || this.run`, it is
+still the helper. What an unrelated object has under the name, as in `state.run = false`, changes
+nothing, but another class's or object's method of that name keeps `this.run(x)` an advisory. An
+imported helper is what its file exports under the name, so `export { safe as run }` is `safe`,
+whatever function `run` the file also has. Where the class does not have `run` itself, it is what the
+class it extends has, in that file or an imported one, and a harmless function there is not the helper.
+A function counts as harmless where it takes nothing, or uses only its own names, packages and what the
+language has, and cannot call a function it is given: what else it takes is only read as a value or given
+back, and so are the parts of an object it takes apart. Any other can pass the value on, and does not turn
+a call that blocked before into an advisory.
+Where the class it extends cannot be found, a second method or declaration of the name keeps the call an
+advisory, as before. A package of the project's own, as in a workspace, is not an outside one, however
+its version is written. A helper that is called, and whose definition could not be read, is reported as
+not checked (exit 3). So is a script that wolfproof's own reader fails on: the line gives the file and
+the error, and an injection through a helper called or defined there may be only an advisory.
+**Some calls that were an advisory, because the project has another function of the helper's name, now
+block**, since which one is called is certain:
+- a call to a helper in the same file or an imported one, where a function of its name is declared inside
+  another function;
+- a bare call to a helper, where the calling file also has a method of its name;
+- a bare call to an imported helper, also through a file that only passes it on, as an `index.js` does,
+  where a third file has a method or a function of its name;
+- `this.run(x)` where `run` is set on `this` to a helper of another file, and a third file has a method or
+  a function of its name;
+- `this.run(x)` where the class it extends has the helper, found in that file or through its imports, and
+  the other functions of the name in the project are helpers too;
+- a helper imported by a path alias, as `@/lib/shell`, `~/lib/shell` or `lib/shell`, where the path ends
+  in that of a file that defines the name, `lib/shell.ts`, whatever other files define.
+A helper whose name or module is a word the language keeps for itself is now followed: a PHP method
+`list` or `print`, a JavaScript method `class`, a function in a Python file `lambda.py`. A call to one
+could be an advisory or go unreported, and several of them ended the helper check with exit 3. A
+JavaScript or TypeScript helper that keeps its parameter in a variable another function passes on is
+followed too.
+Measured on 40 pinned projects, with the two changes below: no advisory became a blocking finding, and
+no blocking finding was added or lost. The only new advisories, two, come from the next change. The
+scans take longer in projects with many scripts, since more helpers are followed. Timed back to back on
+one machine, wolfproof's own repository as the middle of three runs and the others once:
+
+| Project | Before | Now |
+|---|---|---|
+| wolfproof | 92 s | 196 s |
+| CTFd | 156 s | 202 s |
+| redash | 166 s | 215 s |
+| WebGoat | 114 s | 146 s |
+| Jellyfin | 434 s | 489 s |
+| Outline | 438 s | 463 s |
+| Bitwarden | 1379 s | 1451 s |
+| BookStack | 545 s | 443 s |
+
+The longest single Semgrep call was 124 seconds, in CTFd, where the gate stops one at 5 minutes;
+the longest there was 110 before. â†’ [What it does not check](checks.md#what-it-does-not-check)
+
+**After v1.26.0: a helper called with type arguments is followed.** In C#, Kotlin, C++, Rust and
+TypeScript, a file whose only calls to a helper carried type arguments, such as `Run<int>(x)` or Rust's
+`run::<i32>(x)`, was not read for them, and request data passed that way was missed. It now blocks like
+`Run(x)`. **A project that passed can fail on this.** On the same projects it added two advisories,
+both in Bitwarden's server and both false.
+
+**After v1.26.0: two helpers of one name are told apart in a file with characters outside ASCII, in
+every language.** When a file defines a helper's name more than once, as two classes with a `run`
+method do, and has accented letters or other characters outside ASCII above them, a call could be
+reported as an advisory that named the wrong definition. It now names the right one, and blocks where
+the same file without those characters already did. **A project that passed can fail on this.**
+On the same projects it added and removed nothing.
+
 **After v1.26.0: more forms of the unsafe YAML and Marshal loaders block, and `unserialize` with no
 class allowed does not.** Request data now blocks when it reaches one of these:
 

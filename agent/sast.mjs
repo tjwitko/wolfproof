@@ -27,6 +27,7 @@
 // defect in another form.
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
+import { isBuiltin } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
 import { tmpdir } from "os";
@@ -38,7 +39,8 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, loadTaintRules, summaryRules, hopRules, toSummary, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, patternRules, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 
 const RULES = fileURLToPath(new URL("./sast-rules/", import.meta.url));
@@ -50,6 +52,8 @@ const LANGUAGE = {
 };
 // Exported for agent/coverage.mjs, which says which files this scan read and the 512 KB checks did not.
 export const MAX_FILE_BYTES = 1024 * 1024;
+// A helper pass gives Semgrep no more rules than this at once, so that no one call grows with the helpers.
+const RULES_PER_CALL = 150;
 // Files go to Semgrep in batches, and a call that does not finish is stopped (inBatches). A stopped
 // batch is split in half and each half tried again, down to minBatch files, and the rest of that pass
 // goes in batches no larger than the halves. Files that still do not finish at the smallest size are
@@ -135,7 +139,8 @@ function run(files, configs, timeoutMs, copies = null) {
      "--disable-nosem", "--no-git-ignore", "--timeout", "30", "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
     // SIGKILL, not the default SIGTERM: spawnSync waits for the child to exit after signalling it, and
     // a wedged child that ignores SIGTERM made a timeout bound nothing once already (#5).
-    { encoding: "utf8", env: semgrepEnv(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }
+    // The output holds the source text of every argument a helper pass reports (sast-hops.mjs).
+    { encoding: "utf8", env: semgrepEnv(), timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 512 * 1024 * 1024 }
   );
   // Not installed is found by running the scan, not by a `semgrep --version` first: each probe was a
   // full Python start-up, about 2.3s of CPU, and in the unit suite 51 of them were 117s of roughly 412s.
@@ -157,7 +162,8 @@ function run(files, configs, timeoutMs, copies = null) {
   // level "warn" and are reported separately below.
   if (given !== files) {
     const back = new Map(files.map((f, i) => [given[i], f]));
-    for (const x of [...(doc.results || []), ...(doc.errors || [])]) if (x.path && back.has(x.path)) x.path = back.get(x.path);
+    const places = (doc.time?.fixpoint_timeouts || []).map((e) => e.location || {});
+    for (const x of [...(doc.results || []), ...(doc.errors || []), ...places]) if (x.path && back.has(x.path)) x.path = back.get(x.path);
   }
   const fatal = (doc.errors || []).filter((e) => e.level === "error");
   // A target semgrep will not scan -- a file gone since the walk, a path it refuses -- fails the whole
@@ -165,9 +171,23 @@ function run(files, configs, timeoutMs, copies = null) {
   const named = r.status !== 0 && fatal.length ? refusedRoot(fatal[0].message || "", given) : null;
   const refused = named && files[given.indexOf(named)];
   if (refused) return { refused };
-  if (r.status !== 0 && fatal.length) return { error: `semgrep failed: ${fatal[0].message?.slice(0, 300)}` };
+  // A rule Semgrep refused was not run, and its exit status does not always say so: it is that of the
+  // last error, and 0 when a file that parses only in part comes after the rule.
+  const refusedRules = (doc.errors || []).filter((e) => RULE_ERRORS.has([e.type].flat()[0])).map((e) => e.message || "");
+  if (refusedRules.length) return { error: `semgrep failed: ${refusedRules[0].slice(0, 300)}`, refusedRules };
+  const broken = fatal.find((e) => r.status !== 0 || !e.path);
+  if (broken) return { error: `semgrep failed: ${broken.message?.slice(0, 300)}` };
   return { doc };
 }
+
+// Semgrep's errors about a rule, by their `type`, which is a list where one has details.
+const RULE_ERRORS = new Set([
+  "Rule parse error", "Pattern parse error", "PatternParseError", "InvalidRuleSchemaError", "Invalid YAML", "UnknownLanguageError",
+  "Incompatible rule", "IncompatibleRule", "Missing plugin",
+]);
+
+// The files with a function Semgrep stopped following for the time it took.
+const slowFiles = (doc) => (doc.time?.fixpoint_timeouts || []).map((e) => e.location?.path).filter(Boolean);
 
 // Which of `files` an "Invalid scanning root: <path>" error names, or null: the longest one the
 // message names whole, so `a.py` is not taken for `a.py.py`.
@@ -323,16 +343,18 @@ function blocks(category, taskText) {
  * @returns {{ files: number, version: string|null, couldNotRun?: string[],
  *             findings: { rule: string, category: string, blocking: boolean, at: string }[], unparsed: string[] }}
  */
-export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
+export function sastScan(project, { taskText = "", limits = LIMITS, readScript = readJs } = {}) {
+  // Files are compared with it by their paths.
+  const projectDir = path.resolve(project);
   const { files, links, literals } = targetsOf(projectDir);
   const copies = { dir: null, map: new Map(), failed: [], size: 0, get: (f) => copies.map.get(f) };
   try {
     writeCopies(projectDir, literals, copies);
-    if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits });
+    if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits, readScript });
     if (copies.dirError) {
       // No directory for the copies: those files are left out, and the rest are scanned as usual.
       const failed = new Set(copies.failed.map((f) => f.file));
-      const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits });
+      const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits, readScript });
       const named = copies.failed.map((f) => path.relative(projectDir, f.file));
       const line =
         `${copies.dirError} for copies of ${named.length} file(s) over ${MAX_FILE_BYTES / (1024 * 1024)} MB without their base64 and hex literals, ` +
@@ -343,7 +365,7 @@ export function sastScan(projectDir, { taskText = "", limits = LIMITS } = {}) {
     // A file whose copy could not be written is not given to semgrep at all: whole, it is over
     // --max-target-bytes and would be skipped without a word.
     const failed = new Set(copies.failed.map((f) => f.file));
-    const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits });
+    const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits, readScript });
     const why = [...new Set(copies.failed.map((f) => f.why))].join(", ");
     const named = copies.failed.map((f) => path.relative(projectDir, f.file));
     const line =
@@ -448,7 +470,7 @@ function ownFailureLines(projectDir, failed, what) {
   return lines;
 }
 
-function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
+function scanFiles(projectDir, files, links, copies, { taskText, limits, readScript }) {
   const linkLines = links.length
     ? [
         `${links.length} file(s) are symbolic links to a file outside the project or not named as code, which semgrep cannot be given, ` +
@@ -527,7 +549,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
   if (helperError) hops = { error: helperError };
   else {
     try {
-      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies });
+      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies, readScript, slow: new Set(first.docs.flatMap(slowFiles)) });
     } catch (e) {
       if (!(e instanceof TempDirError)) throw e;
       hops = { error: e.message };
@@ -540,6 +562,18 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits }) {
     couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
     // could-not-run: sast-incomplete
     couldNotRun.push(...ownFailureLines(projectDir, hops.failed, (n) => `request data ${n} file(s) pass to a project helper was not checked`));
+    if (hops.unread.size) {
+      const named = [...hops.unread].map(([f, why]) => `${path.relative(projectDir, f)} (${why})`);
+      // could-not-run: sast-incomplete
+      couldNotRun.push(`${named.length} file(s) could not be followed for what a name in them means, because wolfproof's own JavaScript reader failed on them: ${named.slice(0, 10).join("; ")}${named.length > 10 ? `; +${named.length - 10} more` : ""}. This is a defect in wolfproof, not in your code. Request data that reaches a shell command, SQL, evaluated code or a file path through a project helper called or defined there may have been reported only as an advisory instead of blocking.`);
+    }
+    // A file semgrep did not parse whole is named for that already.
+    const unplaced = [...hops.unplaced].filter(([f]) => !unparsed.has(path.relative(projectDir, f)));
+    if (unplaced.length) {
+      const named = unplaced.map(([f, names]) => `${[...names].join(", ")} in ${path.relative(projectDir, f)}`);
+      // could-not-run: sast-incomplete
+      couldNotRun.push(`${unplaced.length} file(s) define a helper that is called and whose definition could not be read, so request data passed to it was not checked: ${named.slice(0, 10).join("; ")}${named.length > 10 ? `; +${named.length - 10} more` : ""}.`);
+    }
   }
   const helperFindings = hops.error ? [] : hops.findings;
 
@@ -604,13 +638,37 @@ function identify(projectDir, findings) {
   }).map((f) => ({ ...f, where: f.via ? `${f.at} (via ${f.via})` : f.at }));
 }
 
+// What a script can use with no declaration of its own, and is no function of the project's: JavaScript's, Node's
+// and a browser's, and the types TypeScript has. Not `this`, `exports` or `window`, which can hold any function.
+const LANGUAGE_NAMES = new Set(
+  (
+    "true false null undefined NaN Infinity Object Function Boolean Symbol Number BigInt Math Date String RegExp Array Map Set WeakMap WeakSet WeakRef " +
+    "Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array BigInt64Array BigUint64Array " +
+    "ArrayBuffer SharedArrayBuffer DataView Atomics JSON Promise Reflect Proxy Intl Iterator Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError " +
+    "isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape " +
+    "console process Buffer URL URLSearchParams TextEncoder TextDecoder AbortController AbortSignal Event EventTarget Blob File FormData Headers Request Response fetch crypto performance " +
+    "setTimeout setInterval setImmediate clearTimeout clearInterval clearImmediate queueMicrotask structuredClone atob btoa __dirname __filename " +
+    "document navigator location history localStorage sessionStorage alert confirm prompt requestAnimationFrame XMLHttpRequest WebSocket Node Element HTMLElement " +
+    "abstract any as asserts async await bigint boolean break constructor continue debugger from get infer is keyof let never number object of out override private protected public readonly satisfies set static string symbol unique unknown yield " +
+    "Partial Required Readonly Record Pick Omit Exclude Extract NonNullable Parameters ConstructorParameters ReturnType InstanceType Awaited PromiseLike ArrayLike Iterable AsyncIterable AsyncIterator Generator AsyncGenerator ReadonlyArray ReadonlyMap ReadonlySet NodeJS JSX"
+  ).split(" ")
+);
+
+/** A script's reader failed on a question about it, with the error it failed with. */
+class Unread extends Error {
+  constructor(file, cause) {
+    super(`${file} could not be followed`, { cause });
+    this.file = file;
+  }
+}
+
 /**
  * Passes after the first: calls to the helpers the summary rules found, a call further each pass.
  * Returns { findings, timedOut, killed, notReached } -- findings in the same shape as sastScan's, and the
  * files a pass could not scan (see inBatches) -- or { error } when a pass could not run at all. Both
  * are reported as could-not-run, never as a pass, like the first.
  */
-function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies }) {
+function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies, readScript, slow }) {
   const byId = new Map(taint.map((r) => [r.id, r]));
   const texts = new Map();
   // The text semgrep scanned: a file's copy without its literals (writeCopies) when it has one, so
@@ -625,21 +683,65 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     }
     return texts.get(f);
   };
+  // JavaScript and TypeScript as functions and scopes, each file once, or null (js-functions.mjs).
+  // What it reads only when asked can fail as well: that ends the question and not the scan (settled).
+  const scripts = new Map();
+  const jsOf = (f) => {
+    if (!scripts.has(f)) {
+      const text = JS_LANGS.has(LANG_OF_EXT[path.extname(f)]) ? readText(f) : null;
+      const js = text == null ? null : readScript(text, { jsx: !/\.[cm]?ts$/.test(f) });
+      const asked = ([name, read]) => [
+        name,
+        typeof read !== "function"
+          ? read
+          : (...args) => {
+              try {
+                return read(...args);
+              } catch (e) {
+                throw new Unread(f, e);
+              }
+            },
+      ];
+      scripts.set(f, js && Object.fromEntries(Object.entries(js).map(asked)));
+    }
+    return scripts.get(f);
+  };
+  /** What `ask` gives, asked again without a file whose reader fails, which is named as not checked. */
+  const unread = new Map();
+  const settled = (ask) => {
+    for (;;)
+      try {
+        return ask();
+      } catch (e) {
+        if (!(e instanceof Unread)) throw e;
+        unread.set(e.file, String(e.cause?.message || e.cause).split("\n")[0].slice(0, 200));
+        scripts.set(e.file, null);
+        defsInProject.clear();
+      }
+  };
   const rel = (f) => path.relative(projectDir, f);
   const summaries = new Map();
   let fresh = [];
+  // Files with a helper semgrep found and js-functions.mjs did not: calls to it are not followed.
+  const unplaced = new Map();
+  const noPlace = (f, name) => (unplaced.get(f) || unplaced.set(f, new Set()).get(f)).add(name);
   const add = (s) => {
     if (s && !summaries.has(s.key)) {
       summaries.set(s.key, s);
       fresh.push(s);
     }
   };
-  for (const x of summaryResults) add(toSummary(x, String(x.check_id).split(".").pop().replace(/--summary$/, ""), null, readText));
+  for (const x of summaryResults) add(toSummary(x, String(x.check_id).split(".").pop().replace(/--summary$/, ""), null, readText, jsOf, noPlace));
 
   // Which definitions of a name are summarised sinks, for deciding whether a call resolves.
   const summarisedAt = (s) =>
     new Set([...summaries.values()].filter((o) => o.base === s.base && o.name === s.name && o.index === s.index).map((o) => `${o.file}|${o.defOffset}`));
   const defsInProject = new Map();
+  // Of those, the ones an import cannot mean: what an object is given and no file exports so, as `state.run =
+  // () => {}` and `this.run = () => {}`, and an arrow or a function expression its file does not export. And
+  // the `written` ones, methods and `function` declarations.
+  const kept = new Set();
+  const written = new Set();
   const projectDefs = (s) => {
     const k = `${s.lang}|${s.name}`;
     if (!defsInProject.has(k)) {
@@ -648,13 +750,304 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       for (const f of files) {
         if (!langs.has(LANG_OF_EXT[path.extname(f)])) continue;
         const text = readText(f);
-        if (text && text.includes(s.name)) for (const d of definitionsIn(text, s.name)) defs.push(`${f}|${d.offset}`);
+        if (!text || !text.includes(s.name)) continue;
+        const js = jsOf(f);
+        // In a script a function is told by where its parameters open: two names can hold one.
+        for (const at of js ? reachable(js, s.name).map((d) => d.from) : definitionsIn(text, s.name).map((d) => d.offset)) defs.push(`${f}|${at}`);
+        if (!js) for (const d of defs) if (d.startsWith(`${f}|`)) written.add(d);
+        for (const d of js ? reachable(js, s.name) : []) {
+          const key = `${f}|${d.from}`;
+          if (d.kind === "method" || d.declared) written.add(key);
+          else if (d.kind === "name" ? !js.exportsName(s.name) : !d.where?.exported) kept.add(key);
+        }
       }
-      defsInProject.set(k, defs);
+      defsInProject.set(k, [...new Set(defs)]);
     }
     return defsInProject.get(k);
   };
-  const resolves = (s, form, callFile) => {
+  /** The functions of that name another file could mean: not one inside another function. */
+  const reachable = (js, name) => js.functions.filter((d) => d.name === name && (d.kind !== "name" || (d.top && d.exported)));
+  // A name imported from a package the project depends on is that package's, not a function of the
+  // project's that has the same name. A path alias (`@/lib/run`) and a package of the project's own are
+  // not. The version does not tell those apart: a workspace lists its own package as `workspace:*`, and
+  // as `*` or `^1.0.0` just as well. A package.json in the project with that name does.
+  const manifests = new Map();
+  const manifestIn = (dir) => {
+    if (!manifests.has(dir)) {
+      let name = null;
+      let deps = {};
+      try {
+        const p = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8").replace(/^\uFEFF/, ""));
+        name = p.name;
+        deps = { ...p.peerDependencies, ...p.optionalDependencies, ...p.devDependencies, ...p.dependencies };
+      } catch {
+        // No package.json here, or not one that reads: nothing says the name is a package's.
+      }
+      manifests.set(dir, { name, deps });
+    }
+    return manifests.get(dir);
+  };
+  const upwards = function* (file) {
+    for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+      yield dir;
+      if (dir === projectDir || dir === path.dirname(dir)) return;
+    }
+  };
+  let ownPackages = null;
+  const isOwnPackage = (name) => {
+    if (!ownPackages) {
+      const dirs = new Set();
+      for (const f of files)
+        for (const dir of upwards(f)) {
+          if (dirs.has(dir)) break;
+          dirs.add(dir);
+        }
+      ownPackages = new Set([...dirs].map((dir) => manifestIn(dir).name));
+    }
+    return ownPackages.has(name);
+  };
+  const fromPackage = (callFile, spec) => {
+    const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
+    for (const dir of upwards(callFile)) {
+      const { deps } = manifestIn(dir);
+      if (Object.hasOwn(deps, name)) return !/^(?:workspace|file|link|portal):/.test(String(deps[name])) && !isOwnPackage(name);
+    }
+    return false;
+  };
+  // The definitions a name with no other clue can mean.
+  const couldBe = (s, done) => projectDefs(s).filter((d) => done.has(d) || !kept.has(d));
+  // Where what a name means is not found, only a method or a declaration is one it can mean, or makes a second.
+  const plain = (s) => projectDefs(s).filter((d) => written.has(d));
+  const harmless = new Map();
+  /**
+   * Whether a function that is given the data at `index` is shown to reach no helper: it takes nothing, or it
+   * can call nothing it is given, and all it uses is its own, a package's or the language's. One that uses anything
+   * else, a name its file has or something from another of the project's, can hand on what it is given in more
+   * ways than are followed here, as through a second function, another name or an object's method.
+   */
+  const isHarmless = (file, fn, index) => {
+    const key = `${file}|${fn.from}|${index}`;
+    if (!harmless.has(key)) {
+      const isOwn = (spec) => spec === null || spec.startsWith(".") || (!isBuiltin(spec) && !fromPackage(file, spec));
+      const js = jsOf(file);
+      const used = js.usedIn(fn);
+      const isElse = ({ name, held, spec }) => (spec !== undefined ? !isOwn(spec) : held.length ? held.every((b) => b.spec && !isOwn(b.spec)) : LANGUAGE_NAMES.has(name));
+      harmless.set(key, (fn.params?.length === 0 && !used.some(({ name }) => name === "arguments")) || (used.every(isElse) && !js.callsGiven(fn, index)));
+    }
+    return harmless.get(key);
+  };
+  const once = (s, done) => {
+    const all = couldBe(s, done);
+    return all.length === 1 && done.has(all[0]);
+  };
+  const stem = (p) => p.replace(/\.[cm]?[jt]sx?$/, "");
+  /** Of `among`, the files whose path an import that is not relative ends in, past its alias: `@/lib/run`. */
+  const byPath = (spec, among) => {
+    const parts = stem(spec).split("/");
+    const tails = [stem(spec).replace(/^[@~#]/, "").split("/")];
+    if (isOwnPackage(parts.slice(0, 2).join("/"))) tails.push(parts.slice(2));
+    else if (/^[@~#]/.test(spec) || isOwnPackage(parts[0])) tails.push(parts.slice(1));
+    for (const tail of tails) {
+      const end = `/${tail.filter(Boolean).join("/")}`;
+      const named = end === "/" ? [] : among.filter((f) => [end, `${end}/index`].some((e) => `/${stem(rel(f))}`.endsWith(e)));
+      if (named.length) return named;
+    }
+    return [];
+  };
+  /** Whether the relative import `spec` in `callFile` names `file`. */
+  const imports = (callFile, spec, file) => {
+    const target = path.resolve(path.dirname(callFile), spec);
+    return [stem(target), path.join(target, "index")].includes(stem(file));
+  };
+  // `this.run(x)` in a file where nothing is held under `run` can be a method another file has. It is a
+  // function under a name of its own only where that is put on an object: written in one, as in
+  // `methods: { run }`, or with its whole file, as in `Object.assign(A.prototype, require("./lib"))`.
+  const onAnObject = (s, callFile) => {
+    const text = readText(callFile);
+    const name = s.name.replaceAll("$", "\\$");
+    if (new RegExp(`[{,]\\s*${name}\\s*[,}]|(?<![\\w$])${name}\\s*:\\s*${name}(?![\\w$])`).test(text)) return true;
+    return callFile !== s.file && [...text.matchAll(/["'](\.[^"'\n]*)["']/g)].some(([, spec]) => imports(callFile, spec, s.file));
+  };
+  // The scripts an import can name: none for a package's.
+  const scriptsBySpec = new Map();
+  const scriptsOf = (callFile, spec) => {
+    const key = JSON.stringify([callFile, spec]);
+    if (!scriptsBySpec.has(key)) {
+      const all = files.filter((f) => JS_LANGS.has(LANG_OF_EXT[path.extname(f)]));
+      scriptsBySpec.set(key, isBuiltin(spec) ? [] : spec.startsWith(".") ? all.filter((f) => imports(callFile, spec, f)) : fromPackage(callFile, spec) ? [] : byPath(spec, all));
+    }
+    return scriptsBySpec.get(key);
+  };
+  const defines = (js, name) => ((js.classNamed(name) || reachable(js, name).length > 0) && js.exportsName(name)) || js.members(name).each.some((p) => p.exported && p.held.some((b) => b.type === "function"));
+  /**
+   * Where that which `file` exports under `name` is written, followed through files that only pass it on:
+   * { file, js, name, fns } by its name there, with the functions it can be, or { file, js, cls } for a class
+   * with no name, or null where that is not told, as for `const run = promisify(shell.run)`.
+   */
+  const originIn = (file, name, seen = new Set()) => {
+    const key = JSON.stringify([file, name]);
+    const js = !seen.has(key) && seen.size < 100 ? jsOf(file) : null;
+    if (!js) return null;
+    seen.add(key);
+    const as = js.exportedAs(name);
+    if (as === null) return null;
+    if (as?.cls || as?.fn) return { file, js, name: as.local, cls: as.cls, fns: as.fn ? [as.fn] : [] };
+    if (as?.spec) return originOf(file, as, seen);
+    if (as) {
+      const [b, other] = js.visible(as.local, as.at);
+      if (other || (as.member && !b?.whole)) return null;
+      if (b?.spec) return as.member || b.type === "import" ? originOf(file, as.member ? { spec: b.spec, imported: as.member } : b, seen) : null;
+      return b?.type === "function" || js.classNamed(as.local) ? { file, js, name: as.local, fns: b?.fn ? [b.fn] : [] } : null;
+    }
+    if (name !== "default" && defines(js, name)) {
+      const held = js.members(name).each.filter((p) => p.exported).flatMap((p) => p.held.map((b) => b.fn));
+      return { file, js, name, fns: [...reachable(js, name).filter((d) => d.kind === "name"), ...held.filter(Boolean)] };
+    }
+    const found = name === "default" ? [] : js.passedOn().map((from) => originOf(file, { spec: from, imported: name }, seen)).filter(Boolean);
+    return found.length === 1 ? found[0] : null;
+  };
+  /** The same for what `callFile` imports. */
+  const originOf = (callFile, { spec, imported, whole }, seen) => {
+    const [file, second] = scriptsOf(callFile, spec);
+    return file && !second ? originIn(file, whole ? "default" : imported, seen) : null;
+  };
+  /** The class that `of` extends, where it is written: { file, js, of }, or null where that is not told. */
+  const parentOf = ({ file, js, of: { parent } }) => {
+    if (!parent?.object) return null;
+    const [given, second] = js.visible(parent.object, parent.at);
+    if (second) return null;
+    if (!given?.spec) {
+      const of = parent.member ? null : js.classNamed(parent.object);
+      return of && { file, js, of };
+    }
+    const from = originOf(file, parent.member ? { spec: given.spec, imported: parent.member } : given);
+    const of = from && (from.cls || from.js.classNamed(from.name));
+    return of && { file: from.file, js: from.js, of };
+  };
+  /** What `this.name` is at `at`: what the nearest class up from the call's has under it, or null. */
+  const heldAt = (name, file, js, at) => {
+    for (let c = { file, js, of: js.thisAt(at) }, up = 0; c && up < 10; c = parentOf(c), up++) {
+      const { set, proto } = c.js.onClass(name, c.of);
+      if (set.length || proto.length) return { file: c.file, set, proto };
+    }
+    return null;
+  };
+  /** The scripts that give the helper to an object under its name. */
+  const givers = new Map();
+  const givenIn = (s, isIn) => {
+    if (!givers.has(s.key))
+      givers.set(
+        s.key,
+        files.filter((f) => {
+          const each = (JS_LANGS.has(LANG_OF_EXT[path.extname(f)]) && readText(f)?.includes(s.name) && jsOf(f)?.members(s.name).each) || [];
+          return each.some(isIn(f, each));
+        })
+      );
+    return givers.get(s.key);
+  };
+  // What a call means in JavaScript and TypeScript, where the name is a binding like any other: the
+  // nearest scope that has it decides, and it counts only when that is the summarised function itself,
+  // or an import of it. A parameter, a value or a second definition of the name is something else.
+  const resolvesJs = (s, js, callFile, at) => {
+    const done = summarisedAt(s);
+    const isDone = (f, d) => done.has(`${f}|${d.from}`);
+    // A name that can hold one of several values is the helper where any of them is: request data can
+    // reach it. Of two declarations only the last counts, and which is not told apart.
+    const canBe = (held, is) => (held.filter((b) => b.fn?.declared).length > 1 ? held.every(is) : held.some(is));
+    // Where the import does not say which: the one definition it could mean. A class's method is not what a
+    // bare name in another file is.
+    const elsewhere = (file, beside = [], among = couldBe(s, done)) => {
+      const others = among.filter((d) => !beside.some((b) => b.fn && d === `${file}|${b.fn.from}`));
+      return !s.ofClass && others.length === 1 && done.has(others[0]);
+    };
+    // What a file gives under the name: what it exports so, else its own function, else an object's.
+    const gives = (home) => {
+      const there = jsOf(home);
+      const own = reachable(there, s.name);
+      const is = (b) => Boolean(b.fn) && isDone(home, b.fn);
+      // With a method of the name that is not the helper, which one is meant is not told apart.
+      if (own.some((fn) => fn.kind === "method" && !is({ fn }))) return false;
+      const out = there.members(s.name).each.filter((p) => p.exported);
+      if (out.length) return out.some((p) => canBe(p.held, is));
+      const names = own.filter((fn) => fn.kind === "name").map((fn) => ({ fn }));
+      return names.length ? canBe(names, is) : own.some((fn) => is({ fn }));
+    };
+    // `beside` is what else the name is given in `file`: a function among it is not the one imported.
+    const imported = ({ imported: name, spec }, file, beside) => {
+      if (name !== s.name || isBuiltin(spec)) return false;
+      let homes = [s.file];
+      if (spec.startsWith(".")) homes = imports(file, spec, s.file) ? homes : [];
+      else if (fromPackage(file, spec)) return false;
+      else homes = byPath(spec, [...new Set(projectDefs(s).filter((d) => !kept.has(d)).map((d) => d.slice(0, d.lastIndexOf("|"))))]);
+      const home = homes.length === 1 && jsOf(homes[0]) ? homes[0] : null;
+      // What the file exports under the name comes first, which can be another function of its own or of a
+      // file it passes on. Where that is not told, it is what the file has, or the project.
+      const from = home ? originIn(home, name) : originOf(file, { spec, imported: name });
+      if (from) return from.name === name ? gives(from.file) || unsure(from.file, from.fns.map(asHeld)) : handsOn(from, file, beside);
+      if (home) return gives(home);
+      const to = scriptsOf(file, spec);
+      return elsewhere(file, beside, to.length > 0 && to.every((f) => jsOf(f) && !defines(jsOf(f), name)) ? counted() : undefined);
+    };
+    // The methods and declarations of the name, where there are any.
+    const counted = () => {
+      const all = plain(s);
+      return all.length ? all : undefined;
+    };
+    // What v1.26.0 went by: the project's only one, or each its file has where the call is in it.
+    const byCount = () => {
+      const all = plain(s);
+      const here = callFile === s.file ? all.filter((d) => d.startsWith(`${s.file}|`)) : [];
+      return here.length ? here.every((d) => done.has(d)) : all.length === 1 && done.has(all[0]);
+    };
+    const asHeld = (fn) => ({ type: "function", fn });
+    // A function that is no known helper is not taken to be harmless unless that is shown.
+    const unsure = (home, held) => byCount() && held.some((b) => b.type === "function" && !isHarmless(home, b.fn, s.index));
+    // A function exported under a name that is not its own is not the helper of that name, and can be a
+    // helper itself. Where it is one of another kind, has a helper's name in it, so that it can hand on what
+    // it is given, or is not found, the one called has to be all the project has under the name.
+    const handsOn = ({ file: home, js: there, name, cls, fns = [] }, file, beside) => {
+      const helpers = [...summaries.values()];
+      const its = helpers.filter((o) => o.file === home && o.index === s.index && fns.some((fn) => o.defOffset === fn.from));
+      if (its.some((o) => o.base === s.base)) return true;
+      const words = new Set(fns.filter((fn) => !isHarmless(home, fn, s.index)).flatMap((fn) => readText(home).slice(fn.from, fn.to).match(/[\w$]+/g)));
+      const lost = !fns.length && !cls && !there.classNamed(name);
+      return ((its.length > 0 || lost || helpers.some((o) => words.has(o.name))) && elsewhere(file, beside, counted())) || unsure(home, fns.map(asHeld));
+    };
+    const isHelper = (file, beside) => (b) => (b.type === "function" ? isDone(file, b.fn) : b.type === "import" && imported(b, file, beside));
+    const call = js.calleeAt(s.name, at);
+    if (!call || call.form === "receiver") return false;
+    if (call.form === "this") {
+      const { each } = js.members(s.name);
+      const isIn = (file, all) => (p) => canBe(p.held, isHelper(file, all.flatMap((q) => q.held)));
+      // With another class's or object's method of the name, which one is called is not told apart.
+      if (each.some((p) => p.method && !isIn(callFile, each)(p))) return false;
+      const found = heldAt(s.name, callFile, js, call.at);
+      if (found) {
+        const { file, set, proto } = found;
+        const all = [...set, ...proto];
+        const is = isIn(file, all);
+        const isOne = () => {
+          if (file !== callFile && projectDefs(s).some((d) => written.has(d) && !done.has(d))) return false;
+          if (set.length && proto.length) return all.every(is);
+          if (proto.length) return proto.some(is);
+          // Given more than once, it can be any of them, but not a method that what is set always replaces.
+          return set.some((p) => !p.method && is(p)) || (set.some((p) => p.method) && !set.some((p) => !p.method && p.always));
+        };
+        return isOne() || unsure(file, all.flatMap((p) => p.held));
+      }
+      // Nothing found gives the object one. It can be a method or a declaration that it gets in a way not read
+      // here, as by `util.inherits` or a mixin, and not an arrow or a function of some other object.
+      // One that is not a method is on an object here, or in a class that extends one, in any file.
+      const onObject = () => each.some((p) => p.holder === null && isIn(callFile, each)(p)) || onAnObject(s, callFile);
+      const inherited = () => Boolean(js.thisAt(call.at).parent) && givenIn(s, isIn).some((f) => f !== callFile);
+      if (s.bare && !onObject() && !inherited()) return false;
+      return byCount();
+    }
+    const seen = js.visible(s.name, call.at);
+    if (!seen.length) return elsewhere(callFile);
+    return canBe(seen, isHelper(callFile, seen)) || unsure(callFile, seen);
+  };
+  const resolves = (s, form, callFile, at) => {
     if (form === "receiver") return false;
     // SSRF through a helper is an advisory, whatever the call. SSRF is about who controls the host,
     // and a helper that takes a whole URL cannot tell whether its caller fixed one. Measured on the
@@ -663,6 +1056,8 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     // database row the request picked -- and most of the advisories, against one real finding,
     // WebGoat's SSRF lesson, which stays reported as an advisory.
     if (s.category === "SSRF") return false;
+    const js = jsOf(callFile);
+    if (js) return resolvesJs(s, js, callFile, charOffset(readText(callFile), at));
     const done = summarisedAt(s);
     const inFile = projectDefs(s).filter((d) => d.startsWith(`${s.file}|`));
     const fileClean = inFile.length > 0 && inFile.every((d) => done.has(d));
@@ -679,8 +1074,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
       return fileClean && under.every((d) => done.has(d));
     }
     if (callFile === s.file && fileClean) return true;
-    const all = projectDefs(s);
-    return all.length === 1 && done.has(all[0]);
+    return once(s, done);
   };
   const chain = (s) => {
     const names = [];
@@ -696,82 +1090,141 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   // Files semgrep could not check in a helper pass for a failure of its own (semgrepOwnFailure): their
   // calls to a helper were not checked, and they are not given to a later pass.
   const failed = new Map();
+  const leftOut = (f) => unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || failed.has(f) || [...killed.values()].some((k) => k.has(f));
   for (let hop = 1; hop <= MAX_HOPS && fresh.length; hop++) {
     const current = fresh;
     fresh = [];
-    const { rules, meta } = hopRules(current, byId, hop);
-    if (!rules.length) break;
-    const names = [...new Set(current.map((s) => s.name))];
-    const mention = new RegExp(`(?<![\\w$])(?:${names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\s*\\(`);
+    let entries = hopEntries(current, byId, hop);
+    if (!entries.length) break;
+    // By language: a rule made from a helper reads only files its own rule does.
+    const mentions = new Map();
+    const mention = (lang) => {
+      if (!mentions.has(lang)) mentions.set(lang, mentionOf(current.filter((s) => byId.get(s.base).languages.includes(lang)).map((s) => s.name), lang));
+      return mentions.get(lang);
+    };
     const targets = files.filter((f) => {
-      if (unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || failed.has(f) || [...killed.values()].some((k) => k.has(f))) return false;
-      const text = readText(f);
-      return text != null && mention.test(text);
+      if (leftOut(f)) return false;
+      const called = mention(LANG_OF_EXT[path.extname(f)]);
+      const text = called && readText(f);
+      return text != null && called.test(text);
     });
     if (!targets.length) break;
-    let config = writeRules(rules);
-    let pass;
-    try {
-      pass = inBatches(
-        targets,
-        (batch, timeoutMs) => {
-          let r = run(batch, [config.file], timeoutMs, copies);
-          // A generated rule Semgrep cannot parse -- a helper named in a way no pattern can spell -- is
-          // dropped and the pass re-run, rather than failing the whole check over one helper. Found on
-          // NetBox, whose Django migration modules are named 0096_multi_protocol_services.
-          for (let retry = 0; retry < 5 && r.error && /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.test(r.error); retry++) {
-            const bad = /Rule parse error in rule \S*?(hop\d+-\d+(?:--summary)?)\b/.exec(r.error)[1];
-            const kept = rules.filter((x) => x.id !== bad);
-            if (kept.length === rules.length) break;
-            rules.splice(0, rules.length, ...kept);
-            config.done();
-            config = writeRules(rules);
-            r = run(batch, [config.file], timeoutMs, copies);
-          }
-          return r;
-        },
-        limits,
-        spent
-      );
-    } finally {
-      config.done();
-    }
-    if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
-    for (const f of pass.timedOut) timedOut.add(f);
-    for (const f of pass.notReached) notReached.add(f);
-    for (const f of pass.refused) refused.add(f);
-    for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
-    for (const doc of pass.docs) {
-      for (const e of doc.errors || []) {
-        const own = e.path ? semgrepOwnFailure(e) : null;
-        if (own && !failed.has(e.path)) failed.set(e.path, own);
+    // One Semgrep call after another over `paths`, with `perRule` helpers to a rule. Where Semgrep cannot
+    // read a call to a helper as a pattern -- one named in a way no pattern can spell -- it drops the rule
+    // and every helper in it, so it is asked for all such patterns and the pass is run again without
+    // them, rather than failing the whole check over one helper. Found on NetBox, whose Django migration
+    // modules are named 0096_multi_protocol_services.
+    const refusedPatterns = () => {
+      const config = writeRules(patternRules(entries));
+      try {
+        // Of a file in no language the rules are for: they are read, and nothing is scanned.
+        return run([config.file], [config.file], limits.timeoutMs).refusedRules || [];
+      } finally {
+        config.done();
       }
-      for (const x of doc.results || []) {
-        const id = String(x.check_id).split(".").pop();
-        const m = meta.get(id);
-        if (!m) continue;
-        if (id.endsWith("--summary")) {
-          // A helper of a helper is only as sure as the call that links them: through an overloaded
-          // or twice-defined name, the inner function may not be the one that injects.
-          const next = toSummary(x, m.summary.base, m.summary, readText);
-          if (next) next.sure = m.summary.sure !== false && resolves(m.summary, m.form, x.path);
-          add(next);
-          continue;
+    };
+    const scan = (paths, perRule) => {
+      const { rules, sinks } = hopRules(entries, perRule);
+      const found = [];
+      for (let i = 0; i < rules.length; i += RULES_PER_CALL) {
+        const config = writeRules(rules.slice(i, i + RULES_PER_CALL));
+        let pass;
+        try {
+          pass = inBatches(paths.filter((f) => !leftOut(f)), (batch, timeoutMs) => run(batch, [config.file], timeoutMs, copies), limits, spent);
+        } finally {
+          config.done();
         }
-        const s = m.summary;
-        findings.push({
-          rule: `${s.base}--via-helper`,
-          category: s.category,
-          blocking: s.sure !== false && resolves(s, m.form, x.path),
-          message: `${byId.get(s.base).message}, through a call to a project helper`,
-          at: `${rel(x.path)}:${x.start.line}`,
-          via: chain(s),
-          viaAt: `${rel(s.file)}:${s.defLine}`,
-        });
+        const kept = pass.refusedRules && withoutRefused(entries, refusedPatterns());
+        if (kept) {
+          entries = kept;
+          return scan(paths, perRule);
+        }
+        if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
+        for (const f of pass.timedOut) timedOut.add(f);
+        for (const f of pass.notReached) notReached.add(f);
+        for (const f of pass.refused) refused.add(f);
+        for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
+        for (const doc of pass.docs) {
+          found.push(...(doc.results || []));
+          for (const f of slowFiles(doc)) slow.add(f);
+          for (const e of doc.errors || []) {
+            const own = e.path ? semgrepOwnFailure(e) : null;
+            if (own && !failed.has(e.path)) failed.set(e.path, own);
+          }
+        }
       }
+      return { found: hopResults(found, sinks) };
+    };
+    // Semgrep allows a function so much time under each rule, and a rule for forty helpers asks more of it
+    // than a rule for one. So a file with a function that has used it up, in this pass or one before, is
+    // read with a rule for each helper.
+    const shared = scan(targets.filter((f) => !slow.has(f)), SINKS_PER_RULE);
+    if (shared.error) return { error: shared.error };
+    const apart = scan(targets.filter((f) => slow.has(f)), 1);
+    if (apart.error) return { error: apart.error };
+    const found = [...shared.found.filter(({ x }) => !slow.has(x.path)), ...apart.found];
+    for (const { x, entry: m } of found.sort((a, b) => (a.x.path < b.x.path ? -1 : a.x.path > b.x.path ? 1 : 0))) {
+      if (m.next) {
+        // A helper of a helper is only as sure as the call that links them: through an overloaded
+        // or twice-defined name, the inner function may not be the one that injects.
+        const next = toSummary(x, m.summary.base, m.summary, readText, jsOf, noPlace);
+        if (next) next.sure = m.summary.sure !== false && settled(() => resolves(m.summary, m.form, x.path, x.start.offset));
+        add(next);
+        continue;
+      }
+      const s = m.summary;
+      findings.push({
+        rule: `${s.base}--via-helper`,
+        category: s.category,
+        blocking: s.sure !== false && settled(() => resolves(s, m.form, x.path, x.start.offset)),
+        message: `${byId.get(s.base).message}, through a call to a project helper`,
+        at: `${rel(x.path)}:${x.start.line}`,
+        via: chain(s),
+        viaAt: `${rel(s.file)}:${s.defLine}`,
+      });
     }
   }
-  return { findings, failed, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
+  // A helper that could not be read leaves something unchecked only where a call with an argument could
+  // mean it. `cache.get(x)` is another object's, and a name the calling file defines itself, takes as a
+  // parameter or imports from elsewhere is not the helper either.
+  const handedOn = new Map();
+  const couldMean = (name, home, f, text, { index, open }) => {
+    const js = jsOf(f);
+    if (js?.opensParams(open) || js?.declares(index) || /^\s*\)/.test(text.slice(open + 1, open + 200))) return false;
+    const before = text.slice(Math.max(0, index - 200), index);
+    const own = /\bthis\s*(?:\?\s*)?\.\s*#?$/.test(before);
+    // Semgrep calls a function with no name that is exported `default`.
+    if (!own && isKeyword(name)) return false;
+    if (!own && /\.\s*$/.test(before)) return false;
+    // In the helper's own file what was read is not to be relied on, nor where the reader saw no call.
+    if (f === home || !js?.calleeAt(name, open + 1)) return true;
+    const fromHelper = ({ spec, imported }) => {
+      if (imported !== name || isBuiltin(spec)) return false;
+      if (!spec.startsWith(".")) return !fromPackage(f, spec);
+      // The file imported can be the helper's own, or hand it on from there.
+      const key = JSON.stringify([f, spec, name]);
+      if (!handedOn.has(key)) handedOn.set(key, files.some((p) => imports(f, spec, p) && jsOf(p) && reachable(jsOf(p), name).length));
+      return !handedOn.get(key);
+    };
+    // A name or a property given several values can be the helper where any of them can.
+    if (own) {
+      const found = heldAt(name, f, js, index);
+      const its = found ? [...found.set, ...found.proto].flatMap((p) => p.held) : [];
+      return !its.some((b) => b.type === "function") || its.some((b) => b.type === "import" && (found.file !== f || fromHelper(b)));
+    }
+    const seen = js.visible(name, index);
+    return seen.length ? seen.some(fromHelper) : !Object.hasOwn(globalThis, name);
+  };
+  const called = (name, home) =>
+    files.some((f) => {
+      const text = JS_LANGS.has(LANG_OF_EXT[path.extname(f)]) ? readText(f) : null;
+      return Boolean(text?.includes(name)) && callsOf(text, name).some((call) => couldMean(name, home, f, text, call));
+    });
+  for (const [f, names] of unplaced) {
+    for (const name of names) if (!settled(() => called(name, f))) names.delete(name);
+    if (!names.size) unplaced.delete(f);
+  }
+  return { findings, unplaced, unread, failed, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
 }
 
 export function sastFailures(projectDir, { taskText = "", reviews = [], limits } = {}) {

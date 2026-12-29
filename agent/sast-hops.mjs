@@ -28,23 +28,29 @@
 //   - called through the class or module that defines it (`User.authenticate(...)`), under the same
 //     condition on that file's definitions.
 // A call through any other receiver (`$obj.query(x)`) could be anyone's `query`, and is an advisory.
+//
+// In JavaScript and TypeScript a function is as often a value under a name, so there the definitions,
+// and what a name means where it is called, are read by js-functions.mjs.
 
 import { readFileSync, writeFileSync, rmSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import YAML from "yaml";
 import { makeTempDir, tempWriteError } from "../lib/temp-dir.mjs";
+import { boundNames } from "./js-functions.mjs";
 
 const RULES_DIR = fileURLToPath(new URL("./sast-rules/", import.meta.url));
 
 export const MAX_HOPS = 3;
 
 // What a function definition looks like, per Semgrep language, with $F its name and $P a parameter.
-// Each was checked against real Semgrep before it was written down.
+// Each was checked against real Semgrep before it was written down. In JavaScript and TypeScript
+// `function $F` matches a function held under a property as well, and `$F = function` an arrow, async or
+// not; `$F = (...) => $BODY` missed the async ones.
 const DEFINITIONS = {
   python: ["def $F(..., $P, ...):\n  ...", "async def $F(..., $P, ...):\n  ..."],
-  javascript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = (..., $P, ...) => $BODY"],
-  typescript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = (..., $P, ...) => $BODY"],
+  javascript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = function (..., $P, ...) { ... }"],
+  typescript: ["function $F(..., $P, ...) { ... }", "class $C { ... $F(..., $P, ...) { ... } ... }", "$F = function (..., $P, ...) { ... }"],
   java: ["$RET $F(..., $T $P, ...) { ... }"],
   csharp: ["$RET $F(..., $T $P, ...) { ... }"],
   kotlin: ["fun $F(..., $P: $T, ...) { ... }", "fun $F(..., $P: $T, ...) = $E"],
@@ -62,6 +68,8 @@ const LANG_OF_EXT = {
   ".rb": "ruby", ".php": "php", ".rs": "rust", ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp",
   ".hpp": "cpp", ".hh": "cpp",
 };
+
+const JS_LANGS = new Set(["javascript", "typescript"]);
 
 // A separator Semgrep passes through a message untouched and no identifier contains.
 const SEP = "~~";
@@ -200,6 +208,27 @@ function locate(text, name, param, sinkOffset) {
   return null;
 }
 
+const squeeze = (s) => s.replace(/\s+/g, "");
+
+/**
+ * The function in `js` (js-functions.mjs) that a summary names: the innermost around its sink. The sink can
+ * be outside it, where the parameter is kept in a variable that another function reads: then it is the only
+ * function with that name and parameter, or null when there are two.
+ */
+function locateJs(js, name, param, sinkOffset) {
+  let best = null;
+  const outside = [];
+  for (const f of js.functions) {
+    if (f.name !== name) continue;
+    const index = f.params.findIndex((p) => (/^[{[]/.test(param) ? squeeze(p).startsWith(squeeze(param)) : boundNames(p).some((b) => b.name === param)));
+    if (index < 0) continue;
+    const found = { ...f, offset: f.from, index, shift: 0 };
+    if (sinkOffset < f.from || sinkOffset >= f.to) outside.push(found);
+    else if (!best || f.to - f.from <= best.to - best.from) best = found;
+  }
+  return best || (new Set(outside.map((f) => f.from)).size === 1 ? outside[0] : null);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Calls to a summarised helper, as Semgrep patterns, by how surely they reach that helper.
 // ---------------------------------------------------------------------------------------------
@@ -233,6 +262,7 @@ function callForms(lang, s) {
     case "typescript":
       bare.push(`${F}(${all})`, `this.${F}(${all})`);
       receiver.push(`$O.${F}(${all})`);
+      if (s.hidden) bare.push(`this.#${F}(${all})`);
       break;
     case "go":
       bare.push(`${F}(${all})`);
@@ -284,63 +314,206 @@ export function qualifierOf(s) {
   return s.cls;
 }
 
-const sinkOf = (patterns) => [{ patterns: [{ "pattern-either": patterns.map((p) => ({ pattern: p })) }, { "focus-metavariable": "$X" }] }];
-
 /**
- * The rules for one pass after the first: for every new summary, request data reaching a call to it
- * (a finding), and a function's parameter reaching a call to it (the next pass's summary).
+ * What one pass after the first looks for: for every new summary, request data reaching a call to it (a
+ * finding), and a function's parameter reaching a call to it (the next pass's summary). One entry for
+ * each way of calling it, and `id` keeps the order results are read in.
  */
-export function hopRules(summaries, taintRulesById, hop) {
-  const rules = [];
-  const meta = new Map();
-  let n = 0;
-  for (const s of summaries) {
-    const base = taintRulesById.get(s.base);
+export function hopEntries(summaries, taintRulesById, hop) {
+  const entries = [];
+  for (const summary of summaries) {
+    const base = taintRulesById.get(summary.base);
     if (!base) continue;
-    const forms = callForms(s.lang, s);
-    for (const [form, patterns] of Object.entries(forms)) {
+    for (const [form, patterns] of Object.entries(callForms(summary.lang, summary))) {
       if (!patterns.length) continue;
-      const id = `hop${hop}-${n++}`;
-      meta.set(id, { summary: s, form });
-      rules.push({
-        id,
-        mode: "taint",
-        languages: base.languages,
-        severity: form === "receiver" ? "WARNING" : "ERROR",
-        message: "helper call",
-        metadata: { category: base.metadata?.category },
-        "pattern-sources": base["pattern-sources"],
-        "pattern-sinks": sinkOf(patterns),
-        ...(base["pattern-sanitizers"] ? { "pattern-sanitizers": base["pattern-sanitizers"] } : {}),
-      });
+      entries.push({ id: `hop${hop}-${entries.length}`, base, summary, form, patterns, next: false });
       // Helpers of helpers follow only calls that resolve: a summary built on `$obj.query(x)` would
       // make every caller of every `query` a sink.
-      if (form !== "receiver") {
-        const sid = `hop${hop}-${n++}--summary`;
-        meta.set(sid, { summary: s, form });
-        rules.push(summaryRule(sid, base, sinkOf(patterns)));
+      if (form !== "receiver") entries.push({ id: `hop${hop}-${entries.length}--summary`, base, summary, form, patterns, next: true });
+    }
+  }
+  return entries;
+}
+
+// Semgrep follows request data through a file again for every rule, and a rule for each helper made a
+// pass cost what its helpers did: 615 rules over 208 files of this repository took 150 s, and the same
+// calls as the sinks of 18 rules take 26 s. Not all in one rule: the message
+// names every sink (sinkArgument), and it is written out with each result.
+export const SINKS_PER_RULE = 40;
+
+// The argument each sink of a rule looks at has a name of its own, and the rule's message ends with all
+// of them. Semgrep writes the source text for the one that matched and leaves the others as they are,
+// which is what says which sink a result is for.
+const sinkArgument = (i) => `$HOPARG_${String(i).padStart(2, "0")}`;
+const ARGUMENT = /(?<![\w$])\$X(?![\w$])/g; // and not in a helper's name, which can hold a `$`
+
+// The helper's name in a call Semgrep reads in code and not in a pattern: PHP's `A::print($x)`.
+const NAME = "$HOPNAME";
+const byName = (pattern, name) => {
+  const qualifier = /^[^(]*(?:::|\.)/.exec(pattern)?.[0];
+  return qualifier && pattern.startsWith(`${qualifier}${name}(`) ? `${qualifier}${NAME}${pattern.slice(qualifier.length + name.length)}` : null;
+};
+const asPattern = (pattern, name) =>
+  pattern.includes(`${NAME}(`)
+    ? { patterns: [{ pattern }, { "metavariable-regex": { metavariable: NAME, regex: `^${esc(name)}$` } }] }
+    : { pattern };
+
+/**
+ * The entries as Semgrep rules, those that differ only in the call they look for as sinks of one rule,
+ * `perRule` at most, which has the `id` of the first.
+ * `sinks` maps a rule's id to its sinks in order, each a list of the entries it stands for: helpers of
+ * one name in two files are called alike.
+ */
+export function hopRules(entries, perRule = SINKS_PER_RULE) {
+  const groups = new Map();
+  for (const e of entries) {
+    const key = JSON.stringify([e.base.id, e.form, e.next]);
+    const group = groups.get(key) || groups.set(key, new Map()).get(key);
+    const calls = JSON.stringify([e.patterns, e.summary.name]);
+    (group.get(calls) || group.set(calls, []).get(calls)).push(e);
+  }
+  const rules = [];
+  const sinks = new Map();
+  for (const group of groups.values()) {
+    // Two sinks that can match one argument are not put in one rule, which would report one of them:
+    // the same position of the same name, or, where an argument can be given by name, the same name.
+    const parts = [];
+    for (const same of group.values()) {
+      const { name, index, lang } = same[0].summary;
+      const argument = NAMED_ARGUMENT[lang] ? name : `${name} ${index}`;
+      let part = parts.find((p) => p.sinks.length < perRule && !p.has.has(argument));
+      if (!part) parts.push((part = { sinks: [], has: new Set() }));
+      part.sinks.push(same);
+      part.has.add(argument);
+    }
+    for (const { sinks: list } of parts) {
+      const { id, base, form, next } = list[0][0];
+      const calls = list.map(([{ patterns, summary }], i) => ({
+        patterns: [{ "pattern-either": patterns.map((p) => asPattern(p.replace(ARGUMENT, () => sinkArgument(i)), summary.name)) }, { "focus-metavariable": sinkArgument(i) }],
+      }));
+      const names = list.map((_, i) => SEP + sinkArgument(i)).join("");
+      sinks.set(id, list);
+      if (next) {
+        const rule = summaryRule(id, base, calls);
+        rules.push({ ...rule, message: rule.message + names });
+      } else {
+        rules.push({
+          id,
+          mode: "taint",
+          languages: base.languages,
+          severity: form === "receiver" ? "WARNING" : "ERROR",
+          message: `helper call${names}`,
+          metadata: { category: base.metadata?.category },
+          "pattern-sources": base["pattern-sources"],
+          "pattern-sinks": calls,
+          ...(base["pattern-sanitizers"] ? { "pattern-sanitizers": base["pattern-sanitizers"] } : {}),
+        });
       }
     }
   }
-  return { rules, meta };
+  return { rules, sinks };
+}
+
+/**
+ * Every pattern of `entries` as a rule of its own. Semgrep names one pattern it cannot read for each rule
+ * it refuses, so this is how to be told of all of them at once.
+ */
+export function patternRules(entries) {
+  const rules = new Map();
+  for (const { base, patterns, summary } of entries) {
+    for (const p of patterns.flatMap((p) => [p, byName(p, summary.name)].filter(Boolean))) {
+      const key = JSON.stringify([p, base.languages]);
+      if (!rules.has(key)) rules.set(key, { id: `pattern-${rules.size}`, languages: base.languages, severity: "INFO", message: "a call", pattern: p });
+    }
+  }
+  return [...rules.values()];
+}
+
+/**
+ * The entries without the patterns these rule parse errors quote, or null when they quote none of them.
+ * A call with the helper's name after a qualifier is looked for by name instead where Semgrep can read
+ * that. What is left out is a call through a module named `lambda`, or to `list` alone, and there the
+ * language keeps the word for itself.
+ */
+export function withoutRefused(entries, errors) {
+  const quoted = new Set(errors.map((error) => /-{5} pattern -{5}\n([\s\S]*?)\n-{5} end pattern -{5}/.exec(error)?.[1]));
+  if (!entries.some((e) => e.patterns.some((p) => quoted.has(p)))) return null;
+  return entries
+    .map((e) => ({ ...e, patterns: e.patterns.map((p) => (quoted.has(p) ? byName(p, e.summary.name) : p)).filter((p) => p && !quoted.has(p)) }))
+    .filter((e) => e.patterns.length);
+}
+
+/**
+ * Each result with the entries it is for, in the order Semgrep gives results from a rule for each
+ * entry: by place, then by rule. The first of two results for one helper decides how it was reached.
+ */
+export function hopResults(results, sinks) {
+  const files = new Map();
+  for (const x of results) {
+    const list = sinks.get(String(x.check_id).split(".").pop());
+    if (!list) continue;
+    let rest = String(x.extra?.message || "");
+    let i = list.length - 1;
+    for (; i >= 0 && rest.endsWith(SEP + sinkArgument(i)); i--) rest = rest.slice(0, -(SEP + sinkArgument(i)).length);
+    // None left out: the argument is itself written like one of the names, and could be any of them.
+    for (const entry of i < 0 ? list.flat() : list[i]) (files.get(x.path) || files.set(x.path, []).get(x.path)).push({ x, entry });
+  }
+  const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const said = (x) => String(x.extra?.message || "").split(SEP).slice(0, 3).join(SEP); // without the arguments
+  return [...files.values()].flatMap((found) =>
+    found.sort((a, b) => a.x.start.offset - b.x.start.offset || a.x.end.offset - b.x.end.offset || order(a.entry.id, b.entry.id) || order(said(a.x), said(b.x)))
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
 // Reading results
 // ---------------------------------------------------------------------------------------------
 
-/** A summary from a summary rule's result, located in its file, or null. */
-export function toSummary(result, base, via, readText) {
+// The languages that write type arguments between a function's name and its bracket: `run<T>(x)`, and
+// Rust's `run::<T>(x)`.
+const TYPE_ARGUMENTS = new Set(["javascript", "typescript", "csharp", "kotlin", "c", "cpp", "rust"]);
+
+/**
+ * What a file in `lang` that calls one of `names` holds, as a regular expression, or null for no names.
+ * Semgrep says what is a call, so `run<` is enough: looking for the `>` that closes it read the rest of
+ * the text again for each `run<` in it.
+ */
+export function mentionOf(names, lang) {
+  if (!names.length) return null;
+  const any = [...new Set(names)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return new RegExp(`(?<![\\w$])(?:${any})\\s*(?:(?:\\?\\.|::)\\s*)?[${TYPE_ARGUMENTS.has(lang) ? "(<" : "("}]`);
+}
+
+/** Where in `text` a result's offset is: Semgrep counts bytes, and a string is indexed by UTF-16 unit. */
+export function charOffset(text, bytes) {
+  if (Buffer.byteLength(text) === text.length) return bytes;
+  return Buffer.from(text).subarray(0, bytes).toString().length;
+}
+
+/**
+ * A summary from a summary rule's result, located in its file, or null. `readJs` gives a JavaScript or
+ * TypeScript file as js-functions.mjs reads it, or null; `unplaced` is told of a helper in one that
+ * could not be found there, since its callers are then not followed.
+ */
+export function toSummary(result, base, via, readText, readJs = () => null, unplaced = () => {}) {
   const [, name0, param] = String(result.extra?.message || "").split(SEP);
   if (!name0 || !param) return null;
-  const name = name0.split(".").pop();
-  if (!/^[A-Za-z_]\w*$/.test(name)) return null;
+  // `#run` is a class's private method.
+  const last = name0.split(".").pop();
+  const name = last.replace(/^#/, "");
   const lang = LANG_OF_EXT[path.extname(result.path)];
   if (!lang) return null;
+  // A name in capitals after a `$` would be a metavariable in the patterns written from it.
+  if (!(JS_LANGS.has(lang) ? /^(?!\$[A-Z_0-9]+$)[A-Za-z_$][\w$]*$/ : /^[A-Za-z_]\w*$/).test(name)) return null;
   const text = readText(result.path);
   if (text == null) return null;
-  const def = locate(text, name, param, result.start.offset);
-  if (!def) return null;
+  const js = JS_LANGS.has(lang) ? readJs(result.path) : null;
+  const at = charOffset(text, result.start.offset);
+  const def = js ? locateJs(js, name, param, at) : locate(text, name, param, at);
+  if (!def) {
+    if (JS_LANGS.has(lang)) unplaced(result.path, name);
+    return null;
+  }
   return {
     key: `${base}|${result.path}|${def.offset}|${def.index}`,
     base,
@@ -354,9 +527,12 @@ export function toSummary(result, base, via, readText) {
     index: def.index,
     shift: def.shift,
     cls: def.cls,
+    hidden: last !== name,
+    ofClass: Boolean(def.ofClass),
+    bare: def.kind === "name", // in a script, a function under a name, and not one an object holds
     sinkAt: `${result.path}:${result.start.line}`,
     via, // the summary this one reaches through, for helpers of helpers
   };
 }
 
-export { LANG_OF_EXT, SEP };
+export { LANG_OF_EXT, JS_LANGS, SEP };
