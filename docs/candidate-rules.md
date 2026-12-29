@@ -3500,6 +3500,74 @@ through. The loop has no tool that makes a link, so the project had to hold one.
 file systems `.GITLEAKSIGNORE` is the same file. A new file replaces the old one by rename, so a hard link
 is replaced and not written through.
 
+### 66. A JavaScript helper was followed only as a `function`, and not beside an arrow callback — fixed after v1.26.0
+
+Request data passed to a project's own helper blocks when the helper runs it in a shell, SQL, an
+evaluator or a file path. The search for helpers looked for `name(`, so `const run = (cmd) => exec(cmd)`
+and `const run = function (cmd) { … }` were not found, and the call was not followed. The reader of an
+argument list also ended it at the `>` of an arrow, so `run(req.query.host, (err, out) => { … })` was
+taken for a second definition of `run`, and a name defined twice only advises.
+
+**Measured** on v1.26.0: an Express handler that passes `req.query.host` to an arrow function that runs
+it with `exec` gives the general advisory on the helper and no block. With a `function` helper and
+an arrow callback in the same call it gives two advisories and no block.
+
+**Fixed:** what a name holds is read from its scope, whichever way the function is written. Both
+reproductions block at the call and name the helper. On 40 pinned projects no blocking finding was added
+or lost.
+
+### 67. A helper called with type arguments was not followed — fixed after v1.26.0
+
+The same pass chose the files to read by the text `name(`. `run<string>(x)` in TypeScript, C#, Kotlin and
+C++, and `run::<i32>(x)` in Rust, do not hold it, so a file whose only calls to a helper were written this
+way was never read for them.
+
+**Measured** on v1.26.0: an Express handler that calls `run<string>(req.query.host)`, with `run` a shell
+helper in another file, gives the advisory on the helper alone.
+
+**Fixed:** type arguments between the name and the parenthesis are read. The reproduction blocks as
+`run(x)` does. On the same 40 projects it added two advisories, both false.
+
+### 68. The unsafe loaders were known by one spelling each — fixed after v1.26.0
+
+The code-injection rules named `yaml.load`, `Marshal.load`, `YAML.load` and `unserialize`, and missed the
+same loader asked for by its other names: `yaml.load(x, Loader=yaml.Loader)`, `YAML.unsafe_load`,
+`Marshal.restore`, `\unserialize(x)`. In Ruby they did not count `request.headers` as request data,
+as the other injection rules do.
+
+**Measured** on v1.26.0: a Flask handler that loads `request.data` with `Loader=yaml.Loader`, a Rails
+controller with one action for each of `Marshal.load` of a header, `YAML.unsafe_load` and
+`Marshal.restore` of a parameter, and a PHP page that calls `\unserialize($_POST['state'])` report nothing.
+
+**Fixed:** all five calls block, with the others the [upgrade notes](upgrading.md) list. `unserialize`
+with `['allowed_classes' => false]`, which builds no object, no longer does. On 16 pinned projects in these
+languages no finding changed.
+
+### 69. A Go handler without a name was not read — fixed after v1.26.0
+
+Every pattern for request data in Go began with a named function. Many handlers are written in place, as
+in `http.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) { … })` or a Gin route, and in
+those no request data was seen at all.
+
+**Measured** on v1.26.0: a server whose one handler, written in place, puts `r.FormValue("host")` in an
+`sh -c` command reports nothing. The same body in a named function blocks.
+
+**Fixed:** a handler is read with or without a name, for shell commands, SQL, outbound requests and file
+paths. The reproduction blocks. On 12 open-source projects with Go in them, 6,733 files, nothing new
+blocked, and there were five new advisories, all false. The same change stopped `c.Query("id")` in a
+named Gin handler from being reported as a database query: 118 such findings went.
+
+### 70. In Go, the error from `strconv.Atoi` was taken for clean — fixed after v1.26.0
+
+The SQL and path rules treated everything `Atoi` gives back as a number. It gives back an error too, and
+the error quotes the text it was given.
+
+**Measured** on v1.26.0: a handler that calls `strconv.Atoi(r.FormValue("n"))` and puts `err.Error()` in an
+`INSERT` statement gives the general advisory on SQL built from a value, and no block.
+
+**Fixed:** the number is clean and the error is request data, for `Atoi` and the `Parse` functions and in
+every rule. The reproduction blocks.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not

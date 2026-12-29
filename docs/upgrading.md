@@ -2457,6 +2457,12 @@ could-not-run, naming both. The gate run outside the sandbox does not change. â†
 
 ### After v1.26.0
 
+Six of these changes find something v1.26.0 missed, so **a project that passed can fail**: helpers in
+JavaScript and TypeScript, helpers called with type arguments, two helpers of one name, unsafe loaders in
+Python, Ruby and PHP, Go handlers without a name, and open ports in more AWS resources. Four false alarms
+are gone: two in Go, one in PHP and one in Terraform. On the 48 calibration applications, the four
+controls and wolfproof itself, no authentication finding changed.
+
 **After v1.26.0: JavaScript and TypeScript helpers are followed however they are written.** Request
 data passed to a helper of the project's that runs it in a shell, SQL, an evaluator or a file path
 now blocks when the helper is an arrow function, async or not, a typed one or a function expression,

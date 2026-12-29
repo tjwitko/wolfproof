@@ -1186,7 +1186,10 @@ The default mode reads the tree only. → [Factory mode](factory-mode.md#credent
 Control: terraform-guard (`terraform`, `checkov`).
 
 **Blocks on:** Terraform plan and policy violations on AWS — a security group or EKS API open to
-`0.0.0.0/0`, for instance. A plan that cannot authenticate is reported as unscanned, never clean.
+`0.0.0.0/0`, for instance. SSH, Remote Desktop, a common database port or every port open to everyone
+blocks in a security group and its rules, the default security group, a Lightsail instance's public
+ports, a GameLift fleet and, for SSH, an EKS node group's remote access. A plan that cannot
+authenticate is reported as unscanned, never clean.
 A variable with no value is given a placeholder so that a scan-only plan can run, and a rule that
 reads an attribute set from one judged the placeholder: each such attribute is named as not checked,
 with its variable and rule (not-checked, so it blocks in factory mode), and the deployer's value is
