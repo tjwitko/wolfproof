@@ -86,15 +86,15 @@ const IN_SOURCE = /\b(?:hard[- ]?cod\w*|embedded in (?:the )?(?:source|code)|in 
 
 // The classes the injection rules block on. Any other class named in the same sentence means it asks
 // for more than they read. The loaders and calls by name the code-injection rules take request data
-// into count when a sentence names them alone: `pickle.loads`, `yaml.load`, Ruby's `Marshal.load`,
-// PHP's `unserialize`, Ruby's `constantize`, `const_get` and `public_send`, C#'s `Type.GetType`, PHP's
-// `call_user_func`.
+// into count when a sentence names them alone: `pickle.loads`, `yaml.load` and `yaml.unsafe_load`,
+// Ruby's `Marshal.load` and `Marshal.restore`, PHP's `unserialize`, Ruby's `constantize`, `const_get`
+// and `public_send`, C#'s `Type.GetType`, PHP's `call_user_func`.
 const INJECTION_COVERED = [
   /\bparameteri[sz]ed (?:quer(?:y|ies)|statements?|sql)\b|\bprepared statements?\b|\bbind (?:variables|parameters)\b|\bsql[- ]injection\b/i,
   /\b(?:os[- ]|shell[- ])?command[- ]injection\b|\bshell[- ]injection\b/i,
-  /\bcode[- ]injection\b|\beval\(?\b|\bpickle\.loads\b|\byaml\.load\b|\bunserialize\b|\bconstantize\b|\bconst_get\b|\bpublic_send\b|\bType\.GetType\b|\bcall_user_func(?:_array)?\b/i,
+  /\bcode[- ]injection\b|\beval\(?\b|\bpickle\.loads\b|\byaml\.(?:unsafe_)?load\b|\bunserialize\b|\bconstantize\b|\bconst_get\b|\bpublic_send\b|\bType\.GetType\b|\bcall_user_func(?:_array)?\b/i,
   // Ruby's `Marshal.load` by its capital: Python's `marshal.load` is not read.
-  /\bMarshal\.load\b/,
+  /\bMarshal\.(?:load|restore)\b/,
   /\bssrf\b|\bserver[- ]side request forgery\b/i,
   /\b(?:path|directory) traversal\b/i,
 ];

@@ -481,6 +481,9 @@ test("a loader or call by name the code-injection rules read is covered when nam
     "User input must not reach unserialize or call_user_func.",
     "Never call Type.GetType with request data.",
     "Request data must never reach Marshal.load.",
+    "Request data must never reach Marshal.restore.",
+    "Never call yaml.unsafe_load on request data.",
+    "Never call YAML.unsafe_load on request data.",
     "Never pass request data to YAML.load.",
   ]) {
     assert.deepEqual(alwaysOnCoverage(sentence, EVERYTHING_RAN), { coveredBy: "sast" }, sentence);

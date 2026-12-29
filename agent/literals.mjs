@@ -39,9 +39,10 @@ const IDENT = /[\w$\u0080-￿]/;
 /**
  * The string literals of JavaScript or TypeScript source, as [{ start, end, block }] (the text between
  * the quotes; for a template, each stretch of text between its substitutions), or null when the
- * source cannot be followed.
+ * source cannot be followed. `rest`, when given, is filled with the comments and regular expressions,
+ * and with `jsx` the text and tags of JSX elements, which are not followed without it.
  */
-function jsSpans(text) {
+function jsSpans(text, rest = null, jsx = false) {
   const spans = [];
   const n = text.length;
   let i = 0;
@@ -71,16 +72,82 @@ function jsSpans(text) {
     return null;
   };
 
+  // The JSX elements around the text being read, innermost last: how many tags are open in each, and
+  // whether a `{` was met in a tag or between two. An element reads as a value in brackets: its first
+  // `<` and last `>` become `(` and `)`, and all but the code in its braces is blank.
+  const elements = [];
+  const element = () => {
+    const e = elements.at(-1);
+    let s = i;
+    const upTo = (k) => {
+      if (k > s) rest.push({ start: s, end: k });
+    };
+    while (i < n) {
+      const c = text[i];
+      if (c === "{") {
+        upTo(i);
+        i++;
+        depth++;
+        subs.push({ depth, element: true });
+        return "sub";
+      }
+      if (e.inTag) {
+        if (c === '"' || c === "'") {
+          i = text.indexOf(c, i + 1);
+          if (i < 0) return null;
+          i++;
+        } else if (c === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
+          const line = text[i + 1] === "/";
+          i = text.indexOf(line ? "\n" : "*/", i + 2);
+          if (i < 0) return null;
+          if (!line) i += 2;
+        } else if (c === "<") {
+          // The type arguments of a component: `<List<Item> of={...}>`.
+          const args = /^<[^<>{}()=;]*(?:<[^<>{}()=;]*>[^<>{}()=;]*)*>/.exec(text.slice(i, i + 400));
+          if (!args) return null;
+          i += args[0].length;
+        } else if (c === ">") {
+          const own = text[i - 1] === "/";
+          e.inTag = false;
+          if (own || e.closing) e.open--;
+          if (e.open === 0) {
+            upTo(i);
+            rest.push({ start: i, end: i + 1, put: ")" });
+            i++;
+            elements.pop();
+            return "end";
+          }
+          i++;
+        } else i++;
+      } else if (c === "<") {
+        e.inTag = true;
+        e.closing = text[i + 1] === "/";
+        if (!e.closing) e.open++;
+        i += e.closing ? 2 : 1;
+      } else i++;
+    }
+    return null;
+  };
+
   while (i < n) {
     const c = text[i];
     if (c === " " || c === "\t" || c === "\n" || c === "\r") {
       i++;
+    } else if (jsx && c === "<" && regexOK && /^<(?:>|[A-Za-z_$][\w$.:-]*(?!\s*(?:,|extends\b|=))[\s/><])/.test(text.slice(i, i + 200))) {
+      rest.push({ start: i, end: i + 1, put: "(" });
+      elements.push({ open: 1, inTag: true, closing: false });
+      i++;
+      const r = element();
+      if (!r) return null;
+      regexOK = r === "sub";
     } else if (c === "/" && text[i + 1] === "/") {
       const nl = text.indexOf("\n", i);
+      rest?.push({ start: i, end: nl < 0 ? n : nl });
       i = nl < 0 ? n : nl;
     } else if (c === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
       if (end < 0) return null;
+      rest?.push({ start: i, end: end + 2 });
       i = end + 2;
     } else if (c === '"' || c === "'") {
       let j = i + 1;
@@ -120,6 +187,8 @@ function jsSpans(text) {
         else j++;
       }
       if (j >= n) return null;
+      // The slashes stay, so that a value still stands there.
+      rest?.push({ start: i + 1, end: j });
       i = j + 1;
       while (i < n && /[a-z]/i.test(text[i])) i++;
       regexOK = false;
@@ -128,6 +197,15 @@ function jsSpans(text) {
       i++;
       regexOK = true;
     } else if (c === "}") {
+      if (subs.length && subs.at(-1).element && subs.at(-1).depth === depth) {
+        subs.pop();
+        depth--;
+        i++;
+        const r = element();
+        if (!r) return null;
+        regexOK = r === "sub";
+        continue;
+      }
       if (subs.length && subs.at(-1) === depth) {
         subs.pop();
         i++;
@@ -155,8 +233,27 @@ function jsSpans(text) {
       regexOK = true;
     }
   }
-  if (depth !== 0 || subs.length) return null;
+  if (depth !== 0 || subs.length || elements.length) return null;
   return spans;
+}
+
+/**
+ * JavaScript or TypeScript source with the text of its strings, templates and regular expressions, and
+ * its comments, blanked: every offset and line holds. With `jsx`, so are JSX elements but for the code
+ * in their braces. Null when the source cannot be followed.
+ */
+export function maskedJs(text, { jsx = false } = {}) {
+  const rest = [];
+  const spans = jsSpans(text, rest, jsx);
+  if (!spans) return null;
+  const parts = [];
+  let at = 0;
+  for (const { start, end, put } of [...spans, ...rest].sort((a, b) => a.start - b.start)) {
+    parts.push(text.slice(at, start), put || text.slice(start, end).replace(/[^\n]/g, " "));
+    at = end;
+  }
+  parts.push(text.slice(at));
+  return parts.join("");
 }
 
 // A Python string prefix: r, u, b, f and their pairs, in either case.

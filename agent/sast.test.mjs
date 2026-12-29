@@ -787,8 +787,11 @@ test("without semgrep, the code is reported as not checked, not as clean", () =>
 // A batch semgrep does not finish. A stand-in semgrep on PATH: in the first pass it sleeps on a file
 // that says STALL_FIRST, and in a helper pass on one that says STALL_HOP (or FAKE_SEMGREP_SLOW_MS a
 // file, in either); it reports a command injection on a line that says INJECTED, and summarises
-// `def helper(cmd)` as a helper whose parameter reaches a shell. It logs how many files each call was
-// given.
+// each `def helper(cmd)`, `def helper2(cmd)` and so on as a helper whose parameter reaches a shell. It
+// logs how many files each call was given. A function in a file that says SLOW_FIRST, or SLOW_HOP in a
+// helper pass, uses up the time it is allowed; and of a SLOW_HOP file the call on line 1 is reported by
+// rules with two helpers in one, and the call on line 2 by rules with one. A file that says CALL_HOP has a
+// call to a helper on the line with the number of the first rule the call was given.
 const FAKE_SEMGREP = `#!${process.execPath}
 const fs = require("fs");
 const args = process.argv.slice(2);
@@ -817,26 +820,42 @@ if (hop && texts.some((t) => t.includes("BREAK_HOP"))) {
   process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [{ level: "error", message: "the stand-in failed" }] }));
   process.exit(2);
 }
+// REFUSE_FIRST, or REFUSE_HOP in a helper pass: a rule is refused, with FAKE_SEMGREP_REFUSED as its error,
+// and a file parsed in part after it makes the exit status 0, or 2 with EXIT_2.
+if (texts.some((t) => t.includes(hop ? "REFUSE_HOP" : "REFUSE_FIRST"))) {
+  const part = { code: 3, level: "warn", type: ["PartialParsing", []], path: files[0], message: "Syntax error" };
+  process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [JSON.parse(process.env.FAKE_SEMGREP_REFUSED), part] }));
+  process.exit(texts.some((t) => t.includes("EXIT_2")) ? 2 : 0);
+}
 wait(files.length * Number(process.env.FAKE_SEMGREP_SLOW_MS || 0));
 // HOP_SUMMARY: in a helper pass, a helper \`wrap(c)\` that passes its parameter to \`helper\`, as the pass's
 // summary rule reports one, so that a second pass looks for calls to it.
 const summaryRule = /\\bid: (\\S*hop\\d+-\\d+--summary)\\b/.exec(configText)?.[1];
+const findingRule = /\\bid: (\\S*hop\\d+-\\d+)\\s/.exec(configText)?.[1];
 const results = hop ? files.flatMap((f, i) => (texts[i].includes("HOP_SUMMARY") && summaryRule ? [{
     check_id: summaryRule, path: f,
     start: { line: texts[i].slice(0, texts[i].indexOf("helper(c)")).split("\\n").length, col: 5, offset: texts[i].indexOf("helper(c)") },
     end: { line: 3, col: 6, offset: texts[i].indexOf("helper(c)") + 1 },
     extra: { severity: "INFO", message: "summary~~wrap~~c", metadata: { category: "command injection" } },
+  }] : texts[i].includes("SLOW_HOP") ? [{
+    check_id: findingRule, path: f,
+    start: { line: configText.includes("$HOPARG_01") ? 1 : 2, col: 1, offset: 0 }, end: { line: 2, col: 2, offset: 1 },
+    extra: { severity: "ERROR", message: "helper call", metadata: { category: "command injection" } },
+  }] : texts[i].includes("CALL_HOP") ? [{
+    check_id: findingRule, path: f,
+    start: { line: Number(/-(\\d+)$/.exec(findingRule)[1]), col: 1, offset: 0 }, end: { line: 2, col: 2, offset: 1 },
+    extra: { severity: "ERROR", message: "helper call", metadata: { category: "command injection" } },
   }] : [])) : files.flatMap((f, i) => [
   ...(texts[i].includes("INJECTED") ? [{
     check_id: "agent.sast-rules.python-command-injection", path: f,
     start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 },
     extra: { severity: "ERROR", message: "request data reaches a shell command", metadata: { category: "command injection" } },
   }] : []),
-  ...(texts[i].includes("def helper(cmd)") ? [{
+  ...[...texts[i].matchAll(/def (helper\\d*)\\(cmd\\)/g)].map((m) => ({
     check_id: "x.python-command-injection--summary", path: f,
-    start: { line: 3, col: 5, offset: texts[i].indexOf("os.system") }, end: { line: 3, col: 6, offset: texts[i].indexOf("os.system") + 1 },
-    extra: { severity: "INFO", message: "summary~~helper~~cmd", metadata: { category: "command injection" } },
-  }] : []),
+    start: { line: 3, col: 5, offset: texts[i].indexOf("os.system", m.index) }, end: { line: 3, col: 6, offset: texts[i].indexOf("os.system", m.index) + 1 },
+    extra: { severity: "INFO", message: "summary~~" + m[1] + "~~cmd", metadata: { category: "command injection" } },
+  })),
 ]);
 // TEMP_FAIL: semgrep's error for a temporary file of its own it could not open, under TMPDIR, or
 // in a directory beside it whose name starts with TMPDIR's with ELSEWHERE; ALSO_SYNTAX: a syntax
@@ -858,7 +877,9 @@ const errors = files.flatMap((f, i) => hop ? [
   ...(texts[i].includes("ALSO_SYNTAX") ? [syntaxError(f, "function ( {")] : []),
   ...(texts[i].includes("QUOTED_SYNTAX") ? [syntaxError(f, 'function ( { Sys_error(\\"No space left on device\\")')] : []),
 ]);
-process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results, errors }));
+const slow = files.filter((f, i) => texts[i].includes(hop ? "SLOW_HOP" : "SLOW_FIRST"));
+const time = { fixpoint_timeouts: slow.map((f) => ({ error_type: "Fixpoint timeout", location: { path: f, start: { line: 1 } } })) };
+process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results, errors, time }));
 `;
 
 function withFakeSemgrep(env, fn) {
@@ -867,7 +888,7 @@ function withFakeSemgrep(env, fn) {
   writeFileSync(path.join(bin, "semgrep"), FAKE_SEMGREP);
   chmodSync(path.join(bin, "semgrep"), 0o755);
   writeFileSync(log, "");
-  const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS };
+  const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS, FAKE_SEMGREP_REFUSED: process.env.FAKE_SEMGREP_REFUSED };
   Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_SEMGREP_LOG: log }, env);
   try {
     return fn(() => readFileSync(log, "utf8").trim().split("\n").map((l) => (l.startsWith("hop ") ? l : Number(l))));
@@ -876,6 +897,82 @@ function withFakeSemgrep(env, fn) {
     rmSync(bin, { recursive: true, force: true });
   }
 }
+
+// Forty helpers in one rule ask more of the time Semgrep allows a function than one does, so a file with
+// a function that used it up is read with a rule for each helper, and only what those say of it counts.
+test("a file with a function that used up its time is read with a rule for each helper, and the others are not", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\ndef helper2(cmd):\n    os.system(cmd)\n",
+    "fast.py": "helper(a)\n",
+    "was.py": "helper(b)\n# SLOW_FIRST\n",
+    "now.py": "helper(c)\nhelper2(c)\n# SLOW_HOP\n",
+  };
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(d);
+      assert.deepEqual(calls(), [4, "hop 3", "hop 2"], "lib.py, fast.py and now.py; then now.py and was.py");
+      assert.equal(r.couldNotRun, undefined);
+      assert.match(r.failures.join("\n"), /now\.py:2 \(via helper\d?\(\) at lib\.py:\d\)/);
+      assert.doesNotMatch(r.failures.join("\n"), /now\.py:1 /, "from the rules it used up its time under");
+    })
+  );
+});
+
+test("a file that used up its time and that semgrep then failed is not read again, and is named", () => {
+  const files = { "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n", "both.py": "helper(a)\n# SLOW_HOP FULL_HOP\n" };
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(d);
+      assert.deepEqual(calls(), [2, "hop 2"]);
+      assert.match(r.couldNotRun.join("\n"), /No space left on device\), so request data 1 file\(s\) pass to a project helper was not checked: both\.py\.$/);
+    })
+  );
+});
+
+test("a rule for each of many helpers is given to semgrep a part at a time", () => {
+  const helpers = Array.from({ length: 60 }, (_, i) => `def helper${i}(cmd):\n    os.system(cmd)\n`);
+  const files = { "lib.py": `import os\n${helpers.join("")}`, "was.py": "helper1(b)\n# SLOW_FIRST CALL_HOP\n" };
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(d);
+      assert.equal(r.couldNotRun, undefined);
+      assert.deepEqual(calls(), [2, "hop 1", "hop 1", "hop 1"], "lib.py with shared rules; was.py with 300, 150 at a time");
+      assert.equal(new Set(r.failures.join("\n").match(/was\.py:\d+/g)).size, 2, "the first rules and the next, not the first again");
+    })
+  );
+});
+
+test("what semgrep finds with a rule for each helper is put with the rest in the order of the files", () => {
+  const files = { "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n", "a.py": "helper(a)\n# SLOW_FIRST CALL_HOP\n", "b.py": "helper(b)\n# CALL_HOP\n", "c.py": "helper(c)\n# SLOW_FIRST CALL_HOP\n" };
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(d);
+      assert.deepEqual(calls(), [4, "hop 2", "hop 2"], "lib.py and b.py; then a.py and c.py");
+      assert.deepEqual(r.failures.join("\n").match(/\b[abc]\.py(?=:\d+ \(via)/g), ["a.py", "b.py", "c.py"]);
+    })
+  );
+});
+
+test("where semgrep fails with a rule for each helper, the helper pass is named as not checked", () => {
+  const files = { "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n", "b.py": "helper(b)\n", "was.py": "helper(c)\n# SLOW_FIRST BREAK_HOP\n" };
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(d);
+      assert.deepEqual(calls(), [3, "hop 2", "hop 1"]);
+      assert.match(r.couldNotRun.join("\n"), /the stand-in failed/);
+    })
+  );
+});
+
+test("a file over 1 MB with a function that used up its time is read with a rule for each helper", () => {
+  const files = { "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n", "big.py": `helper(c)\n# SLOW_FIRST\nICON = "${"iVBORw0K".repeat(140_000)}"\n` };
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      assert.equal(sastFailures(d).couldNotRun, undefined);
+      assert.deepEqual(calls(), [2, "hop 1", "hop 1"], "lib.py; then big.py");
+    })
+  );
+});
 
 test("a batch semgrep does not finish is split and retried: what finished is reported, and the files that did not are named as not checked", () => {
   // Eight files, one batch. The half with slow.py times out, then the pair with it; the other pair and
@@ -934,6 +1031,21 @@ test("a helper pass semgrep does not finish names the files whose calls to helpe
   );
 });
 
+test("a helper pass scans only files in a language the helper can be called from", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "calls.py": "from lib import helper\nhelper(x)\n",
+    "page.js": "helper(x);\n",
+    "page.rb": "helper(x)\n",
+  };
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls) => {
+      assert.equal(sastFailures(dir).couldNotRun, undefined);
+      assert.deepEqual(calls(), [4, "hop 2"]);
+    })
+  );
+});
+
 test("a call stopped by a signal that is not the timeout is retried, and named by its signal, not as slow", () => {
   // As the kernel's out-of-memory killer would: SIGKILL, at once, from outside. A smaller batch may
   // fit, so it is split like a timeout; what is still killed alone is not called slow.
@@ -950,6 +1062,34 @@ test("a call stopped by a signal that is not the timeout is retried, and named b
       assert.match(r.failures[0], /: c\.py:1\./);
     })
   );
+});
+
+test("a rule semgrep refused is could-not-run, whatever its exit status, and not a rule that found nothing", () => {
+  const refusals = [
+    { level: "error", type: "Rule parse error", message: "Rule parse error in rule x" },
+    { level: "error", type: ["PatternParseError", ["x"]], message: "Pattern parse error in rule x" },
+    { level: "info", type: ["IncompatibleRule", {}], message: "Incompatible rule x" },
+    { level: "error", type: "Some error of no file", message: "Not known here" },
+  ];
+  const helper = "import os\ndef helper(cmd):\n    os.system(cmd)\n";
+  for (const refused of refusals) {
+    withFakeSemgrep({ FAKE_SEMGREP_REFUSED: JSON.stringify(refused) }, () => {
+      within({ "a.py": "x = 1\n# REFUSE_FIRST\n" }, (dir) =>
+        assert.deepEqual(sastFailures(dir).couldNotRun, [`semgrep failed: ${refused.message}; nothing was checked for injection.`])
+      );
+      within({ "lib.py": helper, "b.py": "INJECTED\nhelper(x)\n# REFUSE_HOP\n" }, (dir) => {
+        const r = sastFailures(dir);
+        assert.deepEqual(r.couldNotRun, [`semgrep failed: ${refused.message}; injection through project helpers was not checked.`]);
+        assert.match(r.failures.join("\n"), /b\.py:1/, "what the first pass found");
+      });
+    });
+  }
+  // An error about a file is that file's, as it was.
+  const own = { level: "error", type: "Fatal error", path: "a.py", message: "one file" };
+  withFakeSemgrep({ FAKE_SEMGREP_REFUSED: JSON.stringify(own) }, () => {
+    within({ "a.py": "x = 1\n# REFUSE_FIRST\n" }, (dir) => assert.equal(sastFailures(dir).couldNotRun, undefined));
+    within({ "a.py": "x = 1\n# REFUSE_FIRST EXIT_2\n" }, (dir) => assert.deepEqual(sastFailures(dir).couldNotRun, ["semgrep failed: one file; nothing was checked for injection."]));
+  });
 });
 
 test("a helper pass that fails keeps the first pass's findings and the files it left out", () => {

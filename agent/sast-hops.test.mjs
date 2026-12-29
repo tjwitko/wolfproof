@@ -10,6 +10,7 @@ import { tmpdir } from "os";
 import path from "path";
 
 import { sastFailures } from "./sast.mjs";
+import { mentionOf, loadTaintRules, hopEntries, hopRules, hopResults, patternRules, withoutRefused } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
 
 const haveSemgrep = spawnSync("semgrep", ["--version"], { env: { ...process.env, SEMGREP_ENABLE_VERSION_CHECK: "0" } }).status === 0;
@@ -257,4 +258,289 @@ scanner("a helper defined after a literal semgrep was given without its text is 
       assert.ok(r.failures.some((f) => f.includes(`through a call to a project helper: ${at}`)), JSON.stringify(r.failures));
     });
   }
+});
+
+scanner("a helper in C is followed from C++, and one in a header from C", () => {
+  const helper = (name) => `#include <stdlib.h>\nvoid ${name}(char *cmd) { system(cmd); }\n`;
+  const caller = (name) => `#include <stdlib.h>\nint main(void) {\n  ${name}(getenv("QUERY_STRING"));\n  return 0;\n}\n`;
+  within({ "run.c": helper("run_c"), "main.cpp": caller("run_c"), "run.hpp": helper("run_hpp"), "other.c": caller("run_hpp") }, (d) => {
+    const { failures } = sastFailures(d);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /main\.cpp:3 \(via run_c\(\)/);
+    assert.match(failures[0], /other\.c:3 \(via run_hpp\(\)/);
+  });
+});
+
+test("a file that could call a helper is found by the name and a bracket, in time that grows with the file", () => {
+  const holds = (lang, text) => mentionOf(["go", "run", "$r"], lang).test(text);
+  for (const text of ["run(x)", "run (x)", "run?.(x)", "$r(x)", "run<T>(x)", "run<{ a: b }>(x)", "run?.<T>(x)"]) assert.ok(holds("typescript", text), text);
+  assert.ok(holds("rust", "run::<T>(x)"));
+  for (const text of ["rerun(x)", "run.x(y)", "runs(x)", "$run(x)", "run = x", "run::go2(x)"]) assert.ok(!holds("typescript", text), text);
+  for (const lang of ["python", "ruby", "php", "go", "java"]) assert.deepEqual([holds(lang, "run(x)"), holds(lang, "run < x")], [true, false], lang);
+  assert.equal(mentionOf([], "go"), null);
+  const start = performance.now();
+  for (const text of ["run<", "run ", "run::", "run?.", `run${" ".repeat(500)}`]) assert.equal(mentionOf(["run"], "python").test(text.repeat(2e6 / text.length)), false);
+  assert.ok(performance.now() - start < 5000);
+});
+
+scanner("a helper called with type arguments, in a file that never calls it without, is followed", () => {
+  const files = {
+    "H.cs": 'public class H {\n  public static void RunCs<T>(string cmd) { Process.Start("sh", cmd); }\n}\n',
+    "A.cs": 'public class A : Controller {\n  public IActionResult Get() { H.RunCs<int>(Request.Query["a"]); return Ok(); }\n}\n',
+    "h.kt": "fun <T> runKt(cmd: String) { Runtime.getRuntime().exec(cmd) }\n",
+    "a.kt": 'fun doGet(request: HttpServletRequest) {\n  runKt<Map<String, Int>>(request.getParameter("a"))\n}\n',
+    "h.cpp": "#include <cstdlib>\ntemplate <typename T> void runCpp(const char *cmd) { system(cmd); }\n",
+    "a.cpp": '#include <cstdlib>\nint main() { runCpp<int>(getenv("QUERY_STRING")); return 0; }\n',
+    "b.h": '#include <cstdlib>\ninline int go() { runCpp<int>(getenv("QUERY_STRING")); return 0; }\n',
+    "h.rs": 'use std::process::Command;\npub fn run_rs<T>(cmd: String) { Command::new("sh").arg("-c").arg(cmd).output(); }\n',
+    "a.rs": "use axum::extract::Query;\nasync fn h(Query(q): Query<String>) { run_rs::<i32>(q); }\n",
+    "h.ts": 'import { exec } from "child_process";\nexport function runTs<T>(x: string) { exec(x); }\nexport function runObj<T>(x: string) { exec(x); }\n',
+    "a.ts": 'import { runTs } from "./h";\napp.get("/x", (req, res) => { runTs<string>(req.query.a); });\n',
+    "b.ts": 'import { runObj } from "./h";\napp.get("/x", (req, res) => { runObj<{ a: string; b: number }>(req.query.a); });\n',
+  };
+  within(files, (d) => {
+    const { failures } = sastFailures(d);
+    for (const at of ["A\\.cs:2 \\(via RunCs", "a\\.kt:2 \\(via runKt", "a\\.cpp:2 \\(via runCpp", "b\\.h:2 \\(via runCpp", "a\\.ts:2 \\(via runTs", "b\\.ts:2 \\(via runObj", "a\\.rs:2 \\(via run_rs"]) assert.match(failures.join("\n"), new RegExp(at));
+  });
+  // What is passed is not request data, so it is quiet.
+  within({ ...files, "A.cs": files["A.cs"].replace('Request.Query["a"]', '"ls"'), "a.kt": "", "a.cpp": "", "b.h": "", "a.ts": "", "b.ts": "", "a.rs": "" }, (d) => assert.deepEqual(sastFailures(d).failures, []));
+});
+
+// Semgrep gives a result's offset in bytes: past enough characters outside ASCII, the sink in the first
+// run() read as one in the second.
+scanner("two helpers of one name are told apart below text that is not ASCII", () => {
+  const app = `# ${"é".repeat(300)}
+import os
+from flask import request
+class A:
+    def run(self, x):
+        os.system(x)
+    @app.route('/')
+    def h(self):
+        self.run(request.args['a'])
+class B:
+    def run(self, x):
+        os.system("b " + x)
+`;
+  within({ "app.py": app }, (d) => {
+    const { failures } = sastFailures(d);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /app\.py:9 \(via run\(\) at app\.py:5\)/);
+  });
+});
+
+// Semgrep follows request data through a file again for every rule. With a rule for each helper, the
+// helper passes over this repository's own files grew past the time a gate run allows them.
+const base = new Map(loadTaintRules().map((r) => [r.id, r]));
+const helper = (name, more = {}) => ({ base: "javascript-command-injection", lang: "javascript", name, param: "x", index: 0, shift: 0, cls: null, file: "/p/a.js", ...more });
+const inRule = (rules, id) => rules.find((r) => r.id === id);
+
+test("a pass's rules do not grow with its helpers, and every way of calling each helper is a sink once", () => {
+  const entries = hopEntries(Array.from({ length: 120 }, (_, i) => helper(`run${i}`)), base, 1);
+  const { rules, sinks } = hopRules(entries);
+  assert.equal(entries.length, 360);
+  assert.equal(rules.length, 9, "120 helpers, 40 to a rule, in the three things a pass looks for");
+  assert.deepEqual([...sinks.values()].flat(2).map((e) => e.id).sort(), entries.map((e) => e.id).sort());
+  for (const [id, list] of sinks) {
+    assert.equal(inRule(rules, id)["pattern-sinks"].length, list.length);
+    assert.equal(new Set(list.flat().map((e) => `${e.form} ${e.next}`)).size, 1);
+  }
+  const mixed = hopEntries([helper("a"), helper("b")], base, 1).filter((e) => !e.next && e.form === (e.summary.name === "a" ? "bare" : "receiver"));
+  assert.deepEqual(hopRules(mixed).rules.map((r) => r.severity), ["ERROR", "WARNING"], "a call on an object is not in a rule with a bare one");
+  const py = (name, base) => helper(name, { base, lang: "python", file: "/p/db.py" });
+  const kinds = hopRules(hopEntries([py("run", "python-command-injection"), py("ask", "python-sql-injection")], base, 1));
+  assert.equal(kinds.rules.length, 10, "a rule for each of two injections, called bare, by module, and on an object, and two of those for the next pass");
+  assert.deepEqual(new Set(rules.map((r) => `${r.severity} ${/--summary$/.test(r.id)}`)), new Set(["ERROR false", "WARNING false", "INFO true"]));
+});
+
+test("two helpers that one call's argument could be for are not sinks of one rule; two called alike are one sink", () => {
+  const together = (a, b) => {
+    const { sinks } = hopRules(hopEntries([a, b], base, 1).filter((e) => e.form === "bare" && !e.next));
+    return [sinks.size, [...sinks.values()].flat().length];
+  };
+  assert.deepEqual(together(helper("run"), helper("run", { file: "/p/b.js" })), [1, 1], "alike in two files");
+  assert.deepEqual(together(helper("run"), helper("run", { index: 1 })), [1, 2], "another argument");
+  assert.deepEqual(together(helper("run"), helper("run", { hidden: true })), [2, 2], "a private method of the name");
+  const py = (more) => helper("run", { base: "python-command-injection", lang: "python", file: "/p/a.py", ...more });
+  assert.deepEqual(together(py(), py({ index: 1 })), [2, 2], "run(1, x=v) names the argument either could mean");
+  assert.deepEqual(together(py(), { ...py({ index: 1 }), name: "go" }), [1, 2]);
+  const [{ "pattern-sinks": calls }] = hopRules(hopEntries([helper("a$X")], base, 1)).rules;
+  assert.equal(calls[0].patterns[0]["pattern-either"][0].pattern, "a$X($HOPARG_00, ...)");
+});
+
+// Semgrep refuses every rule over one such pattern, and names one of a rule's at a time.
+scanner("helpers in many modules no pattern can name are all followed, and so are the others beside them", () => {
+  const modules = ["lambda", "class", "import", "global", "with", "yield", "async"];
+  const files = Object.fromEntries(modules.map((m) => [`app/${m}.py`, `import os\ndef run_${m}(x):\n    os.system("ls " + x)\n`]));
+  const calls = [...modules, "plain"].map((m) => `    run_${m}(request.args["v"])\n`).join("");
+  files["app/views.py"] = `import os\nfrom flask import request\ndef run_plain(x):\n    os.system("ls " + x)\n@app.route("/")\ndef view():\n${calls}`;
+  files["app/z.py"] = `import os\nfrom flask import request\nrun_plain(request.args["v"])\ndef g( { ) }:\n    x = = 3\n`; // read in part, see PARTLY
+  const r = within(files, (d) => sastFailures(d));
+  assert.equal(r.couldNotRun, undefined, JSON.stringify(r.couldNotRun));
+  assert.match(r.advisories.join("\n"), /could not be fully parsed.*app\/z\.py/);
+  for (const m of [...modules, "plain"]) assert.match(r.failures.join("\n"), new RegExp(`via run_${m}\\(\\)`), m);
+});
+
+// What Semgrep refuses a pattern with: a name the language keeps for itself. A file it reads only in part
+// comes after that in its errors, and then it exits 0 as if nothing had been refused.
+// It passes request data to a helper, or Semgrep would not parse it in the helper pass.
+const PARTLY = {
+  php: '<?php\nplain($_GET["a"]);\nfunction g( { ) }\n$x = = 3;\n',
+  rb: 'plain(params[:a])\ndef g(\n  x = = 3\nend end )\n',
+  js: 'plain(req.query.a);\nfunction g( { ) }\nconst x = = 3;\n',
+  ts: 'plain(req.query.a);\nfunction g( { ) }\nconst x = = 3;\n',
+  cs: 'class G { void f() { plain(Request.Query["a"]); } void g( { ) } int x = = 3; }\n',
+};
+const REFUSED = {
+  php: {
+    names: ["list", "print", "isset", "plain", "other"],
+    text: (names) => `<?php\nclass A {\n${names.map((n) => `  static function ${n}($x) { system("ls " . $x); }\n`).join("")}  function go() {\n${names.map((n, i) => `    ${["$this->", "self::", "A::"][i % 3]}${n}($_GET["a"]);\n`).join("")}  }\n}\n`,
+  },
+  rb: {
+    names: ["class", "plain", "other"],
+    text: (names) => `class AController < ApplicationController\n${names.map((n) => `  def ${n}(x)\n    system("ls #{x}")\n  end\n`).join("")}  def index\n${names.map((n) => `    self.${n}(params[:a])\n`).join("")}  end\nend\n`,
+  },
+  js: {
+    names: ["class", "var", "plain", "other"],
+    text: (names) => `const { exec } = require("child_process");\nclass A {\n${names.map((n) => `  ${n}(x) { exec("ls " + x); }\n`).join("")}  go(req) {\n${names.map((n) => `    this.${n}(req.query.a);\n`).join("")}  }\n}\n`,
+  },
+  cs: {
+    names: ["async", "plain", "other"],
+    text: (names) => `using System.Diagnostics;\nusing Microsoft.AspNetCore.Mvc;\npublic class A : Controller {\n${names.map((n) => `  void ${n}(string x) { Process.Start("/bin/sh", "-c " + x); }\n`).join("")}  [HttpGet]\n  public IActionResult Go() {\n${names.map((n) => `    this.${n}(Request.Query["a"]);\n`).join("")}    return Ok();\n  }\n}\n`,
+  },
+};
+REFUSED.ts = { names: REFUSED.js.names, text: (names) => REFUSED.js.text(names).replace("(x)", "(x: string)") };
+for (const [ext, { names, text }] of Object.entries(REFUSED)) {
+  scanner(`a helper named as ${ext} code keeps for itself takes no other helper with it, beside a file read in part or not`, () => {
+    for (const partly of [false, true]) {
+      const r = within({ [`a_controller.${ext}`]: text(names), ...(partly ? { [`z.${ext}`]: PARTLY[ext] } : {}) }, (d) => sastFailures(d));
+      assert.equal(r.couldNotRun, undefined, JSON.stringify(r.couldNotRun));
+      if (partly) assert.match(r.advisories.join("\n"), new RegExp(`could not be fully parsed.*z\\.${ext}`), "the file was to be read in part");
+      for (const n of names) assert.match(r.failures.join("\n"), new RegExp(`via ${n}\\(\\)`), `${n}, partly: ${partly}`);
+    }
+  });
+}
+
+scanner("a helper whose parameter reaches the shell in another function, through a variable they share, is followed", () => {
+  const app = (more = "") => `const { exec } = require("child_process");
+function setup(app) {
+  let kept = "";
+  const flush = () => { exec("ls " + kept); };
+  const keep = (dir) => { kept = dir; flush(); };
+  app.get("/a", (req, res) => { keep(req.query.dir); });
+}
+${more}`;
+  const read = (text) => within({ "app.js": text }, (d) => sastFailures(d));
+  const one = read(app());
+  assert.equal(one.couldNotRun, undefined, JSON.stringify(one.couldNotRun));
+  assert.match(one.failures.join("\n"), /app\.js:6 \(via keep\(\) at app\.js:5\)/);
+  // Another with that name and another parameter is not the one.
+  assert.match(read(app("function keep(name) { return name; }\n")).failures.join("\n") + "", /via keep\(\) at app\.js:5/);
+  // Two with that name and parameter: which one Semgrep means is not known, and that is said.
+  const two = read(app("function other() { const keep = (dir) => dir.length; return keep; }\n"));
+  assert.match(two.couldNotRun.join("\n"), /definition could not be read.*: keep in app\.js\./);
+});
+
+scanner("a method looked for by its name is that method, of that class", () => {
+  const files = {
+    "a.php": '<?php\nclass A {\n  static function print($x) { system("ls " . $x); }\n  static function printed($x) { echo_safe($x); }\n}\n',
+    "b.php": '<?php\nclass B { static function print($x) { return strlen($x); } }\nA::printed($_GET["a"]);\nB::print($_GET["a"]);\nprint($_GET["a"]);\nA::print($_GET["b"]);\n',
+  };
+  const r = within(files, (d) => sastFailures(d));
+  assert.deepEqual(r.failures.join("\n").match(/b\.php:\d+/g), ["b.php:6"]);
+});
+
+test("a pattern Semgrep cannot read is left out wherever it is, or looked for by name, and nothing else is", () => {
+  const py = (name, more) => helper(name, { base: "python-command-injection", lang: "python", ...more });
+  const say = (...patterns) => patterns.map((p) => `Rule parse error in rule tmp.pattern-3:\n Invalid pattern for Python: Stdlib.Parsing.Parse_error\n----- pattern -----\n${p}\n----- end pattern -----\n`);
+  const entries = hopEntries([py("run", { file: "/p/lambda.py" }), py("go", { file: "/p/b.py" }), py("run", { file: "/p/c.py" })], base, 1);
+  const patterns = (list) => list.map((e) => `${e.summary.file} ${e.form} ${e.next}: ${e.patterns.join(" | ")}`);
+
+  // Refused with any name after it: left out, and an entry with nothing else in it too.
+  const lambda = entries.filter((e) => e.form === "qualified" && e.summary.file === "/p/lambda.py");
+  assert.equal(lambda.length, 2);
+  const all = lambda[0].patterns;
+  const gone = withoutRefused(entries, say(...all, ...all.map((p) => p.replace(".run(", ".$HOPNAME("))));
+  assert.deepEqual(patterns(gone), patterns(entries.filter((e) => !lambda.includes(e))));
+  // One of an entry's patterns: the others stay.
+  const one = withoutRefused(entries, say("run($X, ...)"));
+  assert.equal(one.length, entries.length);
+  assert.ok(one.filter((e) => e.form === "bare" && e.summary.name === "run").every((e) => e.patterns.length === 1 && e.patterns[0] !== "run($X, ...)"));
+  // Refused for the name alone: any name, held to that one.
+  const named = withoutRefused(entries, say("lambda.run($X, ...)"));
+  const { rules } = hopRules(named);
+  const either = rules.flatMap((r) => r["pattern-sinks"]).flatMap((s) => s.patterns[0]["pattern-either"]).filter((p) => p.patterns);
+  assert.equal(either.length, 2);
+  assert.match(either[0].patterns[0].pattern, /^lambda\.\$HOPNAME\(\$HOPARG_\d+, \.\.\.\)$/);
+  assert.deepEqual(either[0].patterns[1], { "metavariable-regex": { metavariable: "$HOPNAME", regex: "^run$" } });
+
+  assert.equal(withoutRefused(entries, say("other.run($X, ...)")), null);
+  assert.equal(withoutRefused(entries, ["Rule parse error in rule tmp.hop-3: something else"]), null);
+  // Asked for once each, with the way of asking by name.
+  const asked = patternRules(entries).map((r) => r.pattern);
+  assert.equal(new Set(asked).size, asked.length);
+  for (const p of [...entries.flatMap((e) => e.patterns), "lambda.$HOPNAME($X, ...)"]) assert.ok(asked.includes(p), p);
+});
+
+test("two helpers looked for by name in one class are two sinks", () => {
+  const php = (name) => helper(name, { base: "php-command-injection", lang: "php", file: "/p/a.php", cls: "A" });
+  const entries = hopEntries([php("list"), php("print")], base, 1).filter((e) => e.form === "qualified" && !e.next);
+  const quoted = entries.flatMap((e) => e.patterns).map((p) => `Rule parse error\n----- pattern -----\n${p}\n----- end pattern -----\n`);
+  const { sinks } = hopRules(withoutRefused(entries, quoted));
+  assert.deepEqual([...sinks.values()].flat().map((s) => s.map((e) => e.summary.name).join()), ["list", "print"]);
+});
+
+test("a result is read back to the helper it is for, in the order a rule for each helper gave", () => {
+  const summaries = [helper("a", { index: 1 }), helper("b"), helper("a"), helper("b", { file: "/p/b.js" })];
+  const entries = hopEntries(summaries, base, 1).filter((e) => e.next);
+  const { rules, sinks } = hopRules(entries);
+  assert.equal(rules.length, 1);
+  const { id, message } = rules[0];
+  const said = (n, value, param = "p") => {
+    const name = `$HOPARG_${String(n).padStart(2, "0")}`;
+    assert.ok(message.includes(name));
+    return message.replace("$F", "f").replace("$P", param).replace(name, () => value);
+  };
+  const at = (path, start, end, text) => ({ check_id: `tmp.${id}`, path, start: { offset: start }, end: { offset: end }, extra: { message: text } });
+  const read = (list) => hopResults(list, sinks).map(({ x, entry }) => `${x.path}:${x.start.offset} ${entry.summary.name}${entry.summary.index} ${entry.summary.file}`);
+  // The argument's own text can hold what the message is put together with.
+  for (const value of ["v", "v~~w", "", "~~$HOPARG_02", "f(() => {\n  g();\n})"]) assert.deepEqual(read([at("/q/z.js", 5, 6, said(0, value))]), ["/q/z.js:5 a1 /p/a.js"], value);
+  assert.deepEqual(read([at("/q/z.js", 9, 10, said(2, "v")), at("/q/z.js", 5, 6, said(1, "v")), at("/q/z.js", 5, 7, said(0, "v")), at("/q/z.js", 3, 20, said(2, "v")), at("/q/b.js", 7, 8, said(0, "v"))]), [
+    "/q/z.js:3 a0 /p/a.js",
+    // Semgrep orders its rules' names as text: hop1-10 before hop1-4.
+    "/q/z.js:5 b0 /p/b.js",
+    "/q/z.js:5 b0 /p/a.js",
+    "/q/z.js:5 a1 /p/a.js",
+    "/q/z.js:9 a0 /p/a.js",
+    "/q/b.js:7 a1 /p/a.js",
+  ]);
+  const params = (list) => hopResults(list, sinks).map(({ x }) => x.extra.message.split("~~")[2]);
+  assert.deepEqual(params([at("/q/z.js", 5, 6, said(0, "v", "ab")), at("/q/z.js", 5, 6, said(0, "v", "a"))]), ["a", "ab"]);
+  assert.equal(read([at("/q/z.js", 5, 6, said(0, "$HOPARG_00"))]).length, 4, "an argument written like one of the names could be any of them");
+  assert.deepEqual(read([{ ...at("/q/z.js", 5, 6, said(0, "v")), check_id: "tmp.other" }]), []);
+});
+
+scanner("calls inside calls, and to many helpers at once, are each followed to their own helper", () => {
+  const many = Array.from({ length: 45 }, (_, i) => `function run${i}(x) { exec("ls " + x); }`);
+  const files = {
+    "app.js": [
+      `const { exec } = require("child_process");`, // 1
+      `function outer(a, b) { exec("ls " + a); return b; }`, // 2
+      `function inner(a, b) { exec("ls " + b); return a; }`, // 3
+      `const a$X = (x) => { exec("ls " + x); };`, // 4
+      `app.get("/a", (req, res) => { outer(inner(1, req.query.a), 2); });`, // 5
+      `app.get("/b", (req, res) => { inner(req.query.a, 2); });`, // 6
+      `app.get("/c", (req, res) => { a$X(req.query.a); });`, // 7
+      `app.get("/d", (req, res) => { run44(req.query.a); });`, // 8
+      `app.get("/e", (req, res) => { outer(1, req.query.a); });`, // 9
+      ...many,
+    ].join("\n"),
+  };
+  const r = within(files, (d) => sastFailures(d));
+  assert.equal(r.couldNotRun, undefined, JSON.stringify(r.couldNotRun));
+  const found = r.failures.join("\n");
+  assert.match(found, /app\.js:5 \(via (?:inner\(\) at app\.js:3|outer\(\) at app\.js:2)\)/);
+  assert.match(found, /app\.js:7 \(via a\$X\(\) at app\.js:4\)/);
+  assert.match(found, /app\.js:8 \(via run44\(\) at app\.js:54\)/);
+  assert.doesNotMatch(found, /app\.js:[69] /);
 });

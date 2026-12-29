@@ -95,6 +95,9 @@ rules:
       - pattern-either:
           - pattern: params
           - pattern: request.params
+          - pattern: request.query_parameters
+          - pattern: request.request_parameters
+          - pattern: request.headers
           - pattern: request.body
           - pattern: request.raw_post
           - pattern: cookies
@@ -106,7 +109,21 @@ rules:
               - pattern: $O.class_eval($X, ...)
               - pattern: $O.module_eval($X, ...)
               - pattern: Marshal.load($X, ...)
+              - pattern: Marshal.restore($X, ...)
               - pattern: YAML.load($X, ...)
+              - pattern: YAML.unsafe_load($X, ...)
+              - pattern: YAML.load_stream($X, ...)
+              - pattern: Psych.load($X, ...)
+              - pattern: Psych.unsafe_load($X, ...)
+              - pattern: Psych.load_stream($X, ...)
+              - pattern: "::Marshal.load($X, ...)"
+              - pattern: "::Marshal.restore($X, ...)"
+              - pattern: "::YAML.load($X, ...)"
+              - pattern: "::YAML.unsafe_load($X, ...)"
+              - pattern: "::YAML.load_stream($X, ...)"
+              - pattern: "::Psych.load($X, ...)"
+              - pattern: "::Psych.unsafe_load($X, ...)"
+              - pattern: "::Psych.load_stream($X, ...)"
               - pattern: Object.const_get($X, ...)
               - pattern: $O.send($X, ...)
               - pattern: $O.public_send($X, ...)
