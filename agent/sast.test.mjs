@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync, readlinkSync, chmodSync } from "fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, symlinkSync, readlinkSync, chmodSync } from "fs";
 import { spawnSync } from "child_process";
 import fsModule from "fs";
 import { syncBuiltinESMExports } from "module";
@@ -814,6 +814,12 @@ if (refused) {
   process.exit(2);
 }
 const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// semgrep's scan is a process it starts, which holds its output open.
+if (texts.some((t) => /STALL_|KILLED_/.test(t))) {
+  const worker = require("child_process").spawn("sleep", ["60"], { stdio: ["ignore", "inherit", "inherit"] });
+  fs.appendFileSync(process.env.FAKE_SEMGREP_LOG + ".workers", worker.pid + "\\n");
+  worker.unref();
+}
 if (texts.some((t) => t.includes(hop ? "STALL_HOP" : "STALL_FIRST"))) wait(10000);
 if (!hop && texts.some((t) => t.includes("KILLED_FIRST"))) process.kill(process.pid, "SIGKILL");
 if (hop && texts.some((t) => t.includes("BREAK_HOP"))) {
@@ -891,7 +897,10 @@ function withFakeSemgrep(env, fn) {
   const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS, FAKE_SEMGREP_REFUSED: process.env.FAKE_SEMGREP_REFUSED };
   Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_SEMGREP_LOG: log }, env);
   try {
-    return fn(() => readFileSync(log, "utf8").trim().split("\n").map((l) => (l.startsWith("hop ") ? l : Number(l))));
+    return fn(
+      () => readFileSync(log, "utf8").trim().split("\n").map((l) => (l.startsWith("hop ") ? l : Number(l))),
+      () => readFileSync(log + ".workers", "utf8").trim().split("\n").map(Number)
+    );
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     rmSync(bin, { recursive: true, force: true });
@@ -1090,6 +1099,38 @@ test("a rule semgrep refused is could-not-run, whatever its exit status, and not
     within({ "a.py": "x = 1\n# REFUSE_FIRST\n" }, (dir) => assert.equal(sastFailures(dir).couldNotRun, undefined));
     within({ "a.py": "x = 1\n# REFUSE_FIRST EXIT_2\n" }, (dir) => assert.deepEqual(sastFailures(dir).couldNotRun, ["semgrep failed: one file; nothing was checked for injection."]));
   });
+});
+
+test("no scan is left running by a call that was stopped, in the first pass, a helper pass or a retry", () => {
+  const files = {
+    "lib.py": "import os\ndef helper(cmd):\n    os.system(cmd)\n",
+    "a.py": "helper(a)\n",
+    "slow.py": "STALL_FIRST\n",
+    "slow_hop.py": "helper(b)\n# STALL_HOP\n",
+    "crash.py": "KILLED_FIRST\n",
+  };
+  within(files, (dir) =>
+    withFakeSemgrep({}, (calls, workers) => {
+      const r = sastFailures(dir, { limits: { batch: 8, minBatch: 1, timeoutMs: 1500, retryBudgetMs: 60_000 } });
+      const lines = r.couldNotRun.join("\n");
+      assert.match(lines, /did not finish within 1\.5s on 1 file\(s\).*: slow\.py\./);
+      assert.match(lines, /was stopped by SIGKILL on 1 file\(s\).*: crash\.py\./);
+      assert.match(lines, /did not finish within 1\.5s on 1 file\(s\).*: slow_hop\.py\./);
+      assert.ok(calls().filter((c) => /^hop/.test(c)).length > 1, "the helper pass was not retried");
+      // A killed process is there until it is next run, and in a container may stay as a zombie.
+      const running = (pid) => {
+        try {
+          process.kill(pid, 0);
+          return !/^State:\s+Z/m.test(existsSync(`/proc/${pid}/status`) ? readFileSync(`/proc/${pid}/status`, "utf8") : "");
+        } catch {
+          return false;
+        }
+      };
+      for (let i = 0; i < 50 && workers().some(running); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      const left = workers().filter(running);
+      assert.deepEqual(left, [], `of ${workers().length} started`);
+    })
+  );
 });
 
 test("a helper pass that fails keeps the first pass's findings and the files it left out", () => {
