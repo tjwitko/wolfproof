@@ -965,11 +965,15 @@ where there is one.
 **How it is calibrated.** The [calibration corpus](development.md#the-calibration-corpus) holds the
 rules to known answers at pinned commits:
 
-- Across sixteen real applications — about 26,700 files, in every language the rules cover except
+- Across 22 real applications — about 29,200 files, in every language the rules cover except
   C++ — they block twice, both on Jellyfin's admin endpoint that writes a file where the request
   says, which is what the rule describes.
-- They find the documented vulnerabilities in the deliberately vulnerable WebGoat (3), RailsGoat
-  (6), Juice Shop (11), PyGoat (8) and dvcsharp-api (2).
+- In six deliberately vulnerable applications they block 77 times. Each finding was read against the
+  application's source, and 70 are real: OWASP's WebGoat (13 of 13), RailsGoat (8 of 8), PyGoat
+  (10 of 10) and Juice Shop (8 of 11), DVWA (29 of 33) and dvcsharp-api (2 of 2). The other seven are
+  code guarded by a check or a lookup, which taint analysis does not see.
+- These counts say what the rules report, not how many of those applications' vulnerabilities they
+  miss.
 
 ### Dependencies
 
@@ -1471,7 +1475,7 @@ Listed so that a clean verdict is read for what it is.
 - **Memory safety in C and C++.** Beyond `gets()`, buffer overflows, use-after-free and integer
   overflow are not checked: the patterns that find them flag most C code, and a check that blocks most
   projects gets switched off. A sanitiser build (`-fsanitize=address`) and a fuzzer find them better.
-- **Proof that the Go, Rust, C and C++ rules find injection in real code.** They are tested on
+- **Proof that the Go, Rust, Kotlin, C and C++ rules find injection in real code.** They are tested on
   annotated samples and on real projects with none, which shows they do not over-fire; no
   deliberately vulnerable application in those languages is in the calibration corpus, so nothing
   shows they catch a real one. C++ has no real application in it at all.

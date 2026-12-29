@@ -57,6 +57,8 @@ the rules or the validator change, and on demand; it is not a required check.
 | JavaScript/TypeScript | Juice Shop | Outline |
 | Python | PyGoat | NetBox |
 | C# | dvcsharp-api, Jellyfin | eShop, Bitwarden server |
+| PHP | DVWA | BookStack, Symfony demo |
+| Kotlin | **none** | Spring PetClinic (Kotlin), Ktor samples, Spring RealWorld (Kotlin), Ktor RealWorld |
 | Go | **none** | Gitea |
 | Rust | **none** | Lemmy, Meilisearch |
 | C | **none** — Damn Vulnerable C Program's bugs are memory safety, and it correctly scores 0 | curl, git, Redis, nginx |
