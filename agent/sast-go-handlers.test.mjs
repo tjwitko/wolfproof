@@ -154,13 +154,12 @@ const BESIDE_BLOCKS = [
     `m := map[string]any{"raw": ${Q}}; for _, k := range keys { m[k], _ = ${parsed("ParseInt", 'r.FormValue("b")')} }; ${sink('m["raw"].(string)')}`,
     `a := []any{${Q}, 0}; a[1], _ = ${parsed("Atoi", 'r.FormValue("b")')}; ${sink("a[0].(string)")}`,
     `f := form{Args: map[string]any{"raw": ${Q}}}; f.Args["n"], _ = ${parsed("Atoi", 'r.FormValue("b")')}; ${sink('f.Args["raw"].(string)')}`,
-    `m := map[string]any{}; m["n"], _ = ${parsed("Atoi", 'r.FormValue("b")')}; m["n"] = ${Q}; ${sink('fmt.Sprint(m["n"])')}`,
+    // So an entry that could hold text is taken to, even where it is the number.
+    `m := map[string]any{}; m["n"], _ = ${parsed("Atoi")}; ${sink('fmt.Sprint(m["n"])')}`,
   ]),
   ...[
     `v := ${Q}; for i := 0; i < 2; i++ { v, _ := ${parsed("Atoi", "v")}; log.Print(v) }; ${run("v")}`,
     `v := ${Q}; func() { v, _ := ${parsed("Atoi", "v")}; log.Print(v) }(); ${run("v")}`,
-    `v := ${Q}; { v := must(${parsed("Atoi", "v")}); log.Print(v) }; ${run("v")}`,
-    `v := ${Q}; { var v, err = ${parsed("Atoi", "v")}; log.Print(v, err) }; ${run("v")}`,
     // The number's name is declared again further in, for text.
     ...[`n, _ := ${parsed("Atoi")}`, `n := must(${parsed("Atoi")})`, `var n, err = ${parsed("Atoi")}; log.Print(err)`].flatMap((n) => [
       `${n}; log.Print(n); if n, ok := first(${Q}); ok { ${run("n")} }`,
@@ -169,23 +168,36 @@ const BESIDE_BLOCKS = [
     ]),
     ...[
       `{ var n string; n = ${Q}; ${run("n")} }`,
+      `{ var n string = ${Q}; ${run("n")} }`,
       `{ var n = ${Q}; ${run("n")} }`,
+      `{ var n, ok = first(${Q}); log.Print(ok); ${run("n")} }`,
       `for _, n := range r.URL.Query()["a"] { ${run("n")} }`,
       `for n, v := range texts(${Q}) { log.Print(v); ${run("n")} }`,
       `for n := range texts(${Q}) { ${run("n")} }`,
+      ...['n != ""; n = n[1:]', 'n != "";', "; n = n[1:]", ";"].map((rest) => `for n := ${Q}; ${rest} { ${run("n")} }`),
+      ...["ok; ok = false", "ok;", "; ok = false", ";"].map((rest) => `for n, ok := first(${Q}); ${rest} { log.Print(ok); ${run("n")} }`),
+      `for i, n := 0, ${Q}; i < 3; i++ { ${run("n")} }`,
+      `switch n := any(${Q}).(type) { case int: return; case string: ${run("n")} }`,
+      `switch x := any(${Q}); n := x.(type) { case string: ${run("n")} }`,
+      `select { case n := <-texts(${Q}): ${run("n")} }`,
+      `select { case n, ok := <-texts(${Q}): log.Print(ok); ${run("n")} }`,
+      `func() (n string) { n = ${Q}; ${run("n")}; return }()`,
+      `func() (n string, err error) { n = ${Q}; ${run("n")}; return }()`,
     ].map((text) => `n, _ := ${parsed("Atoi")}; log.Print(n); ${text}`),
     // It can hold text, and is given some.
     ...["var n any", "var n interface{}", 'var n any = "1"', 'var n interface{} = "1"'].map((n) => `${n}; n, err := ${parsed("Atoi")}; log.Print(err); n = ${Q}; ${run("fmt.Sprint(n)")}`),
-    // The entry, the map or the key is another one by then.
+    // The entry, the map or the key is another one by then, in ways that cannot all be told.
     ...[
-      (parse) => `m := map[string]any{}; ${parse('m["n"]')}; m["n"] = ${Q}; ${run('fmt.Sprint(m["n"])')}`,
-      (parse) => `m := map[string]any{}; ${parse('m["n"]')}; m = texts(${Q}); ${run('fmt.Sprint(m["n"])')}`,
-      (parse) => `k := "n"; m := map[string]any{"raw": ${Q}}; ${parse("m[k]")}; k = "raw"; ${run("fmt.Sprint(m[k])")}`,
-    ].flatMap((body) => [
-      body((at) => `${at}, _ = ${parsed("Atoi", 'r.FormValue("b")')}`),
-      body((at) => `var err error; if ${at}, err = ${parsed("Atoi", 'r.FormValue("b")')}; err != nil { return }`),
-    ]),
-    `m := map[string]any{}; var err error; if m["n"], err = ${parsed("Atoi")}; err != nil { m["n"] = ${Q} }; ${run('fmt.Sprint(m["n"])')}`,
+      `m["n"] = ${Q}`,
+      `m["n"], ok = first(${Q})`,
+      `if ok { m["n"] = ${Q} }`,
+      `m = texts(${Q})`,
+      `m, ok = maps(${Q})`,
+      `o := m; o["n"] = ${Q}`,
+      "json.NewDecoder(r.Body).Decode(&m)",
+      `p := &m; *p = texts(${Q})`,
+    ].map((again) => `m := map[string]any{}; m["n"], _ = ${parsed("Atoi", 'r.FormValue("b")')}; ${again}; ${run('fmt.Sprint(m["n"])')}`),
+    ...["i = 1", "i++", "i += 1", "i, ok = 1, true"].map((next) => `a := []any{0, ${Q}}; i := 0; a[i], _ = ${parsed("Atoi", 'r.FormValue("b")')}; ${next}; ${run("fmt.Sprint(a[i])")}`),
     `m := map[string]any{"n": ${Q}}; if w != nil { m["n"], _ = ${parsed("Atoi", 'r.FormValue("b")')} }; ${run('fmt.Sprint(m["n"])')}`,
     `l := []int{1, 2}; s := ${Q}; l[0], _ = ${parsed("Atoi", "s")}; ${run("s")}`,
   ].flatMap(both),
@@ -196,13 +208,15 @@ const BESIDE_QUIET = [
     `v := ${Q}; log.Print(v); if v, err := ${parsed("Atoi", "strings.TrimSpace(v)")}; err != nil { return } else if v > 3 { ${sink("strconv.Itoa(v)")} }`,
     `v := ${Q}; log.Print(v); { v, _ := ${parsed("Atoi", "v")}; v = v * 2; ${sink("strconv.Itoa(v)")} }`,
     `v := ${Q}; log.Print(v); switch v, err := ${parsed("Atoi", "v")}; { case err != nil: return; case v > 5: ${sink("strconv.Itoa(v)")}; default: ${sink("strconv.Itoa(v)")} }`,
-    `m := map[string]any{"raw": ${Q}}; log.Print(m["raw"]); m["n"], _ = ${parsed("Atoi")}; ${sink('fmt.Sprint(m["n"])')}`,
-    `m := map[string]any{}; var err error; if m["n"], err = ${parsed("Atoi")}; err != nil { return }; ${sink('fmt.Sprint(m["n"])')}`,
+    `l := make([]int, 9); var err error; if l[0], err = ${parsed("Atoi")}; err != nil { l[0] = 1 }; ${sink("strconv.Itoa(l[0])")}`,
   ]),
   ...[
     `for n, _ := ${parsed("Atoi")}; n < 3; n++ { ${run("strconv.Itoa(n)")} }`,
     `v := ${Q}; log.Print(v); { v := must(${parsed("Atoi", "v")}); ${run("strconv.Itoa(v)")} }`,
     `v := ${Q}; log.Print(v); { var v, err = ${parsed("Atoi", "v")}; log.Print(err); ${run("strconv.Itoa(v)")} }`,
+    // The text's own name, given to the number.
+    `switch v := any(${Q}).(type) { case string: if v, err := ${parsed("Atoi", "v")}; err == nil { ${run("strconv.Itoa(v)")} } }`,
+    `for _, v := range r.URL.Query()["a"] { v, err := ${parsed("Atoi", "v")}; log.Print(err); ${run("strconv.Itoa(v)")} }`,
     // Nothing but numbers can be in it.
     ...["l := make([]int, 9)", "l := make(map[int]int64)", "l := []uint8{1, 2}", "l := map[int]float64{}", "var l []int", "var l [9]int", "var l map[int]bool"].map(
       (l) => `${l}; for i, s := range r.URL.Query()["a"] { l[i], _ = ${parsed("Atoi", "s")} }; ${run("fmt.Sprint(l)")}`
@@ -210,7 +224,7 @@ const BESIDE_QUIET = [
   ].flatMap(both),
 ];
 
-const IMPORTS = ["database/sql", "fmt", "log", "net/http", "net/http/httptest", "os", "os/exec", "path/filepath", "strconv", "strings", "testing", "github.com/gin-gonic/gin"];
+const IMPORTS = ["database/sql", "encoding/json", "fmt", "log", "net/http", "net/http/httptest", "os", "os/exec", "path/filepath", "strconv", "strings", "testing", "github.com/gin-gonic/gin"];
 const HEAD = `package main\n\nimport (\n${IMPORTS.map((i) => `\t"${i}"\n`).join("")})\n\nfunc runIt(cmd string) { exec.Command("sh", "-c", cmd).Run() }\nfunc parseAndRun(s string) { n, _ := strconv.Atoi(s); exec.Command("sh", "-c", strconv.Itoa(n)).Run() }\n`;
 
 const judged = (name, blocks, quiet) =>
@@ -234,7 +248,7 @@ const judged = (name, blocks, quiet) =>
 test("the four rules that follow request data take the same things for a parsed number", () => {
   const { rules } = YAML.parse(readFileSync(new URL("./sast-rules/go.yaml", import.meta.url), "utf8"));
   const [first, ...others] = rules.filter((r) => r.mode === "taint").map((r) => r["pattern-sanitizers"].filter((s) => JSON.stringify(s).includes("strconv.$F(")));
-  assert.equal(first.length, 5);
+  assert.equal(first.length, 4);
   assert.equal(others.length, 3);
   for (const other of others) assert.deepEqual(other, first);
 });

@@ -2582,8 +2582,10 @@ longer blocks. Only the SQL and path rules knew that before, and only of `Atoi`.
 this now passes.** The error holds the text it was given: built into a SQL statement or a path after
 `Atoi`, `err.Error()` was missed, and now blocks, as it did in a command or a URL. So was text that has the
 number's name further out, as `v` has after `if v, err := strconv.Atoi(v); err == nil { ... }`, or that is in
-another entry of the map or slice the number was put in. **A project that passed can fail on either.** Leave
-the error out of the query or the path, and use the number, not the text.
+another entry of the map or slice the number was put in. A number put straight into a map or slice that can
+hold text, as in `m["n"], err = strconv.Atoi(s)` with a `map[string]any`, is still taken for request data, and
+now in a query or a path as well. **A project that passed can fail on any of these.** Leave the error out of
+the query or the path, use the number, not the text, and keep the number in a variable of its own.
 
 **After v1.26.0: a port open to the internet is found in more AWS resources.** The pin moves to
 terraform-guard v1.4.0. SSH, Remote Desktop or a database port opened to `0.0.0.0/0` or `::/0`
