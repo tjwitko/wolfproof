@@ -131,6 +131,8 @@ const PARSED_QUIET = [
       `s := ${Q}; n, _ := ${parsed("Atoi", "s")}; m := n*2 + 1; ${sink("fmt.Sprint(m)")}`,
       `n := must(${parsed("Atoi")}); ${sink("strconv.Itoa(n)")}`,
       `n := lo.Must(${parsed("ParseInt")}); ${sink("fmt.Sprint(n)")}`,
+      sink(`strconv.Itoa(must(${parsed("Atoi")}))`),
+      sink(`fmt.Sprint(must(${parsed("ParseInt")}))`),
     ].flatMap(both)
   ),
   ...[`n, _ := ${parsed("Atoi")}; runIt(strconv.Itoa(n))`, `parseAndRun(${Q})`].flatMap(both),
