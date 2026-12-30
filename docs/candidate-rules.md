@@ -3568,6 +3568,36 @@ the error quotes the text it was given.
 **Fixed:** the number is clean and the error is request data, for `Atoi` and the `Parse` functions and in
 every rule. The reproduction blocks.
 
+### 71. A file with too many matches lost its helper findings, and nothing said so — fixed in v1.26.2
+
+Semgrep stops matching in a file once it holds more matches than its limit, and drops what it had found
+there. The gate read that as a file with nothing in it. It happened mostly in the pass that follows request
+data into a project's own helpers, where one long handler with many calls holds many matches. A short
+handler in the same file lost its findings too.
+
+**Measured** on v1.26.1: an Express app of 727 lines, with 320 helper calls in one handler and one in a
+handler of its own, each running request data in a shell, gives the general advisory on the helpers and no
+block. The injection check says "clean".
+
+**Fixed:** the file is scanned again by itself, with fewer rules in each call. The reproduction gives all
+321 findings. A file that is over the limit after that too is named, with what may have been missed, and the
+run exits 3.
+
+### 72. A file that ran out of time was called one that could not be parsed — fixed in v1.26.2
+
+Semgrep gives each rule 30 seconds on a file, and leaves the file after three rules have used them up, with
+what the other rules had found in it. The gate said that the file "could not be fully parsed", in an advisory
+that blocks only in factory mode.
+
+**Measured** on v1.26.1: an 89 KB file with one expression of 9,000 terms gets that advisory, in a run that
+does not say which kinds of injection were not looked for.
+
+**Fixed:** the file is scanned again by itself in smaller parts, and JavaScript as TypeScript, which Semgrep
+reads with another parser. What is still not checked is named with the reason and the kinds of injection that
+may have been missed, and the run exits 3. The reproduction does. On the 29 calibration applications the
+findings match what was recorded before, and two files are named: a minified copy of TinyMCE in BookStack, and a built bundle in
+ktor-samples.
+
 ### 12. Considered and deferred
 
 - **Split-string secrets** (`"abc" + "def"`). Missed, as the review says. The rest of its claim did not
