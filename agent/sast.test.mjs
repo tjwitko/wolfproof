@@ -1249,6 +1249,14 @@ test("without time to scan a file again what semgrep dropped is could-not-run", 
       assert.match(r.couldNotRun[0], /^a\.py was not fully checked .*, and the 0 minutes for scanning such files again, all of them together, ran out before this was done\. /);
     })
   );
+  // Nor for a second look at a function it stopped early in.
+  within({ "lib.py": DEFINES, "a.py": "helper(a)\n# CALL_HOP SLOW_HOP FULL_OF\n" }, (d) =>
+    withFakeSemgrep({}, () => {
+      const r = sastFailures(d, { limits: { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 60_000, againMs: 0 } });
+      assert.equal(r.couldNotRun.length, 1);
+      assert.match(r.couldNotRun[0], /^calls to project helpers in a\.py were not all checked\. Reason: semgrep stopped reading 1 function\(s\) in it early \(at line 1\), and the 0 minutes for scanning such files again, all of them together, ran out before this was done\. /);
+    })
+  );
 });
 
 // 104 calls of 110 sources each are over the 10,000 matches semgrep keeps for one file.

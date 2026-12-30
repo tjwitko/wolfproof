@@ -628,7 +628,11 @@
       "commit": "045c6a98cac21ea86906674bb91d01f375460db6",
       "language": "PHP",
       "role": "clean",
-      "note": "A Laravel documentation platform; its controllers read $request throughout.",
+      "note": "A Laravel documentation platform; its controllers read $request throughout. tinymce.min.js is a minified copy of a library.",
+      "notChecked": [
+        "public/libs/tinymce/tinymce.min.js was not fully checked for injection. Reason: semgrep ran out of the 30 seconds it gives each rule on one file, and scanning the file again by itself did not help.",
+        "calls to project helpers in public/libs/tinymce/tinymce.min.js were not all checked. Reason: semgrep ran out of the 30 seconds it gives each rule on one file, and scanning the file again by itself did not help."
+      ],
       "expected": {
         "files": 2220,
         "blocking": 0,

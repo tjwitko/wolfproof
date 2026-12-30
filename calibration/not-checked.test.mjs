@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "fs";
+import path from "path";
 import { notChecked } from "./not-checked.mjs";
 import { lostLines, lostCallLines } from "../agent/sast-lost.mjs";
 
@@ -25,13 +26,25 @@ test("another reason, or a line that is not said any more, is told", () => {
   assert.deepEqual(notChecked([direct("a.js")], undefined), { other: [direct("a.js")], gone: [] });
 });
 
-test("what the manifest expects is a line the scan can say, of one file, with its whole reason", () => {
+test("what the manifest expects is two lines of one file, each with its whole reason, and no other", () => {
   const { apps } = JSON.parse(readFileSync(new URL("manifest.json", import.meta.url), "utf8"));
+  const early = { cut: ["1:0"], late: false };
+  const slow = { why: "Timeout", late: false };
+  const known = { "ktor-samples": ["chat/src/backendMain/resources/js/chat.js", early, slow], bookstack: ["public/libs/tinymce/tinymce.min.js", slow, early] };
   const some = apps.filter((a) => a.notChecked);
-  assert.deepEqual(some.map((a) => a.name), ["ktor-samples"]);
-  const l = { whys: [{ cut: ["1:0"], late: false }], direct: ["SSRF"], helpers: [], through: ["f (a.js:1)"], built: true };
-  const file = "chat/src/backendMain/resources/js/chat.js";
-  const said = [...lostLines(new Map([[file, l]]), "5 minutes"), ...lostCallLines(new Map([[file, l]]), "5 minutes")];
-  assert.deepEqual(notChecked(said, some[0].notChecked), { other: [], gone: [] });
-  for (const start of some[0].notChecked) assert.match(start, / Reason: .*\.$/, "to the end of the reason");
+  assert.deepEqual(some.map((a) => a.name).sort(), Object.keys(known).sort());
+  // As the scan says them.
+  const say = (file, ...whys) => {
+    const of = new Map([[file, { whys, direct: ["SSRF"], helpers: [], through: ["f (a.js:1)"], built: true }]]);
+    return [...lostLines(of, "5 minutes"), ...lostCallLines(of, "5 minutes")];
+  };
+  for (const { name, notChecked: expected } of some) {
+    const [file, why, another] = known[name];
+    assert.deepEqual(notChecked(say(file, why), expected), { other: [], gone: [] }, name);
+    for (const start of expected) assert.match(start, / Reason: .*\.$/, "to the end of the reason");
+    for (const said of [say(`${file}x`, why), say(path.posix.join(path.posix.dirname(file), "other.js"), why), say(file, another), say(file, why, another), say(file, { ...why, late: true })])
+      assert.deepEqual(notChecked(said, expected), { other: said, gone: expected }, said[0]);
+    const more = say("app/other.js", why);
+    assert.deepEqual(notChecked([...say(file, why), ...more], expected), { other: more, gone: [] }, "beside the known ones");
+  }
 });
