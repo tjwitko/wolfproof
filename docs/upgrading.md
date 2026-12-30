@@ -7,7 +7,7 @@ them. You only upgrade a control separately if you wired it into an editor on it
 
 ```text
 $ ./node_modules/.bin/wolfproof --version
-wolfproof 1.26.1
+wolfproof 1.26.2
   terraform-guard  v1.4.0  node_modules @tjwitko/terraform-guard-mcp
   dep-audit        v1.2.0  node_modules @tjwitko/dep-audit-mcp
   secret-guard     v1.1.0  node_modules @tjwitko/secret-guard-mcp
@@ -41,8 +41,8 @@ switches its checks off.
 **GitHub Action** — bump **both** references, which name one repository at one version:
 
 ```yaml
-- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.26.1
-- uses: tjwitko/wolfproof@v1.26.1
+- uses: tjwitko/wolfproof/.github/actions/control-tooling@v1.26.2
+- uses: tjwitko/wolfproof@v1.26.2
 ```
 
 A workflow left at two versions runs one release's gate on another's toolchain. It is an easy one to
@@ -51,7 +51,7 @@ miss: a search for `wolfproof@` does not match the first line.
 **npm:**
 
 ```bash
-npm install --save-dev github:tjwitko/wolfproof#v1.26.1
+npm install --save-dev github:tjwitko/wolfproof#v1.26.2
 ```
 
 ## 3. Refresh what setup wrote
@@ -2621,9 +2621,9 @@ holds 3389 or covers every port: the other ports on the list are TCP services, s
 range that happens to contain a database port's number no longer does.
 → [terraform-guard v1.4.0](https://github.com/tjwitko/terraform-guard-mcp/releases/tag/v1.4.0)
 
-### After v1.26.1
+### In v1.26.2
 
-**After v1.26.1: a file Semgrep gives up on is scanned again, and is could-not-run if it still is not
+**In v1.26.2: a file Semgrep gives up on is scanned again, and is could-not-run if it still is not
 checked.** Semgrep can stop on one file, or drop its results for it, while the rest of the scan goes
 on. Such a file is now scanned again by itself in smaller parts, and what that finds is reported like
 any other finding: **a project that passed can fail on it.** What still cannot be checked makes the
