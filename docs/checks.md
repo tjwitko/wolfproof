@@ -951,7 +951,9 @@ block. A link to a file outside the project, or to one not named as code, is nam
 the run exits 3. A symbolic link to a directory is not walked, as in every other check. Semgrep is
 given the files in batches, and a batch it does not finish in 5 minutes is split and tried again,
 with smaller batches after it. Files that still do not finish are named, with what the rest of the
-scan found, and the run exits 3 ([troubleshooting](troubleshooting.md)). A file Semgrep refuses as a
+scan found, and the run exits 3 ([troubleshooting](troubleshooting.md)). A file Semgrep stops on, or
+drops its results for, is scanned again by itself in smaller parts, and what still is not checked is
+named, with the kinds of injection it may hide, and the run exits 3. A file Semgrep refuses as a
 target, such as one removed while the gate runs, is named the same way, and the rest of its batch is
 scanned again.
 

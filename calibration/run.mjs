@@ -33,6 +33,9 @@
 // with the pinned semgrep. A different semgrep is not compared at all: its counts would differ for
 // reasons that are not a rule change, and that difference is exactly what reads as one.
 //
+// An app may list under `notChecked` what is known not to be checked in it: the start of each line, with
+// the file and the reason (not-checked.mjs). Any other such line is still something not measured.
+//
 // Exit: 0 every app matches, 1 a count moved, 3 something could not be measured.
 import { readFileSync, rmSync, writeFileSync } from "fs";
 import path from "path";
@@ -40,6 +43,7 @@ import { fileURLToPath } from "url";
 
 import { sastScan } from "../agent/sast.mjs";
 import { checkout, existing } from "./fetch.mjs";
+import { notChecked } from "./not-checked.mjs";
 import { toolchain, toolchainDrift } from "../lib/toolchain.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -145,11 +149,13 @@ for (const app of manifest.apps) {
     if (!co.kept) rmSync(co.dir, { recursive: true, force: true });
   }
   const secs = `${Math.round((Date.now() - started) / 1000)}s`;
-  if (scan.couldNotRun) {
-    console.log(`  INCOMPLETE ${app.name} — ${scan.couldNotRun.join("; ")}`);
+  const { other, gone } = notChecked(scan.couldNotRun, app.notChecked);
+  if (other.length) {
+    console.log(`  INCOMPLETE ${app.name} — ${other.join("; ")}`);
     incomplete++;
     continue;
   }
+  if (scan.couldNotRun) console.log(`  as expected, not all checked in ${app.name}: ${app.notChecked.join(" ")}`);
   const got = count(scan);
   findingsAt[app.name] = scan.findings.filter((f) => f.blocking).map((f) => `${f.rule} ${f.at}`);
   if (UPDATE) {
@@ -158,7 +164,7 @@ for (const app of manifest.apps) {
     for (const b of findingsAt[app.name]) console.log(`      BLOCK ${b}`);
     continue;
   }
-  const diff = differences(app.expected, got);
+  const diff = [...differences(app.expected, got), ...gone.map((l) => `the manifest expects a line that was not said: ${l}`)];
   if (diff.length) {
     drifted++;
     console.log(`  DRIFT    ${app.name}  blocking ${app.expected.blocking} -> ${got.blocking}, advisory ${app.expected.advisory} -> ${got.advisory}  (${secs})`);

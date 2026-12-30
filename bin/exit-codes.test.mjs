@@ -282,6 +282,7 @@ test("a code file over the limit is could-not-run in both modes; a data file is 
       assert.equal(entries.length, 1, JSON.stringify(doc.couldNotRun));
       assert.match(entries[0], /^source_files: 1 code file\(s\) were not read by the checks that read their language: server\.js \(\d+ KB, over the 512 KB limit; within injection's 1 MB\)\./);
       assert.equal(doc.coverage, null, "the entry is the report; the line does not repeat it");
+      assert.equal(/In factory mode the allowlist must also grant it\.$/.test(entries[0]), Boolean(doc.factory), entries[0]);
       if (doc.factory) assert.ok(!doc.factory.advisories.classified.some((c) => c.id === "skipped-files"));
     }
 

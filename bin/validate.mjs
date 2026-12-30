@@ -48,6 +48,7 @@ const { resolveControls, readConfig, CONFIG_FILE } = await import("../lib/resolv
 const { toolchain } = await import("../lib/toolchain.mjs").catch(notLoaded);
 const { scanImage, SEVERITIES: TRIVY_SEVERITIES } = await import("../agent/trivy.mjs").catch(notLoaded);
 const { scanSource } = await import("../agent/codeql.mjs").catch(notLoaded);
+const { markerStepsInFactory } = await import("../agent/fixture-markers.mjs").catch(notLoaded);
 const { readingMediaOnly } = await import("../agent/source-files.mjs").catch(notLoaded);
 const { setting, legacySettingsInUse } = await import("../lib/settings.mjs").catch(notLoaded);
 const {
@@ -531,7 +532,7 @@ async function gate(projectDirArg, taskFile, { env = process.env, preCommit = fa
       r.failures.push(...factoryFailures);
       r.advisories.push(...factoryAdvisories);
       // could-not-run: factory
-      couldNotRun.push(...factoryCouldNotRun);
+      couldNotRun.splice(0, Infinity, ...couldNotRun.map(markerStepsInFactory), ...factoryCouldNotRun);
       r.failures.push(...judged.failures);
       // What the tree's scan says it left unread: a file with a binary format's first bytes has no
       // name to judge it by, so this is after the checks and not in judgeChange.

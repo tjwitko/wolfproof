@@ -71,6 +71,21 @@ A line that says "semgrep was stopped by SIGKILL" (or another signal) "and not b
 means something else ended Semgrep, usually the system's out-of-memory killer: the batch was split and
 retried like a slow one, and these files were still stopped alone. Give the run more memory.
 
+**`exit 3` and "FILE was not fully checked for injection", or "calls to project helpers in FILE were
+not all checked"** — Semgrep ran out of time or reached a limit of its own on that file, or stopped
+reading a function in it before its end. The gate then
+scans the file again by itself, with its rules in smaller groups or, for JavaScript that takes too
+long to read, as TypeScript, which Semgrep reads with another parser. What that finds is reported at
+the file's own name and line. The line is what was still not checked after it: the file, the reason,
+the kinds of injection that may be missed and what each would allow. Read the file first, whatever it
+looks like: treat it as suspicious until someone has. Then, if it is your own code, split its longest
+function or expression, or move that to a file of its own. If the file is generated or minified, stop
+committing it, and install it as a package or build it in CI, or, once someone has read it, [skip its
+folder on purpose](configuration.md#skipping-a-folder-on-purpose). A run on a machine that still has
+the file reads it, ignored by git or not. If the machine was busy, run the gate again when it is not.
+All such files together get 5 minutes for their second scan, and the line says when a file got none,
+or not enough.
+
 **`exit 3` and "could not make a temporary directory under DIR", "could not write a file in a
 temporary directory under DIR", or "semgrep could not use a temporary file of its own under DIR"** —
 a check that works in a temporary directory under `TMPDIR` (`/tmp` when it is not set) could not
@@ -192,18 +207,18 @@ Svelte). The verdict says nothing about that code: only the project-wide scans �
 secrets, dependencies, infrastructure — apply to it, and a requirement like "include unit tests"
 cannot be enforced on it.
 
-**"source_files: N code file(s) were not read by the checks that read their language", exit 3** —
-the files named are over 512 KB (1 MB for C and C++), or could not be opened. Authentication, code
+**"source_files: N code file(s) were not read by the checks that read their language", exit 3** — the
+files named are over 512 KB (1 MB for C and C++), or could not be opened. Authentication, code
 quality, immutability, retention, secret rotation, the manifest contract and the test check skipped
-them, and say "no source files" when these were the only ones; injection reads up to 1 MB, and a
-file it had within its limit is marked. A file that size is rarely hand-written code. When it is
-build output committed by mistake, such as an Angular build written into the service's own
-directory, add the directory the build writes to to `.gitignore` and take the file out of git with
-`git rm --cached`. A fresh checkout, which is what CI gates, then does not hold it. A working tree
-where it was built still does, and is still exit 3 there: the gate reads the files that are there,
-ignored or not. Otherwise move a generated or vendored bundle under `dist/` or `build/`, which every
-check skips, declare its directory a fixture with a reason, or split it. In factory mode the last two
-need an allowlist entry, and no policy entry drops the message.
+them, and say "no source files" when these were the only ones; injection reads up to 1 MB, and a file
+it had within its limit is marked. A file that size is rarely hand-written code. When it is build
+output committed by mistake, such as an Angular build written into the service's own directory, add
+the directory the build writes to to `.gitignore` and take the file out of git with `git rm --cached`.
+A fresh checkout, which is what CI gates, then does not hold it. A working tree where it was built
+still does, and is still exit 3 there: the gate reads the files that are there, ignored or not.
+Otherwise move a generated or vendored bundle under `dist/` or `build/`, which every check skips,
+[skip its folder on purpose](configuration.md#skipping-a-folder-on-purpose), or split it. In factory
+mode the first two need an allowlist entry, and no policy entry drops the message.
 
 **"N code file(s) over 512 KB were read without their string contents" above the verdict** — a
 JavaScript, TypeScript or Python file is over 512 KB because of strings of base64 or hex. Every

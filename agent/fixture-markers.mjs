@@ -85,3 +85,32 @@ export function declaredFixtures(root) {
   walk(root);
   return out;
 }
+
+// What a marker is asked to say. Nothing holds it to this: any text on its first line counts.
+const MARKER_LINE = '"<name and version>, copied from <where>. Read by <who> on <YYYY-MM-DD>."';
+const BUT = "stops every check except the secret, dependency and workload identity scans from reading";
+const FIRST = "first if other code is there.";
+
+/**
+ * How to have the checks leave out `files`, which are in the project to stay: the whole of it, for a
+ * message, since a reader should not have to look up what a marker is called and where it goes.
+ */
+export function markerSteps(files) {
+  const dirs = new Set(files.map((f) => path.posix.dirname(f.split(path.sep).join("/"))));
+  const [dir] = dirs;
+  const one = files.length === 1;
+  const [it, has] = one ? ["it", "it has"] : ["them", "they have"];
+  const own = one ? "the file to a folder of its own" : "the files to a folder of their own";
+  const start = `If ${has} to stay, have someone read ${it}, then`;
+  const commit = `with this one line, filled in: ${MARKER_LINE} Commit it, and run again.`;
+  if (dirs.size > 1)
+    return `${start} add a text file named ${FIXTURE_MARKERS[0]} to the folder of each, ${commit} That ${BUT} those folders and their subfolders, so move ${own} ${FIRST}`;
+  // A marker at the root of the project is ignored.
+  if (dir === ".")
+    return `${start} move ${it} to a folder of ${one ? "its" : "their"} own, and add a text file named ${FIXTURE_MARKERS[0]} to that folder ${commit} That ${BUT} that folder and its subfolders.`;
+  return `${start} add a text file named ${dir}/${FIXTURE_MARKERS[0]} ${commit} That ${BUT} ${dir} and its subfolders, so move ${own} ${FIRST}`;
+}
+
+/** `line` as factory mode prints it, where a marker a change adds is a grant (lib/factory.mjs). */
+export const markerStepsInFactory = (line) =>
+  line.replace(/ Commit it, and run again\. That stops every check except the secret, dependency and workload identity scans from reading [^]*?(?:first if other code is there\.|that folder and its subfolders\.)/, "$& In factory mode the allowlist must also grant it.");

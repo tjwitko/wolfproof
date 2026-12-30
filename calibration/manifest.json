@@ -687,7 +687,11 @@
       "commit": "1c9df7cf102d638eadaf545fcce4c0ec5ccad334",
       "language": "Kotlin",
       "role": "clean",
-      "note": "Ktor's own samples: call.parameters and call.receive throughout.",
+      "note": "Ktor's own samples: call.parameters and call.receive throughout. chat.js is a built bundle in one line.",
+      "notChecked": [
+        "chat/src/backendMain/resources/js/chat.js was not fully checked for injection. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help.",
+        "calls to project helpers in chat/src/backendMain/resources/js/chat.js were not all checked. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help."
+      ],
       "expected": {
         "files": 155,
         "blocking": 0,
