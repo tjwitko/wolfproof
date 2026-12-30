@@ -32,7 +32,7 @@
 // In JavaScript and TypeScript a function is as often a value under a name, so there the definitions,
 // and what a name means where it is called, are read by js-functions.mjs.
 
-import { readFileSync, writeFileSync, rmSync } from "fs";
+import { readdirSync, readFileSync, writeFileSync, rmSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import YAML from "yaml";
@@ -109,6 +109,11 @@ function summaryRule(id, base, sinks) {
     "pattern-sinks": sinks,
     ...(base["pattern-sanitizers"] ? { "pattern-sanitizers": base["pattern-sanitizers"] } : {}),
   };
+}
+
+/** Every rule of the project's own, as the first pass gives them to Semgrep by their directory. */
+export function loadRules() {
+  return readdirSync(RULES_DIR).filter((f) => f.endsWith(".yaml")).sort().flatMap((f) => YAML.parse(readFileSync(path.join(RULES_DIR, f), "utf8")).rules);
 }
 
 /** Summary rules for the first pass: each blocking taint rule with a function's parameters as sources. */
@@ -458,11 +463,14 @@ export function hopResults(results, sinks) {
     // None left out: the argument is itself written like one of the names, and could be any of them.
     for (const entry of i < 0 ? list.flat() : list[i]) (files.get(x.path) || files.set(x.path, []).get(x.path)).push({ x, entry });
   }
+  return [...files.values()].flatMap(inOrder);
+}
+
+/** One file's results from hopResults, from one call or several, by place and then by rule. */
+export function inOrder(found) {
   const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const said = (x) => String(x.extra?.message || "").split(SEP).slice(0, 3).join(SEP); // without the arguments
-  return [...files.values()].flatMap((found) =>
-    found.sort((a, b) => a.x.start.offset - b.x.start.offset || a.x.end.offset - b.x.end.offset || order(a.entry.id, b.entry.id) || order(said(a.x), said(b.x)))
-  );
+  return found.sort((a, b) => a.x.start.offset - b.x.start.offset || a.x.end.offset - b.x.end.offset || order(a.entry.id, b.entry.id) || order(said(a.x), said(b.x)));
 }
 
 // ---------------------------------------------------------------------------------------------

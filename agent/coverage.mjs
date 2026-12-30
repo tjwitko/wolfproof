@@ -16,7 +16,7 @@ import { gitEnv } from "../lib/git-guard.mjs";
 import path from "path";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
-import { isDeclaredFixture } from "./fixture-markers.mjs";
+import { isDeclaredFixture, markerSteps } from "./fixture-markers.mjs";
 import { READ_EXT, TEST_EXT, MAX_FILE_BYTES, readSource, readingMediaOnly, readsMediaOnly } from "./source-files.mjs";
 import { SAST_EXT, MAX_FILE_BYTES as SAST_MAX_BYTES } from "./sast.mjs";
 import { LOCKFILES } from "./lockfiles.mjs";
@@ -228,7 +228,7 @@ export function skippedCodeLine(cov) {
     `A check that skipped a file says nothing about its code, and says "no source files" when these were the only ones. ` +
     `If it is build output, add the directory the build writes it to to .gitignore and take the file out of git (git rm --cached): ` +
     `a fresh checkout, such as CI's, then does not hold it, though a working tree that has built it still does. ` +
-    `Otherwise split the file; or, if it is generated or vendored, move it under dist/ or build/, or declare its directory a fixture with a reason.`
+    `Otherwise split the file; or, if it is generated or vendored, move it under dist/ or build/. ${markerSteps(code.map((s) => s.file))}`
   );
 }
 

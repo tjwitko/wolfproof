@@ -478,6 +478,39 @@ one: once a snapshot exists, nothing approves an entry added to it, or a name ad
 `--known=<file>` and the Action's `known` input take a snapshot from outside the project, in either
 mode: `wolfproof known . --file <path>` writes one there.
 
+## Skipping a folder on purpose
+
+A folder of code that is in the project to stay and is not the project's own to fix, such as a
+minified copy of a library, can be left out of the checks. Have someone read what is in it, then add a
+text file named `.tfguard-fixture` to that folder, with one line that says what it is, and commit it:
+
+```
+<name and version>, copied from <where>. Read by <who> on <YYYY-MM-DD>.
+```
+
+For example, in `public/js/vendor/.tfguard-fixture`:
+
+```
+chart.js 4.4.0, copied from npm. Read by Sam Lee on 2026-12-29.
+```
+
+- **What it skips.** The checks of code and configuration leave the folder and its subfolders out, so
+  keep the project's own code out of it. Three still read it: the scan for secrets, the scan for
+  vulnerable dependencies, and the check of workload identity, which reads Kubernetes manifests. A
+  marker named `.identity-exception`, with the same line in it, covers workload identity too.
+- **Tests in it can still run.** A test runner that looks for test files itself, such as pytest, runs
+  those in the folder too, and one that fails blocks.
+- **What prints.** Every run names the folder and the first line of the file, as `exempt :
+  public/js/vendor — chart.js 4.4.0, copied from npm. Read by Sam Lee on 2026-12-29.
+  (.tfguard-fixture)`. Lines after the first are not printed.
+- **What the gate holds it to.** That there is a line. The format above is a recommendation: any text is
+  accepted, and the gate does not know whether anyone read the files. A blank file, or one with only
+  lines that start with `#`, skips nothing.
+- **Where it goes.** In the folder it is about. One at the top of the project is ignored, since it would
+  skip everything: move the files to a folder of their own first.
+- **In [factory mode](factory-mode.md#exemptions-it-judges)** one that a change adds blocks until the
+  pipeline's allowlist approves the folder.
+
 ## JSON output
 
 `--json` writes one machine-readable document. Even when the gate crashes it exits 3, never Node's

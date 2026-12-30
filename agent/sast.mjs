@@ -25,7 +25,7 @@
 // project's .semgrepignore and a probe with `src/` in one scanned nothing; and `--disable-nosem`,
 // because an inline `# nosemgrep` is a suppression the code's author writes -- the .gitleaksignore
 // defect in another form.
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
+import { constants, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { isBuiltin } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -38,7 +38,8 @@ import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
-import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, patternRules, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadRules, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, inOrder, patternRules, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
+import { againAs, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, readThrough, WARNING } from "./sast-lost.mjs";
 import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 import { runGroup } from "../lib/run-group.mjs";
@@ -62,8 +63,9 @@ const RULES_PER_CALL = 150;
 // stopped, and the findings of every batch that had finished were dropped. The calls that time out and
 // the retries after them share retryBudgetMs, across every pass of a scan: once it is spent nothing more
 // is run, and the files not yet scanned are named too. So timeouts add at most that, and one more call,
-// to what the scan takes anyway.
-const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000 };
+// to what the scan takes anyway. Files whose results Semgrep dropped (sast-lost.mjs) are scanned again in
+// againMs of their own, for all of them and every pass together.
+export const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000, againMs: 5 * 60_000 };
 
 // A code file over the limit that the other checks read without its longest string literals
 // (source-files.mjs readSource) is given to semgrep the same way, as a copy with them replaced: semgrep
@@ -130,15 +132,16 @@ function semgrepEnv() {
 }
 
 // `copies` maps a file to the copy semgrep is given in its place (targetsOf, literals). The copy's
-// path is put back in every result and error, so nothing after this sees it.
-function run(files, configs, timeoutMs, copies = null) {
+// path is put back in every result and error, so nothing after this sees it. `patient` is for a file by
+// itself: rules that run out of time on it do not make semgrep leave the others.
+function run(files, configs, timeoutMs, copies = null, patient = false) {
   const given = copies?.size ? files.map((f) => copies.get(f) || f) : files;
   const r = runGroup(
     "semgrep",
     ["scan", ...configs.flatMap((c) => ["--config", c]), "--json", "--quiet", "--metrics=off", "--disable-version-check",
-     "--disable-nosem", "--no-git-ignore", "--timeout", "30", "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
+     "--disable-nosem", "--no-git-ignore", "--timeout", "30", ...(patient ? ["--timeout-threshold", "0"] : []), "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
     // The output holds the source text of every argument a helper pass reports (sast-hops.mjs).
-    { env: semgrepEnv(), timeoutMs, maxBuffer: 512 * 1024 * 1024 }
+    { env: semgrepEnv(), timeoutMs, maxBuffer: 512 * 1024 * 1024, remove: [copies?.dir, copies?.tsxDir].filter(Boolean) }
   );
   // Not installed is found by running the scan, not by a `semgrep --version` first: each probe was a
   // full Python start-up, about 2.3s of CPU, and in the unit suite 51 of them were 117s of roughly 412s.
@@ -177,6 +180,55 @@ function run(files, configs, timeoutMs, copies = null) {
   if (broken) return { error: `semgrep failed: ${broken.message?.slice(0, 300)}` };
   return { doc };
 }
+
+const isBuilt = (file) => {
+  try {
+    return looksBuilt(file, readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+};
+
+/** Those rules asked of one file by itself: { doc, unitsOf }, or what `run` gives for a call that did not finish. */
+function askAlone(file, rules, ms, limits, copies, unitsOf) {
+  const config = writeRules(rules);
+  try {
+    return { ...run([file], [config.file], Math.min(ms, limits.timeoutMs), copies, true), unitsOf };
+  } finally {
+    config.done();
+  }
+}
+
+// Semgrep reads TypeScript with another parser than JavaScript's, and JavaScript is TypeScript as well. Its
+// JavaScript parser can take minutes over a minified file that the other reads in seconds: ktor-samples'
+// chat.js, 490 KB on one line, had no rule finish in 150 s as .js, and all of them in 20 s as .tsx (.ts
+// would not read the JSX that .js files hold). So a JavaScript file that rules ran out of time on is given
+// as a copy named .tsx, in this pass and the ones after it. Returns { undo, text }, or null.
+const JS_FILE = /\.(?:js|jsx|mjs|cjs)$/;
+function readAsTsx(file, copies) {
+  if (!JS_FILE.test(file) || copies.tsx.has(file)) return null;
+  const before = copies.map.get(file);
+  const put = (copy) => {
+    if (copy) copies.map.set(file, copy);
+    else copies.map.delete(file);
+    copies.size = copies.map.size;
+  };
+  try {
+    // A link put in the file's place since the walk is not followed.
+    const text = readFileSync(before || file, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW });
+    copies.tsxDir ??= makeTempDir("wolfproof-tsx-", { resolve: true });
+    const copy = path.join(copies.tsxDir, `${copies.tsx.size}.tsx`);
+    writeFileSync(copy, text, { mode: 0o600 });
+    copies.tsx.add(file);
+    put(copy);
+    return { undo: () => put(before), text };
+  } catch {
+    return null;
+  }
+}
+
+// With this many results in one call, a file is read once more where Semgrep stopped at a function in it.
+const DENSE = 200;
 
 // Semgrep's errors about a rule, by their `type`, which is a list where one has details.
 const RULE_ERRORS = new Set([
@@ -218,6 +270,7 @@ function inBatches(files, call, limits, spent) {
   const killed = new Map();
   const notReached = [];
   const refused = [];
+  const alone = [];
   while (retries.length || next < files.length) {
     const b = retries.length ? retries.shift() : { files: files.slice(next, (next += size)), retry: false };
     const left = limits.retryBudgetMs - spent.ms;
@@ -245,7 +298,10 @@ function inBatches(files, call, limits, spent) {
     // Stopped by its own timeout, cut short to what was left of the budget: the budget ran out.
     if (r.stopped === "timeout" && timeoutMs < limits.timeoutMs) notReached.push(...b.files);
     else if (b.files.length <= limits.minBatch) {
-      if (r.stopped === "timeout") timedOut.push(...b.files);
+      if (r.stopped === "timeout") {
+        timedOut.push(...b.files);
+        if (b.files.length === 1) alone.push(...b.files);
+      }
       else killed.set(r.stopped, [...(killed.get(r.stopped) || []), ...b.files]);
     } else {
       const half = Math.ceil(b.files.length / 2);
@@ -253,22 +309,24 @@ function inBatches(files, call, limits, spent) {
       retries.unshift({ files: b.files.slice(0, half), retry: true }, { files: b.files.slice(half), retry: true });
     }
   }
-  return { docs, timedOut, killed: [...killed].map(([signal, fs]) => ({ signal, files: fs })), notReached, refused };
+  return { docs, timedOut, killed: [...killed].map(([signal, fs]) => ({ signal, files: fs })), notReached, refused, alone };
 }
 
 const span = (ms) => (ms === 60_000 ? "1 minute" : ms % 60_000 === 0 ? `${ms / 60_000} minutes` : `${ms / 1000}s`);
 
 // What a pass left out, as could-not-run lines that name the files.
-function leftOutLines(projectDir, { timedOut, killed, notReached, refused = [] }, limits, what) {
+function leftOutLines(projectDir, { timedOut, killed, notReached, refused = [], alone = [] }, limits, what) {
   const names = (fs) => {
     const rel = fs.map((f) => path.relative(projectDir, f)).sort();
     return rel.slice(0, 10).join(", ") + (rel.length > 10 ? `, +${rel.length - 10} more` : "");
   };
   const out = [];
-  if (timedOut.length) {
+  // Where a file had a call to itself, what took the time is in the file. In a batch it can be the machine.
+  for (const [files, more] of [[timedOut.filter((f) => !alone.includes(f)), ""], [alone, ` ${WARNING}`]]) {
+    if (!files.length) continue;
     out.push(
-      `semgrep did not finish within ${span(limits.timeoutMs)} on ${timedOut.length} file(s), even in a batch of ${limits.minBatch} or fewer, ` +
-        `so ${what}: ${names(timedOut)}.`
+      `semgrep did not finish within ${span(limits.timeoutMs)} on ${files.length} file(s), even in a batch of ${limits.minBatch} or fewer, ` +
+        `so ${what}: ${names(files)}.${more}`
     );
   }
   for (const { signal, files } of killed) {
@@ -345,7 +403,7 @@ export function sastScan(project, { taskText = "", limits = LIMITS, readScript =
   // Files are compared with it by their paths.
   const projectDir = path.resolve(project);
   const { files, links, literals } = targetsOf(projectDir);
-  const copies = { dir: null, map: new Map(), failed: [], size: 0, get: (f) => copies.map.get(f) };
+  const copies = { dir: null, map: new Map(), failed: [], size: 0, get: (f) => copies.map.get(f), tsx: new Set(), tsxDir: null };
   try {
     writeCopies(projectDir, literals, copies);
     if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits, readScript });
@@ -372,7 +430,7 @@ export function sastScan(project, { taskText = "", limits = LIMITS, readScript =
     // could-not-run: sast-incomplete
     return { ...r, couldNotRun: [...(r.couldNotRun || []), line] };
   } finally {
-    if (copies.dir) rmSync(copies.dir, { recursive: true, force: true });
+    for (const dir of [copies.dir, copies.tsxDir]) if (dir) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -521,15 +579,48 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   if (first.missing) return notInstalled();
   // could-not-run: sast-incomplete
   if (first.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${first.error}; nothing was checked for injection.`] };
-  for (const doc of first.docs) {
+  const lost = new Map();
+  const take = (doc) => {
     version ||= doc.version || null;
     for (const x of doc.results || []) (String(x.check_id).endsWith("--summary") ? summaryResults : results).push(x);
     for (const e of doc.errors || []) {
-      if (!e.path) continue;
+      if (!e.path || lostBy(e)) continue;
       const own = semgrepOwnFailure(e);
       if (own) tempFailed.set(e.path, own);
       else unparsed.add(path.relative(projectDir, e.path));
     }
+  };
+  for (const doc of first.docs) {
+    take(doc);
+    lostIn(doc.errors, lost);
+  }
+  for (const file of tempFailed.keys()) lost.delete(file);
+  // What semgrep dropped for a file is asked again of that file alone, in parts.
+  const againMs = limits.againMs ?? LIMITS.againMs;
+  const againLeft = { left: againMs };
+  const stillLost = new Map();
+  if (lost.size) {
+    const every = [...loadRules(), ...(summaryConfig ? summaryRules(taint) : [])];
+    const redone = eachLost(lost, againLeft, (file, errors, allowedMs) => {
+      const units = every.filter((r) => r.languages.includes(LANG_OF_EXT[path.extname(file)]));
+      const unitsOf = (id) => units.filter((r) => r.id === String(id).split(".").pop());
+      const ask = (rules, ms) => askAlone(file, rules, ms, limits, copies, unitsOf);
+      const until = Date.now() + allowedMs;
+      const r = readThrough(againAs(units, errors, unitsOf, ask, allowedMs, () => readAsTsx(file, copies)), file, ask, () => until - Date.now());
+      if (r.error) return r;
+      for (const { doc } of r.kept) {
+        take(doc);
+        first.docs.push(doc);
+      }
+      if (r.lost.size || r.cut.length) {
+        // Only a rule that follows data through a function is kept from its end.
+        const left = [...r.lost.keys(), ...r.cut.flatMap((c) => c.units).filter((u) => u.mode === "taint")];
+        const of = (isSummary) => left.filter((u) => u.id.endsWith("--summary") === isSummary).map((u) => u.metadata?.category);
+        stillLost.set(path.relative(projectDir, file), { whys: [...r.lost.values(), ...r.cut.map((c) => c.why)], direct: of(false), helpers: of(true), built: isBuilt(file) });
+      }
+    });
+    // could-not-run: sast-incomplete
+    if (redone.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${redone.error}; nothing was checked for injection.`] };
   }
   // A file semgrep could not check because a file of its own failed is not checked, not unparsed,
   // whatever else it said of the file.
@@ -539,6 +630,8 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   // could-not-run: sast-incomplete
   const couldNotRun = [...linkLines, ...leftOutLines(projectDir, first, limits, "injection in them was not checked, nor injection through the helpers they define")];
   // could-not-run: sast-incomplete
+  couldNotRun.push(...lostLines(stillLost, span(againMs)));
+  // could-not-run: sast-incomplete
   couldNotRun.push(...ownFailureLines(projectDir, tempFailed, (n) => `injection in ${n} file(s) was not checked, nor injection through the helpers they define`));
   const unscanned = new Set([...first.timedOut, ...first.killed.flatMap((k) => k.files), ...first.notReached, ...first.refused, ...tempFailed.keys()]);
   // A helper pass that could not run at all is could-not-run too, and takes nothing else with it: the
@@ -547,7 +640,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   if (helperError) hops = { error: helperError };
   else {
     try {
-      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies, readScript, slow: new Set(first.docs.flatMap(slowFiles)) });
+      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, againLeft, rescanned: new Set(lost.keys()), unscanned, copies, readScript, slow: new Set(first.docs.flatMap(slowFiles)) });
     } catch (e) {
       if (!(e instanceof TempDirError)) throw e;
       hops = { error: e.message };
@@ -558,6 +651,8 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   else {
     // could-not-run: sast-incomplete
     couldNotRun.push(...leftOutLines(projectDir, hops, limits, "request data they pass to a project helper was not checked"));
+    // could-not-run: sast-incomplete
+    couldNotRun.push(...lostCallLines(hops.lost, span(againMs)));
     // could-not-run: sast-incomplete
     couldNotRun.push(...ownFailureLines(projectDir, hops.failed, (n) => `request data ${n} file(s) pass to a project helper was not checked`));
     if (hops.unread.size) {
@@ -666,7 +761,7 @@ class Unread extends Error {
  * files a pass could not scan (see inBatches) -- or { error } when a pass could not run at all. Both
  * are reported as could-not-run, never as a pass, like the first.
  */
-function helperHops(projectDir, files, taint, summaryResults, { limits, spent, unscanned, copies, readScript, slow }) {
+function helperHops(projectDir, files, taint, summaryResults, { limits, spent, againLeft, rescanned, unscanned, copies, readScript, slow }) {
   const byId = new Map(taint.map((r) => [r.id, r]));
   const texts = new Map();
   // The text semgrep scanned: a file's copy without its literals (writeCopies) when it has one, so
@@ -1085,9 +1180,12 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
   const killed = new Map();
   const notReached = new Set();
   const refused = new Set();
+  const alone = new Set();
   // Files semgrep could not check in a helper pass for a failure of its own (semgrepOwnFailure): their
   // calls to a helper were not checked, and they are not given to a later pass.
   const failed = new Map();
+  // Files whose calls to a helper semgrep gave up on, also when asked again (sast-lost.mjs).
+  const lost = new Map();
   const leftOut = (f) => unscanned.has(f) || timedOut.has(f) || notReached.has(f) || refused.has(f) || failed.has(f) || [...killed.values()].some((k) => k.has(f));
   for (let hop = 1; hop <= MAX_HOPS && fresh.length; hop++) {
     const current = fresh;
@@ -1124,6 +1222,8 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const scan = (paths, perRule) => {
       const { rules, sinks } = hopRules(entries, perRule);
       const found = [];
+      const redone = new Map();
+      const dropped = new Map();
       for (let i = 0; i < rules.length; i += RULES_PER_CALL) {
         const config = writeRules(rules.slice(i, i + RULES_PER_CALL));
         let pass;
@@ -1139,19 +1239,70 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
         }
         if (pass.error || pass.missing) return { error: pass.error || "semgrep could not be run" };
         for (const f of pass.timedOut) timedOut.add(f);
+        for (const f of pass.alone) alone.add(f);
         for (const f of pass.notReached) notReached.add(f);
         for (const f of pass.refused) refused.add(f);
         for (const { signal, files: fs } of pass.killed) for (const f of fs) (killed.get(signal) || killed.set(signal, new Set()).get(signal)).add(f);
-        for (const doc of pass.docs) {
-          found.push(...(doc.results || []));
+        const lost = new Map();
+        const take = (doc) => {
           for (const f of slowFiles(doc)) slow.add(f);
           for (const e of doc.errors || []) {
             const own = e.path ? semgrepOwnFailure(e) : null;
             if (own && !failed.has(e.path)) failed.set(e.path, own);
           }
+        };
+        const early = new Map();
+        for (const doc of pass.docs) {
+          found.push(...(doc.results || []));
+          take(doc);
+          lostIn(doc.errors, lost);
+          if (perRule > 1) continue;
+          const many = new Map();
+          for (const x of doc.results || []) many.set(x.path, (many.get(x.path) || 0) + 1);
+          for (const f of new Set(slowFiles(doc))) if (rescanned.has(f) || many.get(f) >= DENSE) early.set(f, doc);
         }
+        // What semgrep dropped for a file is asked again of that file alone, in parts: a call to a helper
+        // each, those that are written alike together. A file with a function that used up its time is
+        // read again below in any case.
+        for (const f of lost.keys()) if (failed.has(f) || (perRule > 1 && slow.has(f))) lost.delete(f);
+        for (const f of lost.keys()) {
+          rescanned.add(f);
+          early.delete(f);
+        }
+        const asked = rules.slice(i, i + RULES_PER_CALL).flatMap((r) => sinks.get(r.id));
+        // A second look at `f` alone: at what was lost in it, or at the functions semgrep stopped early on.
+        const second = (f, look, allowedMs) => {
+          const until = Date.now() + allowedMs;
+          const units = asked.filter(([e]) => e.base.languages.includes(LANG_OF_EXT[path.extname(f)]));
+          const of = (groups) => (id) => groups.get(String(id).split(".").pop());
+          const ask = (these, ms) => {
+            const part = hopRules(these.flat(), perRule);
+            // The same lists of entries as were asked, for what is still lost to be told by.
+            const same = new Map(these.map((u) => [u[0], u]));
+            const groups = new Map([...part.sinks].map(([id, list]) => [id, list.map(([e]) => same.get(e))]));
+            const got = askAlone(f, part.rules, ms, limits, copies, of(groups));
+            return got.doc ? { ...got, found: hopResults(got.doc.results || [], part.sinks) } : got;
+          };
+          const first = look(units, of(sinks), ask);
+          // With a rule for many helpers it is read again below, with one for each.
+          const r = perRule > 1 ? { ...first, cut: [] } : readThrough(first, f, ask, () => until - Date.now());
+          if (r.error) return r;
+          for (const k of r.kept) {
+            take(k.doc);
+            redone.set(f, [...(redone.get(f) || []), ...(k.found || [])]);
+          }
+          const left = [...r.lost, ...r.cut.flatMap((c) => c.units.map((u) => [u, c.why]))];
+          if (left.length) dropped.set(f, [...(dropped.get(f) || []), ...left]);
+        };
+        for (const r of [
+          eachLost(lost, againLeft, (f, errors, ms) => second(f, (units, of, ask) => againAs(units, errors, of, ask, ms, () => readAsTsx(f, copies)), ms)),
+          eachLost(early, againLeft, (f, doc, ms) => second(f, (units) => ({ kept: [{ doc, units }], lost: new Map() }), ms)),
+        ])
+          if (r.error) return r;
       }
-      return { found: hopResults(found, sinks) };
+      const once = hopResults(found, sinks);
+      const also = [...redone].flatMap(([f, more]) => inOrder([...once.filter(({ x }) => x.path === f), ...more]));
+      return { found: [...once.filter(({ x }) => !redone.has(x.path)), ...also], dropped };
     };
     // Semgrep allows a function so much time under each rule, and a rule for forty helpers asks more of it
     // than a rule for one. So a file with a function that has used it up, in this pass or one before, is
@@ -1161,6 +1312,16 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     const apart = scan(targets.filter((f) => slow.has(f)), 1);
     if (apart.error) return { error: apart.error };
     const found = [...shared.found.filter(({ x }) => !slow.has(x.path)), ...apart.found];
+    for (const [f, units] of [...[...shared.dropped].filter(([f]) => !slow.has(f)), ...apart.dropped]) {
+      const of = lost.get(rel(f)) || lost.set(rel(f), { whys: [], direct: [], through: [], built: isBuilt(f) }).get(rel(f));
+      for (const [entries, why] of units) {
+        of.whys.push(why);
+        for (const { summary: s } of entries) {
+          of.direct.push(s.category);
+          of.through.push(`${s.name} (${rel(s.file)}:${s.defLine})`);
+        }
+      }
+    }
     for (const { x, entry: m } of found.sort((a, b) => (a.x.path < b.x.path ? -1 : a.x.path > b.x.path ? 1 : 0))) {
       if (m.next) {
         // A helper of a helper is only as sure as the call that links them: through an overloaded
@@ -1222,7 +1383,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, u
     for (const name of names) if (!settled(() => called(name, f))) names.delete(name);
     if (!names.size) unplaced.delete(f);
   }
-  return { findings, unplaced, unread, failed, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused] };
+  return { findings, unplaced, unread, failed, lost, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused], alone: [...alone] };
 }
 
 export function sastFailures(projectDir, { taskText = "", reviews = [], limits } = {}) {

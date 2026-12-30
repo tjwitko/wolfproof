@@ -6,6 +6,7 @@ import { spawnSync } from "child_process";
 import path from "path";
 
 import { sourceCoverage, coverageLine, skippedCodeLine, skippedFilesLine, literalsLine, unreadDirsLine, ignoredDirsLine, ignoredByGit } from "./coverage.mjs";
+import { markerSteps } from "./fixture-markers.mjs";
 
 function cov(files) {
   const dir = mkdtempSync(path.join(tmpdir(), "coverage-"));
@@ -113,6 +114,7 @@ test("the sentence for a skipped file says build output goes in .gitignore, and 
   const line = skippedCodeLine(cov({ "Web/Assets/main-abc.js": Buffer.alloc(600 * 1024, 0x20) }));
   assert.match(line, /If it is build output, add the directory the build writes it to to \.gitignore and take the file out of git \(git rm --cached\)/);
   assert.match(line, /a fresh checkout, such as CI's, then does not hold it, though a working tree that has built it still does/);
+  assert.ok(line.endsWith(`move it under dist/ or build/. ${markerSteps(["Web/Assets/main-abc.js"])}`), line);
 });
 
 // Injection is the only check that reads C and C++, and it reads to 1 MB: a 700 KB C file was read

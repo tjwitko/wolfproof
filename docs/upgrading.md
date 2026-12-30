@@ -2621,6 +2621,21 @@ holds 3389 or covers every port: the other ports on the list are TCP services, s
 range that happens to contain a database port's number no longer does.
 → [terraform-guard v1.4.0](https://github.com/tjwitko/terraform-guard-mcp/releases/tag/v1.4.0)
 
+### After v1.26.1
+
+**After v1.26.1: a file Semgrep gives up on is scanned again, and is could-not-run if it still is not
+checked.** Semgrep can stop on one file, or drop its results for it, while the rest of the scan goes
+on. Such a file is now scanned again by itself in smaller parts, and what that finds is reported like
+any other finding: **a project that passed can fail on it.** What still cannot be checked makes the
+run exit 3, with a line that names the file, the reason, the kinds of injection that may be missed and
+what each would allow, and the fix: **a project that passed can now be could-not-run.** The second
+scans take at most 5 minutes a run, all files together: of two runs measured on one Mac, one with four
+such files went from 97 to 397 seconds, and BookStack, with one, from 499 to 758. A slower machine can
+take longer. "Could not be fully parsed" is now said only of a file with syntax Semgrep could not
+read. For a generated or minified file that has to stay, this line and the one for a code file over
+512 KB now give the steps to [skip its folder on
+purpose](configuration.md#skipping-a-folder-on-purpose). → [Troubleshooting](troubleshooting.md)
+
 ## Keeping current
 
 Dependabot's `github-actions` updater opens a pull request when a new tag is published:
