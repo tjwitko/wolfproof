@@ -65,7 +65,7 @@ const RULES_PER_CALL = 150;
 // is run, and the files not yet scanned are named too. So timeouts add at most that, and one more call,
 // to what the scan takes anyway. Files whose results Semgrep dropped (sast-lost.mjs) are scanned again in
 // againMs of their own, for all of them and every pass together.
-const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000, againMs: 5 * 60_000 };
+export const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000, againMs: 5 * 60_000 };
 
 // A code file over the limit that the other checks read without its longest string literals
 // (source-files.mjs readSource) is given to semgrep the same way, as a copy with them replaced: semgrep

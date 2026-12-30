@@ -41,7 +41,7 @@ import { readFileSync, rmSync, writeFileSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { sastScan } from "../agent/sast.mjs";
+import { LIMITS, sastScan } from "../agent/sast.mjs";
 import { checkout, existing } from "./fetch.mjs";
 import { notChecked } from "./not-checked.mjs";
 import { toolchain, toolchainDrift } from "../lib/toolchain.mjs";
@@ -57,6 +57,11 @@ const CHECKOUTS = (process.argv.find((a) => a.startsWith("--checkouts=")) || "")
 const ONLY = (process.argv.find((a) => a.startsWith("--only=")) || "").slice("--only=".length).split(",").filter(Boolean);
 const SHARD = /^--shard=(\d+)\/(\d+)$/.exec(process.argv.find((a) => a.startsWith("--shard=")) || "");
 const EXIT = { MATCH: 0, DRIFT: 1, INCOMPLETE: 3 };
+
+// The time an app has for scanning again what Semgrep gave up on: more than a project gets, so that what the
+// manifest expects under `notChecked` is what Semgrep cannot do in a file, whatever the machine's speed. So
+// this does not measure the gate's own limit, which agent/sast.test.mjs and agent/sast-lost.test.mjs test.
+const AGAIN_MS = 15 * 60_000;
 
 const manifest = JSON.parse(readFileSync(MANIFEST, "utf8"));
 
@@ -86,6 +91,7 @@ if (!manifest.apps.some((a) => wanted(a.name))) {
 const current = await toolchain();
 
 console.log(`calibration: ${manifest.apps.filter((a) => wanted(a.name)).length} of ${manifest.apps.length} apps${SHARD ? ` (part ${SHARD[1]} of ${SHARD[2]})` : ""}, semgrep pinned at ${manifest.semgrep}${UPDATE ? " — RE-MEASURING" : `, counts measured ${manifest.measured}`}`);
+console.log(`  second scans of a file get up to ${AGAIN_MS / 60_000} minutes an app here, and ${LIMITS.againMs / 60_000} in the gate, so these times are not a project's`);
 if (current.semgrep !== manifest.semgrep) {
   console.log(`\n  semgrep here is ${current.semgrep ?? "not installed"}, and these counts were measured with ${manifest.semgrep}.`);
   console.log(`  Nothing is compared: a different engine moves counts for reasons that are not a rule change.`);
@@ -144,7 +150,7 @@ for (const app of manifest.apps) {
   }
   let scan;
   try {
-    scan = sastScan(co.dir);
+    scan = sastScan(co.dir, { limits: { ...LIMITS, againMs: AGAIN_MS } });
   } finally {
     if (!co.kept) rmSync(co.dir, { recursive: true, force: true });
   }
