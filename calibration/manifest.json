@@ -631,7 +631,8 @@
       "note": "A Laravel documentation platform; its controllers read $request throughout. tinymce.min.js is a minified copy of a library.",
       "notChecked": [
         "public/libs/tinymce/tinymce.min.js was not fully checked for injection. Reason: semgrep ran out of the 30 seconds it gives each rule on one file, and scanning the file again by itself did not help.",
-        "calls to project helpers in public/libs/tinymce/tinymce.min.js were not all checked. Reason: semgrep ran out of the 30 seconds it gives each rule on one file, and scanning the file again by itself did not help."
+        "calls to project helpers in public/libs/tinymce/tinymce.min.js were not all checked. Reason: semgrep ran out of the 30 seconds it gives each rule on one file, and scanning the file again by itself did not help.",
+        "public/libs/tinymce/themes/silver/theme.min.js was not fully checked for injection. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help."
       ],
       "expected": {
         "files": 2220,
@@ -694,7 +695,9 @@
       "note": "Ktor's own samples: call.parameters and call.receive throughout. chat.js is a built bundle in one line.",
       "notChecked": [
         "chat/src/backendMain/resources/js/chat.js was not fully checked for injection. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help.",
-        "calls to project helpers in chat/src/backendMain/resources/js/chat.js were not all checked. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help."
+        "calls to project helpers in chat/src/backendMain/resources/js/chat.js were not all checked. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help.",
+        "client-mpp/jsApp/src/jsMain/resources/require.min.js was not fully checked for injection. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help.",
+        "fullstack-mpp/src/frontendMain/resources/require.min.js was not fully checked for injection. Reason: semgrep stopped reading 1 function(s) in it early (at line 1), and scanning the file again by itself did not help."
       ],
       "expected": {
         "files": 155,

@@ -9,9 +9,11 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 import { sastFailures, sastScan, sastTargets, semgrepOwnFailure, ocamlUnquote } from "./sast.mjs";
-import { WARNING } from "./sast-lost.mjs";
+import { builtSteps, WARNING } from "./sast-lost.mjs";
+import { loadTaintRules } from "./sast-hops.mjs";
 import { loadProjectKnown } from "../lib/known.mjs";
 import { lineFingerprint } from "../lib/reviewed.mjs";
+import { classifyAdvisory } from "../lib/advisory-classes.mjs";
 import { setting } from "../lib/settings.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -802,13 +804,42 @@ const files = [];
 const configs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--config") configs.push(args[++i]);
-  else if (["--timeout", "--timeout-threshold", "--max-target-bytes"].includes(args[i])) i++;
+  else if (["--timeout", "--timeout-threshold", "--max-target-bytes", "--jobs"].includes(args[i])) i++;
   else if (!args[i].startsWith("-") && args[i] !== "scan") files.push(args[i]);
 }
 const configText = configs.map((c) => { try { return fs.readFileSync(c, "utf8"); } catch { return ""; } }).join("\\n");
 const hop = /\\bhop\\d+-/.test(configText);
-fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.length + "\\n");
 const texts = files.map((f) => fs.readFileSync(f, "utf8"));
+// Where a call is said to stand: its first character, or, in a file that says AT_ARGUMENT, what it is given.
+const spanAt = (text, at) => (text.includes("AT_ARGUMENT") ? [text.indexOf("(", at) + 1, text.indexOf(")", at)] : [at, at + 1]);
+// The searches a scan makes for a file with a function it stopped early in (sast-unread.mjs): where a rule's
+// calls and request data stand, by os.system( and request.args in a file, and a helper by its name.
+if (/- id: search-\\d/.test(configText)) {
+  fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, "search " + files.length + "\\n");
+  // SEARCH_WAITS: a search that is given this file does not come to an end.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, texts.some((t) => t.includes("SEARCH_WAITS")) ? 60000 : Number(process.env.FAKE_SEMGREP_SEARCH_MS || 0));
+  const found = [];
+  for (const block of configText.split(/^ *- id: /m).slice(1)) {
+    const wanted = [...new Set([...block.matchAll(/pattern: (os\\.system|eval|request\\.args|helper\\d*|wrap\\d*)(?![\\w.])/g)].map((m) => m[1]))];
+    // As semgrep does, a rule of another language says nothing of a Python file.
+    const alias = /languages: \\*(\\w+)/.exec(block)?.[1];
+    const languages = (alias ? configText.slice(configText.indexOf("languages: &" + alias + "\\n")) : block.slice(block.indexOf("languages:"))).split(/severity:/)[0];
+    const python = languages.includes("- python");
+    files.forEach((f, i) => (python || !f.endsWith(".py") ? wanted : []).forEach((w) => {
+      for (let at = texts[i].indexOf(w + (w === "request.args" ? "" : "(")); at >= 0; at = texts[i].indexOf(w + (w === "request.args" ? "" : "("), at + 1)) {
+        if (/def $/.test(texts[i].slice(0, at))) continue;
+        found.push({ check_id: "x." + block.split("\\n")[0].trim(), path: f, start: { line: texts[i].slice(0, at).split("\\n").length, col: 1, offset: spanAt(texts[i], at)[0] }, end: { line: 1, col: 2, offset: spanAt(texts[i], at)[1] }, extra: { severity: "INFO", message: "x" } });
+      }
+    }));
+  }
+  // A file that rules run out of time on is not searched to its end either, but for LATE_FIRST_ONLY
+  // and LATE_HOP_ONLY.
+  const late = files.filter((f, i) => /LATE(?!_(?:FIRST|HOP)_ONLY)/.test(texts[i])).map((f) => ({ code: 2, level: "warn", type: "Timeout", rule_id: "x.search-0", path: f, message: "Timeout" }));
+  // SEARCH_SKIPS: a file the search leaves out of those it says it read, and says nothing else of.
+  process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: found.filter((x) => !late.some((e) => e.path === x.path)), errors: late, paths: { scanned: files.filter((f, i) => !texts[i].includes("SEARCH_SKIPS")) }, time: { fixpoint_timeouts: [] } }));
+  process.exit(0);
+}
+fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.length + "\\n");
 // As semgrep does with a target it will not scan: the whole call fails, naming the first such file.
 // REFUSED_HOP is refused in a helper pass only.
 const refused = files.find((f, i) => texts[i].includes("REFUSED_ROOT") || (hop && texts[i].includes("REFUSED_HOP")));
@@ -837,11 +868,15 @@ if (texts.some((t) => t.includes(hop ? "REFUSE_HOP" : "REFUSE_FIRST"))) {
   process.exit(texts.some((t) => t.includes("EXIT_2")) ? 2 : 0);
 }
 wait(files.length * Number(process.env.FAKE_SEMGREP_SLOW_MS || 0));
+// WAITS_ALONE: a second look at this file by itself, which is given one process, does not come to an end.
+if (files.length === 1 && args[args.indexOf("--jobs") + 1] === "1" && texts[0].includes("WAITS_ALONE")) wait(60000);
 const only = configs.length === 1 && !fs.statSync(configs[0]).isDirectory();
 const ids = [...configText.matchAll(/^ *- id: (\\S+)$/gm)].map((m) => m[1]);
 const asks = (rule) => !only || ids.includes(rule);
+if (only && !hop) fs.appendFileSync(process.env.FAKE_SEMGREP_LOG + ".rules", ids.join(" ") + "\\n");
 // HOP_SUMMARY: in a helper pass, a helper \`wrap(c)\` that passes its parameter to \`helper\`, as the pass's
-// summary rule reports one, so that a second pass looks for calls to it.
+// summary rule reports one, so that a second pass looks for calls to it. HOP_THEN: in that one, a helper
+// \`wrap2(c)\` that passes its parameter to \`wrap\`, for a third pass, the last there is.
 const summaryRule = /\\bid: (\\S*hop\\d+-\\d+--summary)\\b/.exec(configText)?.[1];
 const findingRule = /\\bid: (\\S*hop\\d+-\\d+)\\s/.exec(configText)?.[1];
 const results = hop ? files.flatMap((f, i) => (texts[i].includes("HOP_SUMMARY") && summaryRule ? [{
@@ -849,6 +884,10 @@ const results = hop ? files.flatMap((f, i) => (texts[i].includes("HOP_SUMMARY") 
     start: { line: texts[i].slice(0, texts[i].indexOf("helper(c)")).split("\\n").length, col: 5, offset: texts[i].indexOf("helper(c)") },
     end: { line: 3, col: 6, offset: texts[i].indexOf("helper(c)") + 1 },
     extra: { severity: "INFO", message: "summary~~wrap~~c", metadata: { category: "command injection" } },
+  }] : texts[i].includes("HOP_THEN") && summaryRule && configText.includes("wrap") ? [{
+    check_id: summaryRule, path: f,
+    start: { line: 2, col: 5, offset: texts[i].indexOf("    wrap(c)") + 4 }, end: { line: 2, col: 6, offset: texts[i].indexOf("    wrap(c)") + 5 },
+    extra: { severity: "INFO", message: "summary~~wrap2~~c", metadata: { category: "command injection" } },
   }] : texts[i].includes("SLOW_HOP") ? [{
     check_id: findingRule, path: f,
     start: { line: configText.includes("$HOPARG_01") ? 1 : 2, col: 1, offset: 0 }, end: { line: 2, col: 2, offset: 1 },
@@ -863,10 +902,22 @@ const results = hop ? files.flatMap((f, i) => (texts[i].includes("HOP_SUMMARY") 
     start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 },
     extra: { severity: "ERROR", message: "request data reaches a shell command", metadata: { category: "command injection" } },
   }] : []),
-  ...(asks("python-command-injection--summary") ? [...texts[i].matchAll(/def (helper\\d*)\\(cmd\\)/g)] : []).map((m) => ({
-    check_id: "x.python-command-injection--summary", path: f,
-    start: { line: 3, col: 5, offset: texts[i].indexOf("os.system", m.index) }, end: { line: 3, col: 6, offset: texts[i].indexOf("os.system", m.index) + 1 },
-    extra: { severity: "INFO", message: "summary~~" + m[1] + "~~cmd", metadata: { category: "command injection" } },
+  // SECOND_ONLY: a command injection on line 2 that only a second look at the file finds.
+  ...(texts[i].includes("SECOND_ONLY") && only && asks("python-command-injection") ? [{
+    check_id: "x.python-command-injection", path: f,
+    start: { line: 2, col: 1, offset: 10 }, end: { line: 2, col: 2, offset: 11 },
+    extra: { severity: "ERROR", message: "request data reaches a shell command", metadata: { category: "command injection" } },
+  }] : []),
+  // SAYS_SYSTEM: the shell command itself, where the search says it stands. ADVISES: the advisory rule for one.
+  ...["python-command-injection", "python-shell-nonliteral"].filter((id, k) => texts[i].includes(["SAYS_SYSTEM", "ADVISES"][k]) && asks(id)).map((id) => ({
+    check_id: "x." + id, path: f,
+    start: { line: 2, col: 1, offset: texts[i].indexOf("os.system(") }, end: { line: 2, col: 2, offset: texts[i].indexOf("os.system(") + 1 },
+    extra: { severity: id.endsWith("injection") ? "ERROR" : "WARNING", message: "a shell command", metadata: { category: "command injection" } },
+  })),
+  ...[...texts[i].matchAll(/def (helper\\d*)\\((cmd|url)\\)/g)].map((m) => [m, ...(m[2] === "cmd" ? ["python-command-injection", "command injection"] : ["python-ssrf", "SSRF"])]).filter(([, rule]) => asks(rule + "--summary")).map(([m, rule, category]) => ({
+    check_id: "x." + rule + "--summary", path: f,
+    start: { line: 3, col: 5, offset: spanAt(texts[i], texts[i].indexOf("os.system", m.index))[0] }, end: { line: 3, col: 6, offset: spanAt(texts[i], texts[i].indexOf("os.system", m.index))[1] },
+    extra: { severity: "INFO", message: "summary~~" + m[1] + "~~" + m[2], metadata: { category } },
   })),
 ]);
 // TEMP_FAIL: semgrep's error for a temporary file of its own it could not open, under TMPDIR, or
@@ -891,8 +942,9 @@ const errors = files.flatMap((f, i) => hop ? [
 ]);
 // MANY_FIRST, or MANY_HOP in a helper pass: too many matches in the file, with more than one rule or helper
 // in the call. NEVER_FIRST and NEVER_HOP: so with one as well. LATE_FIRST and LATE_HOP: three rules run out
-// of time and the file is left, or, by itself with no threshold, only the shell command rule does. ODD_HOP:
-// an error of a type nobody knows.
+// of time and the file is left, or, by itself with no threshold, only one rule does, and with AND_SSRF
+// another as well, with AND_HELPERS the one that finds helpers with a shell command, and with AND_ALL_HOP every
+// rule for a helper. ODD_HOP: an error of a type nobody knows.
 const alone = only && ids.length === 1 && !configText.includes("$HOPARG_01");
 const patient = args.includes("--timeout-threshold");
 const gaveUp = (f, type, rule) => ({ code: 2, level: "warn", type, rule_id: "x." + rule, path: f, message: type + " when running x." + rule + " on " + f + ":\\n " });
@@ -906,6 +958,9 @@ files.forEach((f, i) => {
   if (texts[i].includes("LATE_" + now)) {
     if (!patient) { drop(); for (const r of ["python-command-injection", "python-sql-injection", "python-ssrf"]) errors.push(gaveUp(f, "Timeout", r)); }
     else if (hop || asks("python-code-injection")) errors.push(gaveUp(f, "Timeout", hop ? findingRule || summaryRule : "python-code-injection"));
+    if (patient && !hop && asks("python-command-injection--summary") && texts[i].includes("AND_HELPERS")) errors.push(gaveUp(f, "Timeout", "python-command-injection--summary"));
+    if (patient && !hop && asks("python-ssrf") && texts[i].includes("AND_SSRF")) errors.push(gaveUp(f, "Timeout", "python-ssrf"));
+    if (patient && hop && texts[i].includes("AND_ALL_HOP")) for (const id of ids.filter((id) => id !== findingRule)) errors.push(gaveUp(f, "Timeout", id));
   }
 });
 // JS_LATE: every rule runs out of time on a JavaScript file, and none does on it as .tsx, which JS_ONLY keeps
@@ -934,13 +989,10 @@ const onceOnly = (f, i) => {
   fs.writeFileSync(seen, "");
   return true;
 };
-// FULL_OF: 200 results in a helper pass with one helper to a rule.
-files.forEach((f, i) => {
-  const one = results.find((r) => r.path === f);
-  if (hop && one && texts[i].includes("FULL_OF") && !configText.includes("$HOPARG_01")) for (let k = 0; k < 199; k++) results.push({ ...one, start: { ...one.start, offset: 10 + k } });
-});
 const slow = files.filter((f, i) => onceOnly(f, i) || (texts[i].includes(hop ? "SLOW_HOP" : "SLOW_FIRST") && !errors.some((e) => e.path === f && e.type === "Too many matches")) || (texts[i].includes("BOTH_HOP") && hop && patient) || (hop && texts[i].includes("SLOW_TOO")));
 const time = { fixpoint_timeouts: slow.map((f) => ({ error_type: "Fixpoint timeout", location: { path: f, start: { line: 1 } } })) };
+// FAKE_SEMGREP_TURNED: the same said in the other order.
+if (process.env.FAKE_SEMGREP_TURNED) for (const list of [results, errors, time.fixpoint_timeouts]) list.reverse();
 process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results, errors, time }));
 `;
 
@@ -950,12 +1002,14 @@ function withFakeSemgrep(env, fn) {
   writeFileSync(path.join(bin, "semgrep"), FAKE_SEMGREP);
   chmodSync(path.join(bin, "semgrep"), 0o755);
   writeFileSync(log, "");
-  const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS, FAKE_SEMGREP_REFUSED: process.env.FAKE_SEMGREP_REFUSED };
+  const saved = { PATH: process.env.PATH, FAKE_SEMGREP_LOG: process.env.FAKE_SEMGREP_LOG, FAKE_SEMGREP_SLOW_MS: process.env.FAKE_SEMGREP_SLOW_MS, FAKE_SEMGREP_SEARCH_MS: process.env.FAKE_SEMGREP_SEARCH_MS, FAKE_SEMGREP_REFUSED: process.env.FAKE_SEMGREP_REFUSED, FAKE_SEMGREP_TURNED: process.env.FAKE_SEMGREP_TURNED };
   Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_SEMGREP_LOG: log }, env);
   try {
     return fn(
-      () => readFileSync(log, "utf8").trim().split("\n").map((l) => (l.startsWith("hop ") ? l : Number(l))),
-      () => readFileSync(log + ".workers", "utf8").trim().split("\n").map(Number)
+      () => readFileSync(log, "utf8").trim().split("\n").filter((l) => !l.startsWith("search")).map((l) => (l.startsWith("hop ") ? l : Number(l))),
+      () => readFileSync(log + ".workers", "utf8").trim().split("\n").map(Number),
+      () => readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("search")).length,
+      () => readFileSync(log + ".rules", "utf8").trim().split("\n").map((l) => l.split(" ").sort())
     );
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
@@ -1045,7 +1099,7 @@ const DEFINES = "import os\ndef helper(cmd):\n    os.system(cmd)\n";
 
 test("an injection in a file whose first results semgrep dropped blocks, once the file is scanned again by itself", () => {
   for (const word of ["MANY_FIRST", "LATE_FIRST"]) {
-    within({ "a.py": `INJECTED\n# ${word}\n`, "b.py": "INJECTED\n" }, (d) =>
+    within({ "a.py": `INJECTED\neval(request.args["c"])\n# ${word}\n`, "b.py": "INJECTED\n" }, (d) =>
       withFakeSemgrep({}, (calls) => {
         const r = sastFailures(d);
         assert.match(r.failures.join("\n"), /command injection .*: b\.py:1, a\.py:1\./, word);
@@ -1055,7 +1109,7 @@ test("an injection in a file whose first results semgrep dropped blocks, once th
         if (word === "MANY_FIRST") assert.equal(r.couldNotRun, undefined);
         else {
           assert.equal(r.couldNotRun.length, 1);
-          assert.match(r.couldNotRun[0], /^a\.py was not fully checked for injection\. Reason: semgrep ran out of the 30 seconds .* did not help\. May be missed: code injection \(request data run as code\)\. To fix: split /);
+          assert.match(r.couldNotRun[0], /^a\.py was not fully checked for injection\. Reason: semgrep ran out of the 30 seconds .* did not help\. May be missed: code injection \(request data run as code\) in the call on line 2\. To fix: split /);
         }
       })
     );
@@ -1101,12 +1155,14 @@ test("calls to a helper that semgrep dropped are found when the file is scanned 
 test("calls to a helper that semgrep gives up on however it is asked are could-not-run, and those in other files block", () => {
   const why = { NEVER_HOP: /reached its limit on matches in one file/, LATE_HOP: /ran out of the 30 seconds/, ODD_HOP: /failed with "Out of patience"/ };
   for (const [word, reason] of Object.entries(why)) {
-    within({ "lib.py": DEFINES, "a.py": `helper(a)\n# CALL_HOP ${word}\n`, "b.py": "helper(b)\n# CALL_HOP\n" }, (d) =>
+    within({ "lib.py": DEFINES, "a.py": `helper(request.args["c"])\n# CALL_HOP ${word}\n`, "b.py": "helper(b)\n# CALL_HOP\n" }, (d) =>
       withFakeSemgrep({}, () => {
         const r = sastFailures(d);
         assert.match(r.failures.join("\n"), /b\.py:\d+ \(via helper/, word);
         assert.equal(r.couldNotRun.length, 1, word);
-        assert.match(r.couldNotRun[0], /^calls to project helpers in a\.py were not all checked\. Reason: .* May be missed: command injection \(request data run as a command on the server\) through helper \(lib\.py:2\)\. To fix: split /, word);
+        // Where semgrep did not read the file, its text says where the call is.
+        assert.match(r.couldNotRun[0], /^calls to project helpers in a\.py were not all checked\. Reason: .* May be missed: command injection \(request data run as a command on the server\) through helper \(lib\.py:2\)(, in the call on line 1)?\. To fix: split /, word);
+        if (word === "LATE_HOP") assert.match(r.couldNotRun[0], /in the call on line 1\./);
         assert.match(r.couldNotRun[0], reason);
       })
     );
@@ -1194,7 +1250,7 @@ test("a link put in the place of a JavaScript file during the scan is not read, 
 });
 
 test("a JavaScript file that cannot be read as TypeScript either is could-not-run", () => {
-  within({ "app.js": "x = 1 // JS_LATE JS_ONLY JS_FOUND\n" }, (d) =>
+  within({ "app.js": "require('child_process').exec(req.query.c) // JS_LATE JS_ONLY JS_FOUND\n" }, (d) =>
     withFakeSemgrep({}, () => {
       const r = sastFailures(d);
       assert.equal(r.failures.length, 0);
@@ -1204,7 +1260,7 @@ test("a JavaScript file that cannot be read as TypeScript either is could-not-ru
   );
 });
 
-test("a function semgrep stops early in, each time, is could-not-run in a file it dropped, or one with very many calls to helpers", () => {
+test("a function semgrep stops early in, each time, is could-not-run in a file it dropped, or one whose calls to a helper are unread", () => {
   const cut = (files) =>
     within({ "lib.py": DEFINES, ...files }, (d) =>
       withFakeSemgrep({}, () => {
@@ -1213,21 +1269,415 @@ test("a function semgrep stops early in, each time, is could-not-run in a file i
       })
     );
   // Dropped in the first pass, and stopped early in the second scan of it.
-  const direct = cut({ "a.py": "INJECTED\n# MANY_FIRST SLOW_FIRST\n" });
+  const direct = cut({ "a.py": "INJECTED\nos.system(request.args['c'])\n# MANY_FIRST SLOW_FIRST\n" });
   assert.match(direct.blocks, /a\.py:1/, "what was found is reported all the same");
   assert.equal(direct.lines.length, 1, direct.lines.join("\n"));
   assert.match(direct.lines[0], /^a\.py was not fully checked for injection\. Reason: semgrep stopped reading 1 function\(s\) in it early \(at line 1\), and scanning the file again by itself did not help\./);
-  assert.doesNotMatch(direct.lines[0], /hardcoded|weak/, "only rules that follow data through a function");
-  // Never dropped: with very many results it can only be told by them.
-  const full = cut({ "a.py": "helper(a)\n# CALL_HOP SLOW_HOP FULL_OF\n" });
+  assert.match(direct.lines[0], /May be missed: command injection \([^()]*\) in the call on line 2; and in calls/, "only what the file holds a call for");
+  // Never dropped.
+  const full = cut({ "a.py": "helper(a)\nhelper(request.args['c'])\n# CALL_HOP SLOW_HOP\n" });
   assert.match(full.blocks, /a\.py:/);
   assert.equal(full.lines.length, 1, full.lines.join("\n"));
-  assert.match(full.lines[0], /^calls to project helpers in a\.py were not all checked\. Reason: semgrep stopped reading 1 function\(s\) in it early \(at line 1\), and scanning the file again by itself did not help\. .* through helper \(lib\.py:2\)/);
-  assert.deepEqual(cut({ "a.py": "helper(a)\n# CALL_HOP FULL_OF\n" }).lines, [], "one read to its end is not");
+  assert.match(full.lines[0], /^calls to project helpers in a\.py were not all checked\. Reason: semgrep stopped reading 1 function\(s\) in it early \(at line 1\), and scanning the file again by itself did not help\. .* through helper \(lib\.py:2\), in the calls? on line [12]/);
+  assert.deepEqual(cut({ "a.py": "helper(request.args['c'])\n# CALL_HOP\n" }).lines, [], "one read to its end is not");
   // Dropped again in the helper pass, and stopped early in there: it is asked again once, for what was dropped.
   const both = cut({ "a.py": "helper(a)\n# CALL_HOP MANY_FIRST SLOW_FIRST SLOW_TOO NEVER_HOP\n" }).lines.filter((l) => l.startsWith("calls to"));
   assert.equal(both.length, 1);
   assert.match(both[0], /Reason: semgrep reached its limit on matches in one file and dropped its results for it, and scanning/);
+});
+
+/** What a run says of `files`, and the calls it took. */
+const stopped = (files, limits) =>
+  within(files, (d) =>
+    withFakeSemgrep({}, (calls) => {
+      const r = sastFailures(d, limits ? { limits: { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 60_000, againMs: 60_000, ...limits } } : {});
+      return { blocks: r.failures.join("\n"), lines: r.couldNotRun || [], unread: r.advisories.filter((a) => a.startsWith("sast: semgrep stopped early")), calls: calls() };
+    })
+  );
+const ASKS = "import os\nos.system(request.args['c'])\n";
+const OPEN = "import os\ndef run(c):\n    os.system(c)\n# SLOW_FIRST\n";
+
+test("a file semgrep stopped early in is read again with the others and by itself, and then named for the calls still unread", () => {
+  const r = stopped({ "a.py": `${ASKS}# SLOW_FIRST\n`, "b.py": "x = 1\n" });
+  assert.deepEqual(r.calls, [2, 1, 1], "both; then a.py, twice");
+  assert.equal(r.lines.length, 1, r.lines.join("\n"));
+  assert.match(r.lines[0], /^a\.py was not fully checked for injection\. Reason: semgrep stopped reading 1 function\(s\) in it early \(at line 1\), and scanning the file again by itself did not help\. May be missed: command injection \([^()]*\) in the call on line 2; and in calls to its functions, from any file: command injection in the call on line 2\. To fix: /);
+  assert.deepEqual(r.unread, []);
+});
+
+test("the second look at a file is with the rules that have a dangerous call in it, and with all where that is not told", () => {
+  // The stand-in finds a call for a rule of any language.
+  const look = (files) => within(files, (d) => withFakeSemgrep({}, (calls, workers, searches, rules) => ({ ...sastFailures(d), rules: rules().map((ids) => ids.filter((id) => id.startsWith("python-"))) })));
+  const both = (id) => [id, `${id}--summary`];
+  const r = look({ "a.py": `${ASKS}# SLOW_ONCE SECOND_ONLY\n` });
+  assert.deepEqual(r.rules, [both("python-command-injection")]);
+  assert.match(r.failures.join("\n"), /a\.py:2/, "what only the second look finds is reported");
+  // Semgrep is given a copy of this one, over 1 MB, and names that.
+  const big = look({ "a.py": `${ASKS}# SLOW_ONCE\nICON = "${"iVBORw0K".repeat(140_000)}"\n` });
+  assert.deepEqual(big.rules, [both("python-command-injection")]);
+  // Read with another file, it is read with that one's rules as well; and by itself with its own.
+  const two = look({ "a.py": `${ASKS}# SLOW_FIRST\n`, "b.py": "eval(request.args['c'])\n# SLOW_ONCE\n" });
+  assert.deepEqual(two.rules, [[...both("python-code-injection"), ...both("python-command-injection")], both("python-command-injection")]);
+  // The search itself ran out of time in this one, and its text says it could hold a call.
+  const late = look({ "a.py": `${ASKS}# SLOW_ONCE SECOND_ONLY SEARCH_LATE\n` });
+  const all = loadTaintRules().filter((x) => x.languages.includes("python")).flatMap((x) => both(x.id));
+  assert.ok(all.length > 4 && all.every((id) => late.rules[0].includes(id)), late.rules[0].join(" "));
+  assert.match(late.failures.join("\n"), /a\.py:2/);
+});
+
+test("a file semgrep reads to its end the second time is not named, and what both looks found is said once", () => {
+  const r = stopped({ "a.py": `INJECTED\n${ASKS}# SLOW_ONCE\n` });
+  assert.deepEqual(r.calls, [1, 1]);
+  assert.deepEqual([r.lines, r.unread], [[], []]);
+  assert.equal(r.blocks.match(/a\.py:1/g).length, 1);
+  within({ "a.py": `INJECTED\n${ASKS}# SLOW_ONCE\n` }, (d) => withFakeSemgrep({}, () => assert.equal(sastScan(d).findings.length, 1)));
+});
+
+test("a file semgrep stopped early in that holds no dangerous call is not read again or named", () => {
+  const r = stopped({ "a.py": "x = request.args['c']\n# SLOW_FIRST\n" });
+  assert.deepEqual([r.calls, r.lines, r.unread], [[1], [], []]);
+});
+
+test("a call semgrep did not read to the end is an advisory where the project has no request data, and could-not-run where it could", () => {
+  const none = stopped({ "a.py": OPEN });
+  assert.deepEqual(none.lines, []);
+  assert.equal(none.unread.length, 1);
+  assert.match(none.unread[0], /in 1 file\(s\), so .*: a\.py \(command injection at line 3\)\. No request data in a form that rule knows was found in this project's Python\./);
+  assert.equal(classifyAdvisory(none.unread[0]).class, "finding", "and factory mode does not block on it");
+  const view = "x = request.args['c']\n";
+  for (const [name, more] of Object.entries({
+    "another file": { "view.py": view },
+    "a marked fixture": { "tests/fix/view.py": view, "tests/fix/.tfguard-fixture": "insecure on purpose, for a test\n" },
+    "a file over the size limit": { "view.py": `${view}${"# padding, line after line\n".repeat(60_000)}` },
+    "a file that rules run out of time on": { "view.py": `${view}# LATE\n` },
+    "a file that is not UTF-8": { "view.py": Buffer.from([0x23, 0xe9, 0x0a]) },
+    "a file with a NUL": { "view.py": "x = 1\n\0" },
+  })) {
+    const r = stopped({ "a.py": OPEN, ...more });
+    assert.equal(r.lines.filter((l) => l.startsWith("a.py ")).length, 1, `${name}: ${r.lines.join("\n")}`);
+    assert.match(r.lines.find((l) => l.startsWith("a.py ")), /May be missed: in calls to its functions, from any file: command injection \([^()]*\) in the call on line 3\. /, name);
+    assert.deepEqual(r.unread, [], name);
+    // Where semgrep did not find it, the line says by what it is taken to be there.
+    const by = { "a file over the size limit": /because view\.py, which semgrep did not read or not all of, holds "request" and "args"\. To fix/, "a file with a NUL": /because view\.py, .*, could hold it: it could not be read as text\. To fix/ }[name];
+    if (by) assert.match(r.lines[0], by);
+    else if (name === "another file") assert.doesNotMatch(r.lines[0], /taken to be/);
+  }
+});
+
+test("words of request data count in a file semgrep is not given only where they stand close together, and the call is said either way", () => {
+  const view = (n) => `x = request${";x".repeat(n / 2)};args\n${"# padding, line after line\n".repeat(60_000)}`;
+  const close = stopped({ "a.py": OPEN, "view.py": view(150) });
+  assert.match(close.lines.join("\n"), /^a\.py was not fully checked .*because view\.py, .* holds "request" and "args"/);
+  assert.deepEqual(close.unread, []);
+  const apart = stopped({ "a.py": OPEN, "view.py": view(250) });
+  assert.deepEqual(apart.lines.filter((l) => l.startsWith("a.py ")), []);
+  assert.match(apart.unread.join("\n"), /: a\.py \(command injection at line 3\)\. No request data /);
+});
+
+// What a helper is given is read, and what the tool in it is made of is not, in a project that has request data.
+const IN_PART = "import os\ndef helper(cmd):\n    cmd = tool.trim(cmd)\n    os.system(cmd)\n# SLOW_FIRST AT_ARGUMENT\n";
+const VIEW = "x = request.args['q']\n";
+
+test("a call semgrep followed only in part, in a project with request data, is an advisory factory mode blocks on, and says what to do", () => {
+  const own = stopped({ "a.py": IN_PART, "view.py": VIEW });
+  assert.deepEqual(own.lines, []);
+  assert.deepEqual(own.unread, [
+    "sast: semgrep stopped early in 1 file(s), so what reaches these calls was followed only in part: a.py (command injection at line 4). The function around each call was read, and what its value is built with was not. Have someone read these calls. " +
+      "To fix: split the longest functions, or move them to files of their own, and run again.",
+  ]);
+  const { id, class: is } = classifyAdvisory(own.unread[0]);
+  assert.deepEqual([id, is], ["sast-read-in-part", "not-checked"]);
+  const built = stopped({ "js/a.min.py": IN_PART, "view.py": VIEW });
+  assert.ok(built.unread[0].endsWith(` To fix: it ${builtSteps(["js/a.min.py"])} ${WARNING}`), built.unread[0]);
+  const none = stopped({ "a.py": IN_PART });
+  assert.match(none.unread.join("\n"), /was not followed to the end: a\.py .* No request data /);
+  assert.equal(classifyAdvisory(none.unread[0]).id, "sast-unread");
+});
+
+test("an advisory for calls followed only in part does not stand for a rule that ran out of time, which is named", () => {
+  const r = stopped({ "a.py": `${IN_PART.replace("SLOW_FIRST", "LATE_FIRST_ONLY AND_HELPERS SEARCH_SKIPS")}`, "view.py": VIEW });
+  assert.equal(r.unread.length, 1);
+  assert.match(r.unread[0], /was followed only in part: a\.py \(command injection at line 4\)/);
+  assert.equal(r.lines.length, 1, r.lines.join("\n"));
+  assert.match(r.lines[0], /^a\.py was not fully checked for injection\. Reason: semgrep ran out of the 30 seconds .*May be missed: code injection /);
+});
+
+test("through the gate, factory mode blocks on calls followed only in part and not on those with no request data, and a normal run on neither", () => {
+  const cli = fileURLToPath(new URL("../bin/validate.mjs", import.meta.url));
+  const gate = (files) =>
+    within(files, (d) =>
+      withFakeSemgrep({}, () => {
+        const git = (...a) => assert.equal(spawnSync("git", ["-C", d, "-c", "user.email=t@example.invalid", "-c", "user.name=t", ...a]).status, 0, a[0]);
+        git("init", "-q");
+        git("add", "-A");
+        git("commit", "-q", "-m", "x");
+        return [[], ["--factory", "--base=HEAD"]].map((extra) => {
+          const r = spawnSync(process.execPath, [cli, ".", "--json", ...extra], { cwd: d, encoding: "utf8", timeout: 120_000 });
+          const doc = JSON.parse(r.stdout);
+          const of = (list) => list.map((l) => l.message ?? l).filter((l) => l.includes("semgrep stopped early"));
+          return { blocks: of(doc.findings), notes: of(doc.advisories), stops: of(doc.couldNotRun), ids: doc.factory?.advisories.classified.filter((c) => c.id.startsWith("sast-")) };
+        });
+      })
+    );
+  const [normal, factory] = gate({ "js/a.min.py": IN_PART, "view.py": VIEW });
+  assert.deepEqual([normal.blocks, normal.stops, normal.notes.length], [[], [], 1]);
+  assert.doesNotMatch(normal.notes[0], /factory/);
+  assert.deepEqual([factory.notes, factory.stops], [[], []]);
+  assert.deepEqual(factory.ids, [{ id: "sast-read-in-part", class: "not-checked", action: "block" }]);
+  assert.deepEqual(factory.blocks, [`factory: nothing was checked — ${normal.notes[0].replace(` ${WARNING}`, () => ` In factory mode the allowlist must also grant it. ${WARNING}`)}`]);
+  const [quiet, still] = gate({ "a.py": IN_PART });
+  assert.deepEqual([quiet.blocks, quiet.stops, quiet.notes.length], [[], [], 1]);
+  assert.deepEqual([still.blocks, still.stops], [[], []]);
+  assert.deepEqual(still.ids, [{ id: "sast-unread", class: "finding", action: "drop" }]);
+});
+
+test("a file that rules ran out of time on, and that was searched to its end, is not told by its words", () => {
+  const r = stopped({ "a.py": OPEN, "view.py": "# the request, and its args\n# LATE_FIRST_ONLY\n" });
+  assert.deepEqual(r.lines, []);
+  assert.match(r.unread.join("\n"), /: a\.py \(command injection at line 3\)\. No request data /);
+});
+
+test("one of the files whose text may hold request data is named, with the number of the others", () => {
+  const nul = "x = 1\n\0";
+  const r = stopped({ "a.py": OPEN, "c.py": nul, "b.py": nul, "d.py": nul });
+  assert.match(r.lines[0], /because b\.py, .*: it could not be read as text, and because of 2 other file\(s\) like it\. To fix/);
+});
+
+test("the advisory names the folders no check reads that hold code the project keeps in git", () => {
+  const files = { "a.py": OPEN, "build/gen.py": "x = 1\n", "dist/a.js": "x = 1\n", "venv/lib.py": "x = 1\n" };
+  within(files, (d) => {
+    const unread = () => withFakeSemgrep({}, () => sastFailures(d).advisories.find((a) => a.startsWith("sast: semgrep stopped early")));
+    assert.doesNotMatch(unread(), /not searched/, "no repository");
+    const git = (...a) => assert.equal(spawnSync("git", ["-C", d, ...a]).status, 0, a.join(" "));
+    git("init", "-q");
+    git("add", "a.py", "build", "dist");
+    assert.match(unread(), /project's Python; not searched, as no check reads them, but in the project's git: build\. If/, "not dist, which holds no Python, nor venv, which is not in git");
+  });
+});
+
+test("a rule that ran out of its time is an advisory where there is a call for it and no request data, and nothing only where a search read the whole file", () => {
+  const call = stopped({ "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST\n" });
+  assert.deepEqual(call.lines, []);
+  assert.match(call.unread.join("\n"), /a\.py \(code injection at line 2\)/);
+  const other = stopped({ "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST\n", "view.py": "x = request.args['c']\n" });
+  // Only the rule for that call ran out of time in this one, and the rule for addresses in the next as well.
+  assert.doesNotMatch(call.unread.join("\n"), /not all the calls/);
+  const more = stopped({ "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST AND_SSRF\n" });
+  assert.deepEqual(more.lines, []);
+  // So does the line of a file the run stops for, by name. A search that finished tells that there are none.
+  const open = "def run(c):\n    eval(c)\neval(request.args['c'])\n";
+  const all = / That may not be all: rules for SSRF ran out of time there as well, so calls of that kind may be unread too\./;
+  assert.match(stopped({ "a.py": `${open}# LATE_FIRST AND_SSRF\n` }).lines.join("\n"), all);
+  for (const word of ["LATE_FIRST", "LATE_FIRST_ONLY AND_SSRF"]) {
+    const [line, ...rest] = stopped({ "a.py": `${open}# ${word}\n` }).lines;
+    assert.deepEqual(rest, []);
+    assert.match(line, /May be missed: code injection/);
+    assert.doesNotMatch(line, /That may not be all/, word);
+  }
+  assert.match(more.unread.join("\n"), /These are not all the calls there may be: rules for other kinds of calls ran out of time on a\.py, so calls of those kinds in this file may be unread as well\.$/m);
+  // Another file holds the words of request data far apart. Only a search that finished there says it holds none.
+  const words = `request = 1\n${"x = 1\n".repeat(60)}args = 2\n`;
+  const finished = stopped({ "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST\n", "view.py": words });
+  assert.deepEqual([finished.lines, finished.unread], [[], call.unread]);
+  const unfinished = stopped({ "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST\n", "view.py": `${words}# LATE\n` });
+  // Its text shows no call, or none that request data in the file could reach. The file is still named, for the
+  // rule that ran out of time.
+  const named = /^a\.py was not fully checked for injection\. Reason: semgrep ran out of the 30 seconds .*\. May be missed: code injection \(request data run as code\)\. To fix: /;
+  const no = stopped({ "a.py": "x = 1\n# LATE_FIRST\n" });
+  for (const r of [other, no, unfinished]) {
+    assert.equal(r.lines.length, 1);
+    assert.match(r.lines[0], named);
+    assert.deepEqual(r.unread, []);
+  }
+  // The search was not late in these, so what it did not find is not there.
+  for (const files of [{ "a.py": "x = 1\n# LATE_FIRST_ONLY\n" }, { "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST_ONLY\n", "view.py": "x = request.args['c']\n" }]) {
+    const r = stopped(files);
+    assert.deepEqual([r.lines, r.unread], [[], []], files["a.py"]);
+  }
+});
+
+test("a file whose calls to a helper ran out of time is named, whatever an advisory says of it, unless a search read the whole file", () => {
+  const said = (text) => stopped({ "lib.py": DEFINES, "a.py": text });
+  const named = /^calls to project helpers in a\.py were not all checked\. Reason: semgrep ran out of the 30 seconds .* through helper \(lib\.py:2\)\. To fix: /;
+  for (const text of ["# helper(c)\n# LATE_HOP\n", "helper(c)\n# LATE_HOP\n"]) assert.match(said(text).lines.join("\n"), named, text);
+  assert.deepEqual(said("helper(c)\n# LATE_HOP_ONLY\n").lines, [], "no request data in the file, as the search read it");
+  // Semgrep read these by themselves, but for a function it stopped early in, and their text shows no such call.
+  assert.deepEqual(said("x = 1\n# MANY_FIRST SLOW_FIRST LATE\n").lines, []);
+  assert.deepEqual(said("# helper(c)\n# MANY_HOP SLOW_HOP LATE\n").lines, []);
+  // The search does not say it read this one, so what it did not find is not known to be absent.
+  assert.match(said("# helper (c)\n# LATE_HOP_ONLY SEARCH_SKIPS\n").lines.join("\n"), named);
+  assert.deepEqual(said("# helper (c)\n# SLOW_HOP SEARCH_SKIPS\n").lines, [], "semgrep read this one, but for a function");
+  // In the last pass too.
+  const last = { "lib.py": DEFINES, "wrap.py": "def wrap(c):\n    helper(c)\n# HOP_SUMMARY\n", "wrap2.py": "def wrap2(c):\n    wrap(c)\n# HOP_THEN\n" };
+  assert.match(stopped({ ...last, "a.py": "# wrap2(c)\n# LATE_HOP\n" }).lines.join("\n"), /^calls to project helpers in a\.py were not all checked\. .* through wrap2 \(wrap2\.py:1\)/);
+  // Every rule for the helper ran out of time, and no request data is in the file: an advisory names it.
+  const all = said("def run(c):\n    helper(c)\n# LATE_HOP AND_ALL_HOP\n");
+  assert.deepEqual(all.lines, []);
+  assert.match(all.unread.join("\n"), /a\.py \(/);
+  // The call to one helper is named, and a mention of another, which no search told of, is said to be unread too.
+  // A helper whose name is nowhere in the file is not called there.
+  const both2 = (text) => stopped({ "lib.py": `${DEFINES}def helper2(url):\n    os.system(url)\n`, "a.py": text }).lines.join("\n");
+  const two = both2("helper(request.args['c'])\n# helper2 (c)\n# LATE_HOP_ONLY AND_ALL_HOP SEARCH_SKIPS\n");
+  assert.match(two, /May be missed: command injection \([^()]*\) through helper \(lib\.py:2\), in the call on line 1\. That may not be all: rules for SSRF ran out of time there as well, so calls of that kind may be unread too\./);
+  const one = both2("helper(request.args['c'])\n# LATE_HOP_ONLY AND_ALL_HOP SEARCH_SKIPS\n");
+  assert.match(one, /May be missed: command injection \([^()]*\) through helper \(lib\.py:2\), in the call on line 1\. (?!That may)/);
+  // One that rules ran out of time on before is named for that as well.
+  const twice = said("# helper(c)\n# LATE_FIRST LATE_HOP\n").lines;
+  assert.equal(twice.length, 2, twice.join("\n"));
+  assert.match(twice[0], /^a\.py was not fully checked/);
+  assert.match(twice[1], named);
+  // The advisory is for the function semgrep stopped early in, and not for the call to the helper.
+  const both = said("import os\ndef run(c):\n    os.system(c)\nhelper(c)\n# SLOW_FIRST LATE_HOP\n");
+  assert.match(both.unread.join("\n"), /a\.py \(command injection at line 3/);
+  assert.match(both.lines.join("\n"), named);
+});
+
+test("the order semgrep names files, helpers and errors in changes nothing of what is said", () => {
+  const files = {
+    "lib.py": `${DEFINES}def helper2(url):\n    os.system(url)\ndef helper3(cmd):\n    os.system(cmd)\n`,
+    "a.py": "helper(request.args['c'])\nhelper3(c)\nhelper2(request.args['c'])\n# LATE_HOP AND_ALL_HOP\n",
+    "b.py": "helper3(c)\nhelper(c)\n# SLOW_HOP\n",
+    "c.py": "import os\nos.system(request.args['c'])\neval(request.args['e'])\n# LATE_FIRST AND_SSRF\n",
+    "d.py": "def run(c):\n    eval(c)\nos.system(c)\n# SLOW_FIRST\n",
+    "e.py": "x = 1\n# NEVER_FIRST\n",
+  };
+  // The stand-in reports b.py's call under whichever helper it is given first, so the findings are left out.
+  const said = (env) => within(files, (d) => withFakeSemgrep(env, () => (({ advisories, couldNotRun }) => ({ advisories, couldNotRun }))(sastFailures(d))));
+  const one = said({});
+  assert.ok(one.couldNotRun.length > 3, one.couldNotRun.join("\n"));
+  assert.deepEqual(said({ FAKE_SEMGREP_TURNED: "1" }), one);
+});
+
+test("of two rules with a call in the file, only the one whose call was not reported is named", () => {
+  const files = { "a.py": "import os\nos.system(request.args['c'])\neval(request.args['e'])\n# SLOW_FIRST SAYS_SYSTEM\n" };
+  const [line, ...rest] = stopped(files).lines;
+  assert.deepEqual(rest, []);
+  assert.match(line, /May be missed: code injection \([^()]*\) in the call on line 3; and in calls/);
+  assert.doesNotMatch(line.split("; and in calls")[0], /command injection/);
+});
+
+test("a call that only an advisory names is still named as unread", () => {
+  const r = stopped({ "a.py": `${ASKS}# SLOW_FIRST ADVISES\n` });
+  assert.equal(r.blocks, "");
+  assert.match(r.lines.join("\n"), /^a\.py was not fully checked .* command injection \([^()]*\) in the call on line 2; and/);
+});
+
+test("a file whose calls to a helper are unread is told by the request data that could reach them", () => {
+  const helper = (text, more = {}) => stopped({ "lib.py": DEFINES, "a.py": `${text}# SLOW_HOP\n`, ...more });
+  const own = helper("helper(request.args['c'])\n");
+  assert.match(own.lines.join("\n"), /^calls to project helpers in a\.py were not all checked\..* through helper \(lib\.py:2\), in the call on line 1\. /);
+  assert.deepEqual(own.calls, [2, "hop 2", "hop 1", "hop 1", "hop 1"], "with shared rules, with one for each helper, and then twice more");
+  const passed = "def go(c):\n    helper(c)\n";
+  const there = helper(passed, { "view.py": "x = request.args['c']\n" });
+  assert.deepEqual(there.unread, [], "said once");
+  assert.match(there.lines.join("\n"), /^calls to project helpers in a\.py .*, in the call on line 2\. /);
+  const none = helper(passed);
+  assert.deepEqual(none.lines, []);
+  assert.match(none.unread.join("\n"), /: a\.py \(command injection at line 2\)\. No request data /);
+});
+
+test("a second look has a time of its own, and what it had none left for is named", () => {
+  const r = stopped({ "a.py": `${ASKS}# SLOW_FIRST\n` }, { earlyMs: 0 });
+  assert.deepEqual(r.calls, [1]);
+  assert.match(r.lines[0], /^a\.py was not fully checked .*, and the 0 minutes for scanning such files again, all of them together, ran out before this was done\. May be missed: command injection /);
+});
+
+test("a second look whose time runs out part of the way says so of each file it had not finished, and not of those it had", () => {
+  const r = stopped({ "a.py": `${ASKS}# SLOW_FIRST\n`, "b.py": `${ASKS}# SLOW_FIRST WAITS_ALONE\n`, "c.py": `${ASKS}# SLOW_FIRST\n`, "d.py": "x = 1\n# SLOW_FIRST\n" }, { earlyMs: 5000 });
+  assert.deepEqual(r.calls, [4, 3, 1, 1], "all; the three with a call; a.py; b.py, which is stopped; and c.py not at all");
+  assert.equal(r.lines.length, 3, r.lines.join("\n"));
+  assert.match(r.lines[0], /^a\.py was not fully checked .*, and scanning the file again by itself did not help\. May be missed: command injection /);
+  for (const [i, f] of [[1, "b"], [2, "c"]]) assert.match(r.lines[i], new RegExp(`^${f}\\.py was not fully checked for injection\\. Reason: semgrep stopped reading 1 function\\(s\\) in it early \\(at line 1\\), and the 5s for scanning such files again, all of them together, ran out before this was done\\. May be missed: command injection .* in the call on line 2`));
+  // The same of a pass for helpers.
+  const hop = stopped({ "lib.py": DEFINES, "a.py": "helper(request.args['c'])\n# CALL_HOP SLOW_HOP WAITS_ALONE\n", "b.py": "helper(b)\n" }, { earlyMs: 5000 });
+  assert.equal(hop.lines.length, 1, hop.lines.join("\n"));
+  assert.match(hop.lines[0], /^calls to project helpers in a\.py were not all checked\. Reason: semgrep stopped reading 1 function\(s\) in it early \(at line 1\), and the 5s for scanning such files again, all of them together, ran out before this was done\. May be missed: /);
+});
+
+test("a search for request data that is stopped by the time finds none only where no file holds the words for it", () => {
+  // The stand-in finds no request data in a comment, as semgrep finds none.
+  const view = "x = 1\n# request.form['c']\n";
+  const done = stopped({ "a.py": OPEN, "view.py": view }, { earlyMs: 5000 });
+  assert.deepEqual([done.lines, done.unread.length], [[], 1]);
+  const cut = stopped({ "a.py": OPEN, "view.py": `${view}# SEARCH_WAITS\n` }, { earlyMs: 5000 });
+  assert.deepEqual([cut.lines.length, cut.unread], [1, []]);
+  assert.match(cut.lines[0], /^a\.py was not fully checked .*, and the 5s for scanning such files again, all of them together, ran out before this was done\. .*command injection \([^()]*\) in the call on line 3\. Request data is taken to be in the project because view\.py, which semgrep did not read or not all of, holds /);
+  // No search is needed to know that there is none, so the time does not matter.
+  const none = stopped({ "a.py": OPEN, "view.py": "x = 1\n" }, { earlyMs: 0 });
+  assert.deepEqual([none.lines, none.unread.length], [[], 1]);
+});
+
+// Every way the stand-in gives up on a file, in the first pass and in a helper pass, on files that differ in
+// what they hold. `given` says of a.py in each whether the run stops for it, an advisory names it, or neither.
+const FIRST_PASS = ["LATE_FIRST", "NEVER_FIRST", "ODD_FIRST", "KILLED_FIRST", "STALL_FIRST", "REFUSED_ROOT", "FULL_FIRST", "TEMP_FAIL", "ALSO_SYNTAX", "SLOW_FIRST", "TOO_LARGE"];
+const HELPER_PASS = ["LATE_HOP", "NEVER_HOP", "ODD_HOP", "STALL_HOP", "REFUSED_HOP", "FULL_HOP", "FAIL_HOP", "SYNTAX_HOP", "SLOW_HOP"];
+const HOLDS = {
+  FIRST: { nothing: "x = 1\n", call: "eval(c)\n", both: "eval(request.args['c'])\n" },
+  HOP: { nothing: "# helper(c)\n", call: "helper(c)\n", both: "helper(request.args['c'])\n" },
+};
+function given() {
+  const out = {};
+  for (const [pass, words] of [["FIRST", FIRST_PASS], ["HOP", HELPER_PASS]])
+    for (const word of words)
+      out[word] = Object.entries(HOLDS[pass]).map(([, text]) => {
+        const large = word === "TOO_LARGE" ? "y = 1\n".repeat(200_000) : "";
+        return within({ ...(pass === "HOP" ? { "lib.py": DEFINES } : {}), "a.py": `${text}# ${word}\n${large}` }, (d) =>
+          withFakeSemgrep({}, () => {
+            const r = sastFailures(d, { limits: { batch: 400, minBatch: 25, timeoutMs: 1500, retryBudgetMs: 3000, againMs: 60_000, earlyMs: 60_000 } });
+            const named = (lines) => (lines || []).some((l) => /(?<![\w/])a\.py/.test(l));
+            return named(r.couldNotRun) ? "stops" : named(r.advisories) ? "advises" : "neither";
+          })
+        );
+      }).join(" ");
+  return out;
+}
+
+// What v1.26.2 (commit 578477f) says in each: its own output, made by running `given` with its code.
+const IN_1_26_2 = {
+  LATE_FIRST: "stops stops stops",
+  NEVER_FIRST: "stops stops stops",
+  ODD_FIRST: "stops stops stops",
+  KILLED_FIRST: "stops stops stops",
+  STALL_FIRST: "stops stops stops",
+  REFUSED_ROOT: "stops stops stops",
+  FULL_FIRST: "stops stops stops",
+  TEMP_FAIL: "stops stops stops",
+  ALSO_SYNTAX: "advises advises advises",
+  SLOW_FIRST: "neither neither neither",
+  TOO_LARGE: "neither neither neither",
+  LATE_HOP: "stops stops stops",
+  NEVER_HOP: "stops stops stops",
+  ODD_HOP: "stops stops stops",
+  STALL_HOP: "stops stops stops",
+  REFUSED_HOP: "stops stops stops",
+  FULL_HOP: "stops stops stops",
+  FAIL_HOP: "stops stops stops",
+  SYNTAX_HOP: "neither neither neither",
+  SLOW_HOP: "neither neither neither",
+};
+
+test("whatever way semgrep gives up on a file, no less is said of it than v1.26.2 said", () => {
+  const now = given();
+  const rank = ["neither", "advises", "stops"];
+  // Where no file of the project holds request data, a call in a file that rules ran out of time on is for a
+  // person to read, and does not stop the run.
+  const byChoice = { LATE_FIRST: "stops advises stops" };
+  assert.deepEqual(Object.keys(now), Object.keys(IN_1_26_2));
+  for (const [word, was] of Object.entries(IN_1_26_2)) {
+    if (byChoice[word]) assert.equal(now[word], byChoice[word], word);
+    else now[word].split(" ").forEach((is, i) => assert.ok(rank.indexOf(is) >= rank.indexOf(was.split(" ")[i]), `${word}: ${now[word]}, and was ${was}`));
+  }
+});
+
+test("the search for request data does not use up the time for scanning files again", () => {
+  within({ "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST\n", "view.py": "x = request.args['c']\n", "b.py": "INJECTED\n# MANY_FIRST\n" }, (d) =>
+    withFakeSemgrep({ FAKE_SEMGREP_SEARCH_MS: "8000" }, (calls, workers, searches) => {
+      const r = sastFailures(d, { limits: { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 60_000, againMs: 8_000 } });
+      assert.ok(searches() > 0, "request data was searched for");
+      assert.ok(!(r.couldNotRun || []).some((l) => l.startsWith("b.py")), JSON.stringify(r.couldNotRun));
+      assert.ok(r.failures.join("\n").includes("b.py:1"));
+    })
+  );
 });
 
 test("several files that semgrep dropped are each scanned again", () => {
@@ -1250,9 +1700,9 @@ test("without time to scan a file again what semgrep dropped is could-not-run", 
     })
   );
   // Nor for a second look at a function it stopped early in.
-  within({ "lib.py": DEFINES, "a.py": "helper(a)\n# CALL_HOP SLOW_HOP FULL_OF\n" }, (d) =>
+  within({ "lib.py": DEFINES, "a.py": "helper(request.args['c'])\n# CALL_HOP SLOW_HOP\n" }, (d) =>
     withFakeSemgrep({}, () => {
-      const r = sastFailures(d, { limits: { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 60_000, againMs: 0 } });
+      const r = sastFailures(d, { limits: { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 60_000, againMs: 60_000, earlyMs: 0 } });
       assert.equal(r.couldNotRun.length, 1);
       assert.match(r.couldNotRun[0], /^calls to project helpers in a\.py were not all checked\. Reason: semgrep stopped reading 1 function\(s\) in it early \(at line 1\), and the 0 minutes for scanning such files again, all of them together, ran out before this was done\. /);
     })

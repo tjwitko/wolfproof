@@ -106,20 +106,32 @@ export function again(units, errors, unitsOf, ask, allowedMs) {
 // one, and 17 were not read at all. More than this share skipped is a file that was not read.
 const MAX_SKIPPED = 0.01;
 
-/** The share of `text` that `errors`, of one file, say was skipped. */
-export function skippedShare(errors, text) {
+/** The parts of `text` that `errors`, of one file, say were skipped, as [from, to], in order and joined. */
+export function skippedSpans(errors, text) {
   const starts = [0];
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
   const at = ({ line, col }) => (starts[line - 1] ?? text.length) + col - 1;
   const spans = errors.flatMap((e) => (typeOf(e) === "PartialParsing" ? e.type[1] || [] : [])).map((x) => [at(x.start), at(x.end)]);
-  let skipped = 0;
-  let upTo = 0;
+  const joined = [];
   for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
-    skipped += Math.max(0, to - Math.max(from, upTo));
-    upTo = Math.max(upTo, to);
+    if (joined.length && from <= joined.at(-1)[1]) joined.at(-1)[1] = Math.max(joined.at(-1)[1], to);
+    else joined.push([from, to]);
   }
-  return text.length ? skipped / text.length : 0;
+  return joined;
 }
+
+/** The share of `text` that `errors`, of one file, say was skipped. */
+export const skippedShare = (errors, text) => (text.length ? skippedSpans(errors, text).reduce((n, [from, to]) => n + to - from, 0) / text.length : 0);
+
+/** What `errors`, of one file, say was skipped of `text`, each part with the lines it starts and ends in. */
+export const skippedText = (errors, text) =>
+  skippedSpans(errors, text).map(([from, to]) => {
+    const end = text.indexOf("\n", to);
+    return text.slice(text.lastIndexOf("\n", Math.max(0, from - 1)) + 1, end < 0 ? text.length : end);
+  }).join("\n");
+
+/** Whether `e` names a file that was read but for the parts skippedText gives. */
+export const readInPart = (e) => IN_PART.has(typeOf(e));
 
 /**
  * `again`, for a file Semgrep may read in another way. `other()` makes `ask` read it so from then on, and
@@ -148,13 +160,16 @@ export function againAs(units, errors, unitsOf, ask, allowedMs, other) {
   return rest.error ? rest : { kept: [read, ...rest.kept], lost: rest.lost };
 }
 
+/** Whether `why`, as `again` and `readThrough` give it, is the time a rule or a function took. */
+export const timedOutOrCut = ({ why, cut }) => Boolean(cut) || why === TIMEOUT;
+
 /** Where the functions in `file` start that Semgrep stopped following for the time they took, as `line:column`. */
 export const cutIn = (doc, file) =>
   // The place in the message is the function's: that in `location` is given without its column.
   [...new Set((doc?.time?.fixpoint_timeouts || []).filter((e) => e.location?.path === file).map((e) => /:(\d+:\d+) \[rules/.exec(e.message)?.[1] ?? `${e.location.start?.line ?? 1}:0`))];
 
-// One result of two scans of a file, however each named its temporary files.
-const sameAs = (x) => [String(x.check_id).split(".").pop(), x.start?.offset, x.end?.offset, x.extra?.message].join(" ");
+/** One result of two scans of a file, however each named its temporary files. */
+export const sameAs = (x) => [String(x.check_id).split(".").pop(), x.start?.offset, x.end?.offset, x.extra?.message].join(" ");
 
 /**
  * What `again` kept, read once more, while `timeLeft()` is more than 0, where Semgrep stopped following a function: that is by the clock, so
@@ -190,14 +205,16 @@ const LEAST_MS = 30_000;
 
 /**
  * `each(file, errors, allowedMs)` for every file in `lost`, with an equal part of what is left of
- * `spent.left`, so that one file cannot take what the others need.
+ * `spent.left`, so that one file cannot take what the others need. What `spent.apart` counts up while `each`
+ * runs has a limit elsewhere and is not taken off this one.
  */
 export function eachLost(lost, spent, each, leastMs = LEAST_MS) {
   let files = lost.size;
   for (const [file, errors] of lost) {
     const started = Date.now();
+    const apart = spent.apart?.() ?? 0;
     const r = each(file, errors, Math.floor(Math.min(spent.left, Math.max(leastMs, spent.left / files--))));
-    spent.left = Math.max(0, spent.left - (Date.now() - started));
+    spent.left = Math.max(0, spent.left - (Date.now() - started - ((spent.apart?.() ?? 0) - apart)));
     if (r?.error) return r;
   }
   return {};
@@ -218,12 +235,23 @@ const ALLOWS = {
   "error detail": "internal error text sent to the caller",
 };
 const ORDER = Object.keys(ALLOWS);
-/** `categories` in words, without what those in `said` allow, which the line has said already. */
-const kinds = (categories, said = []) =>
+const atCalls = (lines) => {
+  const all = [...(lines || [])].sort((a, b) => a - b);
+  return all.length ? ` in the call${all.length > 1 ? "s" : ""} on line ${all.slice(0, 5).join(", ")}${all.length > 5 ? `, +${all.length - 5} more` : ""}` : "";
+};
+/** `categories` in words, without what those in `said` allow, which the line has said already, and the lines of `calls`. */
+const kinds = (categories, said = [], calls = new Map()) =>
   [...new Set(categories)]
-    .sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
-    .map((c) => (ALLOWS[c] && !said.includes(c) ? `${c} (${ALLOWS[c]})` : c))
+    .sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b) || a.localeCompare(b, "en"))
+    .map((c) => (ALLOWS[c] && !said.includes(c) ? `${c} (${ALLOWS[c]})` : c) + atCalls(calls.get(c)))
     .join(", ");
+
+/** The kinds in `also` the line has not `named`: rules for them ran out of time too, and no search told of their calls. */
+const andMore = (also, named) => {
+  const more = [...new Set(also)].filter((c) => !named.includes(c));
+  if (!more.length) return "";
+  return ` That may not be all: rules for ${kinds(more, more).replace(/, ([^,]*)$/, " and $1")} ran out of time there as well, so calls of ${more.length > 1 ? "those kinds" : "that kind"} may be unread too.`;
+};
 
 const REASON = {
   [TIMEOUT]: "semgrep ran out of the 30 seconds it gives each rule on one file",
@@ -234,8 +262,10 @@ const reason = (whys, allowed) => {
   const lines = [...new Set([...cut].map((at) => Number.parseInt(at, 10)))].sort((a, b) => a - b);
   const early = cut.size ? [`semgrep stopped reading ${cut.size} function(s) in it early (at line ${lines.slice(0, 5).join(", ")}${lines.length > 5 ? `, +${lines.length - 5} more` : ""})`] : [];
   const first = [...new Set([...whys.filter(({ cut: c }) => !c).map(({ why }) => REASON[why] || (/^SIG[A-Z0-9]+$/.test(why) ? `semgrep was stopped by ${why}` : `semgrep failed with "${why}"`)), ...early])].sort().join(", ");
-  return whys.some(({ late }) => late)
-    ? `${first}, and the ${allowed} for scanning such files again, all of them together, ran out before this was done`
+  // Files semgrep only stopped early in have a time of their own, and then `late` says which.
+  const late = whys.map((w) => w.late).find(Boolean);
+  return late
+    ? `${first}, and the ${typeof late === "string" ? late : allowed} for scanning such files again, all of them together, ran out before this was done`
     : `${first}, and scanning the file again by itself did not help`;
 };
 
@@ -252,12 +282,13 @@ export function looksBuilt(file, text) {
 // that is missing is told in other lines, without this.
 export const WARNING =
   "Warning: treat this file as suspicious until someone has read it. Padding or unusual formatting that a security check can't read is a known way to get past security controls, or to hide something worse.";
-const fix = (built, files) => {
-  const it = files.length === 1 ? "it looks minified or generated, so stop committing it and install it" : "they look minified or generated, so stop committing them and install them";
-  return `To fix: ${
-    built ? `${it} as a package or build ${files.length === 1 ? "it" : "them"} in CI. ${markerSteps(files)}` : "split its longest functions, or move them to files of their own, and run again."
-  } ${WARNING}`;
+/** What to do about `files`, which look minified or generated, after what they are called. */
+export const builtSteps = (files) => {
+  const [looks, it] = files.length === 1 ? ["looks", "it"] : ["look", "them"];
+  return `${looks} minified or generated, so stop committing ${it} and install ${it} as a package or build ${it} in CI. ${markerSteps(files)}`;
 };
+const fix = (built, files) =>
+  `To fix: ${built ? `${files.length === 1 ? "it" : "they"} ${builtSteps(files)}` : "split its longest functions, or move them to files of their own, and run again."} ${WARNING}`;
 
 const MAX_LINES = 10;
 // A line for each of the first files, and one for each group of the others that can be told alike.
@@ -276,13 +307,15 @@ const each = (lost, one, many) => {
 
 /**
  * What to say of the files the first pass lost results in. `lost` maps a name to { whys, direct, helpers,
- * built }: the kinds of injection not looked for in it, those its own functions were not read for, and
- * looksBuilt's answer. `allowed` is the time there was for scanning again, in words.
+ * built, calls, also }: the kinds of injection not looked for in it, those its own functions were not read for,
+ * looksBuilt's answer, and for `direct` and `helpers` the lines of the calls that are unread, by kind. `also` are
+ * the kinds whose rules ran out of time without anything telling whether the file holds such a call. `allowed` is
+ * the time there was for scanning again, in words.
  */
 export function lostLines(lost, allowed) {
-  const rest = ({ whys, direct, helpers }) => {
-    const calls = helpers.length ? `${direct.length ? "; and in calls to its functions, from any file: " : "in calls to its functions, from any file: "}${kinds(helpers, direct)}` : "";
-    return `Reason: ${reason(whys, allowed)}. May be missed: ${kinds(direct)}${calls}.`;
+  const rest = ({ whys, direct, helpers, calls: at, because, also = [] }) => {
+    const calls = helpers.length ? `${direct.length ? "; and in calls to its functions, from any file: " : "in calls to its functions, from any file: "}${kinds(helpers, direct, at?.helpers)}` : "";
+    return `Reason: ${reason(whys, allowed)}. May be missed: ${kinds(direct, [], at?.direct)}${calls}.${andMore(also, [...direct, ...helpers])}${because ? ` ${because}` : ""}`;
   };
   return each(lost, (file, l) => `${file} was not fully checked for injection. ${rest(l)}`, rest).map((l) =>
     l.names ? `${l.names.length} more file(s) were not fully checked for injection: ${l.names.join(", ")}. ${l.rest}` : l
@@ -290,14 +323,14 @@ export function lostLines(lost, allowed) {
 }
 
 /**
- * The same for a helper pass. `lost` maps a file to { whys, direct, through, built }, `through` the helpers
- * calls to which were not checked in it, as `run (lib.js:2)`.
+ * The same for a helper pass. `lost` maps a file to { whys, direct, through, lines, built, also }, `through` the
+ * helpers calls to which were not checked in it, as `run (lib.js:2)`, and `lines` where those calls are.
  */
 export function lostCallLines(lost, allowed) {
-  const rest = ({ whys, direct, through }, named) => {
-    const names = [...new Set(through)];
-    const by = named ? ` through ${names.slice(0, 5).join(", ")}${names.length > 5 ? `, +${names.length - 5} more` : ""}` : "";
-    return `Reason: ${reason(whys, allowed)}. May be missed: ${kinds(direct)}${by}.`;
+  const rest = ({ whys, direct, through, lines, because, also = [] }, named) => {
+    const names = [...new Set(through)].sort();
+    const by = named ? ` through ${names.slice(0, 5).join(", ")}${names.length > 5 ? `, +${names.length - 5} more` : ""}${lines?.size ? "," + atCalls(lines) : ""}` : "";
+    return `Reason: ${reason(whys, allowed)}. May be missed: ${kinds(direct)}${by}.${andMore(also, direct)}${because ? ` ${because}` : ""}`;
   };
   return each(lost, (file, l) => `calls to project helpers in ${file} were not all checked. ${rest(l, true)}`, (l) => rest(l, false)).map((l) =>
     l.names ? `calls to project helpers in ${l.names.length} more file(s) were not all checked: ${l.names.join(", ")}. ${l.rest}` : l

@@ -1,0 +1,576 @@
+// Functions Semgrep stopped reading early: whether something can be left unread in them.
+//
+// Semgrep limits, by the clock, the time it follows data through one function. A file where it reached
+// that limit is read again (sast.mjs), and what is unread after that is told by what the file holds, which
+// does not change with how busy the machine is:
+//
+// - no dangerous call for a rule: the rule had nothing to find, and nothing is said;
+// - a dangerous call the rule did not report, and request data that could reach it: could-not-run;
+// - such a call, and no request data in that language anywhere in the project: an advisory, because the
+//   rules do not know every framework.
+//
+// Calls and request data are searched for with the rules' own patterns and without following data, which has
+// no such limit.
+
+import { charOffset, LANG_OF_EXT, SEP } from "./sast-hops.mjs";
+import { builtSteps, lostBy, readInPart, skippedSpans, skippedText, WARNING } from "./sast-lost.mjs";
+import path from "path";
+
+const positive = ["pattern", "patterns", "pattern-either", "pattern-inside", "pattern-regex"];
+
+/** A list of sources or sinks without what a search rule does not take, such as `by-side-effect`. */
+const asSearch = (items) =>
+  (items || []).map((item) => Object.fromEntries(["pattern", "patterns", "pattern-either", "pattern-regex"].filter((k) => item[k]).map((k) => [k, item[k]])));
+
+/**
+ * Search rules for the sources and the sinks of `rules`, each list once: { rules, meaning }, `meaning` from a
+ * rule's id to { kind: "source" | "sink", ids }, the rules the list belongs to. `sourcesOf(rule)` gives the
+ * list of request data that stands for a rule.
+ */
+export function searchRules(rules, sourcesOf, kinds = ["source", "sink"]) {
+  const lists = new Map();
+  for (const kind of kinds) {
+    for (const r of rules) {
+      const items = asSearch(kind === "source" ? sourcesOf(r) : r["pattern-sinks"]);
+      if (!items.length) continue;
+      const key = JSON.stringify([kind, r.languages, items]);
+      (lists.get(key) || lists.set(key, { kind, ids: [], languages: r.languages, items }).get(key)).ids.push(r.id);
+    }
+  }
+  const out = [];
+  const meaning = new Map();
+  for (const { kind, ids, languages, items } of lists.values()) {
+    const id = `search-${out.length}`;
+    out.push({ id, languages, severity: "INFO", message: kind, "pattern-either": items });
+    meaning.set(id, { kind, ids });
+  }
+  return { rules: out, meaning };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The same question asked of text, for what Semgrep did not read
+// ---------------------------------------------------------------------------------------------
+
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** One of a rule's expressions for a name, as one that finds such a name in a text: a whole word where it is anchored. */
+function wordLike(regex) {
+  const flags = regex.startsWith("(?i)") ? "i" : "";
+  const body = regex.replace(/^\(\?i\)/, "").replace(/^\^/, "(?<![\\w$])").replace(/\$$/, "(?![\\w$])").replace(/^\.\*/, "");
+  try {
+    return new RegExp(body, flags);
+  } catch {
+    return /(?:)/; // one JavaScript cannot read rules nothing out
+  }
+}
+
+// Words of a pattern that are its language's, which every file has.
+const KEYWORDS = new Set("def async public func fun fn new return".split(" "));
+
+const wholeWord = (w) => new RegExp(`(?<![\\w])${escape(w)}(?![\\w])`);
+
+// `(java.sql.Statement $S)`: a variable of that type. The type is named where the variable is declared.
+const TYPED = /\(([\w.]+)\s+(\$[A-Z][A-Z0-9_]*)\)/g;
+
+/** The types `pattern` gives its variables, by the name they have without their package. One of the language's own, as `string`, can go unsaid. */
+const typesOf = (pattern) => [...pattern.matchAll(TYPED)].map((m) => m[1].split(".").pop()).filter((t) => /^[A-Z]/.test(t));
+
+/**
+ * What is fixed in `pattern`, in its order: its words, and its metavariables that `regexes` says the text of. The
+ * list's `name` is the last of them outside all brackets, which is what the call is called by, or the first.
+ */
+function tokensOf(pattern, regexes) {
+  const out = [];
+  let quoted = false;
+  const code = pattern.replace(TYPED, "$2");
+  for (const { index, 1: server, 2: name, 3: word } of code.matchAll(/\$_([A-Z]+)\b|(\$(?:\.\.\.)?[A-Z_][A-Z0-9_]*)|([A-Za-z_]\w*|`)/g)) {
+    // PHP's `$_GET` is written like a name of the pattern's own, and is a word of the text.
+    const w = server ? `_${server}` : word;
+    // A command in backticks has no word of its own.
+    if (word === "`") quoted || out.push(/`/);
+    quoted ||= word === "`";
+    if (word === "`") continue;
+    const had = out.length;
+    if (name) out.push(...(regexes.get(name) || []).map(wordLike));
+    else if (!KEYWORDS.has(w)) out.push(wholeWord(w));
+    const before = code.slice(0, index);
+    if (out.length > had && before.split(/[([{]/).length === before.split(/[)\]}]/).length) out.name = out.at(-1);
+  }
+  out.name ??= out[0];
+  return out;
+}
+
+/** The ways to match `node`, a source or a sink, each as { patterns, insides, regexes: [name, regex][], texts }. */
+export function waysOf(node) {
+  let ways = [{ patterns: [], insides: [], regexes: [], texts: [] }];
+  const and = (more) => (ways = ways.flatMap((w) => more.map((m) => Object.fromEntries(Object.keys(w).map((k) => [k, [...w[k], ...(m[k] || [])]])))));
+  if (typeof node.pattern === "string") and([{ patterns: [node.pattern] }]);
+  if (typeof node["pattern-inside"] === "string") and([{ insides: [node["pattern-inside"]] }]);
+  if (typeof node["pattern-regex"] === "string") and([{ texts: [node["pattern-regex"]] }]);
+  if (node["metavariable-regex"]) and([{ regexes: [[node["metavariable-regex"].metavariable, node["metavariable-regex"].regex]] }]);
+  if (node["pattern-either"]) and(node["pattern-either"].flatMap(waysOf));
+  for (const n of node.patterns || []) if (n["metavariable-regex"] || positive.some((k) => n[k])) and(waysOf(n));
+  return ways;
+}
+
+/**
+ * The ways to match one of `items`, each as what every text it matches has: `call`, the parts of what is matched
+ * itself, in order, and `around`, the others. `types` are those of its variables, where nothing else is fixed in it.
+ */
+function needsOf(way) {
+  const regexes = new Map();
+  for (const [name, regex] of way.regexes) regexes.set(name, [...(regexes.get(name) || []), regex]);
+  const patterns = way.patterns.map((p) => tokensOf(p, regexes));
+  const insides = way.insides.map((p) => tokensOf(p, regexes));
+  const texts = way.texts.map((r) => wordLike(r));
+  const types = [...new Set([...way.patterns, ...way.insides].flatMap(typesOf))];
+  const named = types.map(wholeWord);
+  const call = [...patterns, ...insides, texts, named].find((t) => t.length) || [];
+  return { call, around: [...patterns, ...insides, texts, named].filter((t) => t !== call).flat(), types: call === named ? types : [], name: call.name ?? call[0] };
+}
+const needs = new WeakMap();
+const needsIn = (items) => needs.get(items) || needs.set(items, asSearch(items).flatMap(waysOf).map(needsOf)).get(items);
+
+/** The ways to match one of `items` that nothing in a text tells: nothing is fixed in them. */
+export const nameless = (items) => needsIn(items).filter((w) => !w.call.length);
+
+const ESCAPE = /\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g;
+const unescaped = (text) =>
+  text.replace(ESCAPE, (all, a, b) => {
+    const code = parseInt(a || b, 16);
+    return code <= 0x10ffff && code !== 10 ? String.fromCodePoint(code) : all;
+  });
+
+// How far apart two words of one source or call can stand in text that semgrep did not read, and how far from a
+// part it did not read a call is looked for.
+const STRETCH = 200;
+const MARGIN = 500;
+const LONGEST_WORD = 100;
+const FURTHEST = 10_000;
+
+/**
+ * The next `length` characters of `text` after `from`, in three ways: as they are, without block comments, and
+ * without any comment. Which of them is what the language reads cannot be told from here, as `//` in a string is
+ * no comment, so a word that is near in one of them is near.
+ */
+function ahead(text, from, length) {
+  const near = text.slice(from, from + FURTHEST);
+  const block = near.replace(/\/\*[\s\S]*?\*\//g, " ");
+  const line = near.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|(?<=\s|^)#[^\n]*/g, " ");
+  return [...new Set([near.slice(0, length), ...[block, line].map((t) => t.replace(/\s+/g, " ").slice(0, length))])];
+}
+
+/** Whether all of `words` stand in one stretch of `text`, in any order, each close to the one before. */
+function together(words, text) {
+  const all = [...new Map(words.map((r) => [String(r), r])).values()].map((r) => new RegExp(r.source, `${r.flags}g`));
+  if (all.length < 2) return true;
+  const reach = (STRETCH + LONGEST_WORD) * (all.length - 1);
+  const allIn = (first, after) => {
+    const met = new Set([first]);
+    for (let at = 0; met.size < all.length; ) {
+      let next = null;
+      for (const r of all) {
+        r.lastIndex = at;
+        const m = r.exec(after);
+        if (m?.[0] && m.index <= at + STRETCH && !(next && next.m.index <= m.index)) next = { r, m };
+      }
+      if (!next) return false;
+      met.add(next.r);
+      at = next.m.index + next.m[0].length;
+    }
+    return true;
+  };
+  return all.some((first) => [...text.matchAll(first)].some((m) => ahead(text, m.index + m[0].length, reach).some((t) => allIn(first, t))));
+}
+
+/**
+ * The words by which `text` could hold a match of one of `items`, a rule's sources: all that every form the rule
+ * matches has, in any order, since `req["query"]` and `const { query } = req` are request data as well. Null where
+ * it could hold none. With `near`, for text semgrep did not read, the source's own words stand close together.
+ */
+export function wordsHeld(items, text, { near = false } = {}) {
+  const read = unescaped(text);
+  for (const { call, around } of needsIn(items)) {
+    const found = [...call, ...around].map((r) => r.exec(read)?.[0]);
+    if (found.every((w) => w != null) && (!near || together(call, read))) return [...new Set(found)];
+  }
+  return null;
+}
+
+/**
+ * The lines of `text` where a call of one of `items`, a rule's sinks, could stand in one of `spans`, the parts
+ * semgrep did not read, or near one: where its words stand in the pattern's order, each close to the one before.
+ *
+ * Without `spans` semgrep read nothing of the file, and the lines are those with the name of what is called where
+ * the call's other words are anywhere in the file. `import subprocess as sp` can stand far above `sp.run(c, …,
+ * shell=True)`, and nobody else says that such a call was not read.
+ */
+export function linesHeld(items, text, spans = null) {
+  const lines = new Set();
+  const parts = [];
+  for (const [start, end] of spans || [[0, text.length]]) {
+    let from = Math.max(0, start - MARGIN);
+    while (from > 0 && /\w/.test(text[from - 1])) from--; // not in the middle of a word
+    const to = Math.min(text.length, end + MARGIN);
+    if (parts.length && from <= parts.at(-1)[1]) parts.at(-1)[1] = Math.max(parts.at(-1)[1], to);
+    else parts.push([from, to]);
+  }
+  const whole = unescaped(text);
+  for (const { call, around, types, name } of needsIn(items)) {
+    if (!call.length || ![...around, ...(spans ? [] : call)].every((r) => r.test(whole))) continue;
+    // Any method of a variable of that type: where one is called, or the type is named where that is not told.
+    const variables = types.flatMap((t) => [...whole.matchAll(new RegExp(`(?<![\\w])${t}\\s+(\\w+)|(\\w+)\\s*:\\s*${t}(?![\\w])`, "g"))].map((m) => m[1] || m[2]));
+    const [first, ...others] = variables.length ? [new RegExp(`(?<![\\w])(?:${[...new Set(variables)].join("|")})\\s*\\.\\s*\\w+\\s*\\(`)] : spans ? call : [name];
+    const then = others.length && new RegExp(`^${others.map((r) => `[\\s\\S]{0,${STRETCH}}?(?:${r.source})`).join("")}`, others.some((r) => r.flags) ? "i" : "");
+    for (const [from, to] of parts) {
+      const part = unescaped(text.slice(from, to));
+      const read = part + unescaped(text.slice(to, to + FURTHEST));
+      const before = text.slice(0, from).split("\n").length;
+      for (const m of part.matchAll(new RegExp(first.source, `${first.flags}g`))) {
+        if (then && !ahead(read, m.index + m[0].length, (STRETCH + LONGEST_WORD) * others.length).some((t) => then.test(t))) continue;
+        lines.add(before + part.slice(0, m.index).split("\n").length - 1);
+      }
+    }
+  }
+  return [...lines].sort((a, b) => a - b);
+}
+
+/** Whether a name in `code` is written with an escape, as `qu\\u0065ry`. */
+export const hasEscapedName = (code) => new RegExp(`[\\w$]${ESCAPE.source}|${ESCAPE.source}[\\w$]`).test(withoutStrings(code));
+
+// ---------------------------------------------------------------------------------------------
+// Whether all that could reach a dangerous call was reported
+// ---------------------------------------------------------------------------------------------
+
+const WORDS = new Set("true false null undefined None nil True False new typeof await void in of instanceof not and or if else return NULL nullptr".split(" "));
+
+/** `text` without what its strings say, but for the values they are given: `${x}`, `#{x}`, `{x}` and `$x`. */
+function withoutStrings(text) {
+  return text.replace(/"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`/g, (s) => {
+    const inside = s.slice(1, -1);
+    // Where a brace is left without its other half it is not told where a value ends, and every word is one.
+    if (/[{}]/.test(inside.replace(/\{[^{}]*\}/g, ""))) return ` ${inside} `;
+    return ` "" ${[...inside.matchAll(/\{([^{}]*)\}|(\$[\p{L}_]\w*)/gu)].map((m) => `; ${m[1] ?? m[2]} ${m[2] ? `; ${m[2].slice(1)}` : ""}`).join("")} `;
+  });
+}
+
+/**
+ * The names a value is made of: `values`, and `receivers`, those a method is only called on, as `$` in
+ * `$.trim(x)`. A property's name and a function's own are neither.
+ */
+export function namesIn(text) {
+  const code = withoutStrings(text);
+  const values = new Set();
+  const receivers = new Set();
+  for (const m of code.matchAll(/(?<![\w$])[\p{L}_$][\p{L}\w$]*/gu)) {
+    const before = code.slice(Math.max(0, m.index - 3), m.index);
+    if ((/\.\s?$/.test(before) && !before.endsWith("...")) || /->$|::$/.test(before)) continue;
+    if (WORDS.has(m[0])) continue;
+    const after = code.slice(m.index + m[0].length, m.index + m[0].length + 400);
+    if (/^\s*\(/.test(after)) continue;
+    (/^(?:\s*(?:\?\.|\.|->|::)\s*[\p{L}\w$]+)+\s*\(/u.test(after) ? receivers : values).add(m[0]);
+  }
+  return { values, receivers };
+}
+
+/** What is assigned to `name` in `text`, or null where that cannot be told from the text. */
+function assignedTo(name, text) {
+  const n = escape(name);
+  if (new RegExp(`[[{][^[\\]{}()]{0,500}(?<![\\w$.])${n}(?![\\w$])[^[\\]{}()]{0,500}[\\]}]\\s*=(?![=>])`).test(text)) return null;
+  const out = [];
+  for (const m of text.matchAll(new RegExp(`(?<![\\w$.])${n}\\s*(?:(?:[-+*/%&|^.]|<<|>>>?|\\*\\*|&&|\\|\\||\\?\\?|:)?=(?![=>])|\\s(?:of|in)\\s)`, "g"))) {
+    const from = m.index + m[0].length;
+    let depth = 0;
+    let to = from;
+    for (; to < text.length; to++) {
+      const ch = text[to];
+      if ("([{".includes(ch)) depth++;
+      else if (")]}".includes(ch) && --depth < 0) break;
+      else if (depth === 0 && (ch === ";" || ch === ",")) break;
+      else if (depth === 0 && ch === "\n" && text.slice(from, to).trim() && !/[-+*/%&|^.,=?:(<>]\s*$/.test(text.slice(from, to))) break;
+      else if (to - from > 5000) return null;
+    }
+    out.push(text.slice(from, to));
+  }
+  return out;
+}
+
+/**
+ * What a rule for helpers left unread at one dangerous call: "none", "maybe" or "open". `value` is the text
+ * at the call, `params` the parameters it was reported for there, `scope` the text of the function, or of the
+ * file where that is not known.
+ *
+ * A function around the call, however far out, or a variable outside all of them shows as a name in the value,
+ * or in what is assigned to one. "maybe" is where such a name is only what a method is called on.
+ */
+export function leftAt(value, params, scope) {
+  if (!params.size) return "open";
+  const known = (names) => [...names].every((n) => params.has(n));
+  const at = namesIn(value);
+  if (!known(at.values) || !known(at.receivers)) return "open";
+  let maybe = false;
+  for (const name of [...at.values, ...at.receivers]) {
+    const given = assignedTo(name, scope);
+    if (!given) return "open";
+    for (const text of given) {
+      const from = namesIn(text);
+      if (!known(from.values)) return "open";
+      if (!known(from.receivers)) maybe = true;
+    }
+  }
+  return maybe ? "maybe" : "none";
+}
+
+// ---------------------------------------------------------------------------------------------
+// Asked of a project
+// ---------------------------------------------------------------------------------------------
+
+const idOf = (x) => String(x.check_id).split(".").pop();
+const FILES_PER_SEARCH = 200;
+
+/**
+ * Searches a project for request data and dangerous calls.
+ *
+ * `files` are those the scan reads; `aside` those it was told not to (a fixture's), and `unsearched` those it
+ * cannot give to Semgrep, which can hold request data all the same. `textOf(file)` is a file's text as it is
+ * scanned, or null. `scan(files, rules)` runs Semgrep: { doc }, or anything else where it did not finish.
+ */
+export function unreadIn({ taint, files, aside = [], unsearched = [], partRead = new Map(), textOf, scriptOf, scan }) {
+  const byId = new Map(taint.map((r) => [r.id, r]));
+  const sources = (r) => r["pattern-sources"];
+  const present = new Map();
+
+  // The searches Semgrep ran out of time on, by file. Where that is more than one it is the file itself that it
+  // does not get through in the time a rule has, whatever it is asked, and its text is what tells, as it would
+  // after waiting that long again.
+  const outOfTime = new Map();
+  const tooSlow = (f) => outOfTime.get(f)?.size > 1;
+  const searchFor = (these, searches) => {
+    const listOf = new Map(searches.map((s) => [s.id, JSON.stringify(s["pattern-either"])]));
+    const r = scan(these, searches);
+    for (const e of r.doc?.errors || []) {
+      if ([e.type].flat()[0] !== "Timeout" || !e.path) continue;
+      const list = listOf.get(String(e.rule_id).split(".").pop());
+      if (list) (outOfTime.get(e.path) || outOfTime.set(e.path, new Set()).get(e.path)).add(list);
+    }
+    return r;
+  };
+
+  /**
+   * Whether the text of any of `these` could hold request data of `rule`: the first that could, as { file, names }
+   * or { file, why }, with `more`, how many others could.
+   */
+  function inText(rule, these) {
+    const could = (file) => {
+      const text = textOf(file);
+      if (text == null) return { file, why: "it could not be read as text" };
+      const names = wordsHeld(sources(rule), text, { near: true });
+      if (names) return { file, names };
+      const js = rule.languages.includes("javascript");
+      const errors = partRead.get(file);
+      if (js && hasEscapedName(errors?.every(readInPart) ? skippedText(errors, text) : text)) return { file, why: "a name in it is written with an escape" };
+      return null;
+    };
+    const [first, ...others] = [...these].sort().map(could).filter(Boolean);
+    return first ? { ...first, more: others.length } : null;
+  }
+
+  function search(rule) {
+    const mine = (f) => rule.languages.includes(LANG_OF_EXT[path.extname(f)]);
+    // Those semgrep is not given, or did not read all of, are told by their text alone.
+    const byText = [...unsearched, ...partRead.keys()].filter(mine);
+    const held = [];
+    // Those that hold the words, and that a search did not get through: what they hold is not known.
+    const unfinished = [];
+    for (const f of [...files, ...aside].filter(mine)) {
+      const text = textOf(f);
+      const slow = tooSlow(f);
+      if (text == null || slow) byText.push(f);
+      // Semgrep decides what this one holds, however far apart the words stand.
+      if (text != null && wordsHeld(sources(rule), text)) (slow ? unfinished : held).push(f);
+    }
+    const { rules } = searchRules([rule], sources, ["source"]);
+    for (let i = 0; i < held.length; i += FILES_PER_SEARCH) {
+      const these = held.slice(i, i + FILES_PER_SEARCH);
+      const { doc } = searchFor(these, rules);
+      const x = doc?.results?.[0];
+      if (x) return { file: x.path, line: x.start.line };
+      const wrong = new Map(unreadOf(doc?.errors));
+      byText.push(...these.filter((f) => !doc || wrong.has(f)));
+      const done = new Set(doc && [...wrong.keys()].every((f) => these.includes(f)) && !doc.errors?.some((e) => !e.path) ? doc.paths?.scanned : []);
+      unfinished.push(...these.filter((f) => !done.has(f) || (wrong.has(f) && !wrong.get(f).every(readInPart))));
+    }
+    const told = inText(rule, new Set(byText));
+    if (told || !unfinished.length) return told;
+    return { file: unfinished.sort()[0], why: "the search for it did not finish there", more: unfinished.length - 1 };
+  }
+
+  /**
+   * The request data that rule `id` knows and that a file of the project, in the rule's language, holds or could
+   * hold: { file, line } where semgrep found it, { file, names } or { file, why } where only its text tells.
+   */
+  function inProject(id) {
+    const rule = byId.get(id);
+    const key = JSON.stringify([rule.languages, sources(rule)]);
+    if (!present.has(key)) present.set(key, search(rule));
+    return present.get(key);
+  }
+
+  /**
+   * The calls each of `rules` takes for dangerous in each of `these` files, and which of the rules has request
+   * data in the file itself: Map of file to { calls: Map of id to [{ start, end, line }], sources: Set of id,
+   * told: Set of id }. A call with no start is one the text could hold where Semgrep did not read it. `told` are
+   * the rules whose calls in the file are all in `calls`: Semgrep read the whole file for them, and said so.
+   */
+  function callsIn(these, rules, sourcesOf = sources) {
+    const out = new Map(these.map((f) => [f, { calls: new Map(), sources: new Set(), told: new Set() }]));
+    const { rules: searches, meaning } = searchRules(rules, sourcesOf);
+    const given = these.filter((f) => !tooSlow(f));
+    const { doc } = given.length ? searchFor(given, searches) : {};
+    const note = (f, id, call) => {
+      const { kind, ids } = meaning.get(id);
+      const of = out.get(f);
+      for (const i of ids) {
+        if (kind === "source") of.sources.add(i);
+        else (of.calls.get(i) || of.calls.set(i, []).get(i)).push(call);
+      }
+    };
+    // A file semgrep did not read all of: request data by the words in it, and a call only where semgrep placed
+    // none for the rule.
+    const fromText = (f, errors) => {
+      const text = textOf(f);
+      const spans = text != null && errors?.every(readInPart) ? skippedSpans(errors, text) : null;
+      for (const s of searches.filter((s) => s.languages.includes(LANG_OF_EXT[path.extname(f)]))) {
+        const { kind, ids } = meaning.get(s.id);
+        const items = s["pattern-either"];
+        if (text == null) note(f, s.id, {});
+        else if (kind === "source") wordsHeld(items, text, { near: true }) && note(f, s.id);
+        else if (!ids.some((i) => out.get(f).calls.has(i))) for (const line of linesHeld(items, text, spans)) note(f, s.id, { line });
+      }
+    };
+    for (const f of doc ? these.filter((f) => !given.includes(f)) : these) fromText(f);
+    for (const x of doc?.results || []) if (out.has(x.path)) note(x.path, idOf(x), { start: x.start.offset, end: x.end.offset, line: x.start.line });
+    for (const [f, errors] of unreadOf(doc?.errors)) if (out.has(f)) fromText(f, errors);
+    // Anything Semgrep says went wrong leaves it open: in one of these files for that file, and anywhere else for all.
+    const wrong = doc?.errors || [];
+    if (doc && wrong.every((e) => out.has(e.path))) {
+      const withError = new Set(wrong.map((e) => e.path));
+      const asked = [...meaning.values()].filter((m) => m.kind === "sink").flatMap((m) => m.ids);
+      for (const f of doc.paths?.scanned || []) if (out.has(f) && !withError.has(f)) for (const id of asked) out.get(f).told.add(id);
+    }
+    return out;
+  }
+
+  /**
+   * What rule `r` left unread in `file` at `calls`, given the `results` it reported there: { stop, note }, the
+   * calls request data could reach unseen, and those to be read by a person where no such data was found.
+   * `follows` is whether the rule follows a function's parameters, and not request data itself; `base` the
+   * project's rule it is made from, and `here` whether that one has request data in this file.
+   */
+  function leftIn(file, { base, follows, here }, calls, results) {
+    const at = (x) => `${x.start.offset}:${x.end.offset}`;
+    const said = new Map();
+    for (const x of results) (said.get(at(x)) || said.set(at(x), new Set()).get(at(x))).add(String(x.extra?.message || "").split(SEP)[2]);
+    const text = textOf(file);
+    // Nothing reaches a call that is given only strings and numbers.
+    const varies = calls.filter((c) => text == null || c.start == null || /[\p{L}_$]/u.test(withoutStrings(valueOf(text, c))));
+    if (!follows) {
+      const unsaid = varies.filter((c) => !said.has(`${c.start}:${c.end}`));
+      return here ? { stop: unsaid, note: [] } : { stop: [], note: unsaid };
+    }
+    const open = [];
+    const maybe = [];
+    for (const c of varies) {
+      const params = said.get(`${c.start}:${c.end}`) || new Set();
+      const how = !params.size || text == null ? "open" : leftAt(valueOf(text, c), params, scopeOf(file, text, charOffset(text, c.start), params));
+      if (how !== "none") (how === "open" ? open : maybe).push(c);
+    }
+    if (open.length && inProject(base)) return { stop: open, note: maybe };
+    return { stop: [], note: [...open, ...maybe] };
+  }
+
+  // Semgrep ends a template string before the backtick that closes it, and the brace of a value it ends with.
+  function valueOf(text, c) {
+    const end = charOffset(text, c.end);
+    const value = text.slice(charOffset(text, c.start), end);
+    const open = value.replace(/\\[\s\S]/g, "").split("`").length % 2 === 0;
+    return open ? value + (/^\s*\}?`/.exec(text.slice(end, end + 200))?.[0] || "") : value;
+  }
+
+  // The functions around the call that have those parameters, or the whole file where that is not known.
+  function scopeOf(file, text, at, params) {
+    const around = (scriptOf(file)?.functions || []).filter((f) => f.from <= at && at < f.to);
+    const named = [...params].map((p) => around.filter((f) => f.params.some((q) => namesIn(q).values.has(p))).sort((a, b) => a.to - a.from - (b.to - b.from))[0]);
+    return named.every(Boolean) ? named.map((f) => text.slice(f.from, f.to)).join("\n;") : text;
+  }
+
+  return { inProject, callsIn, leftIn };
+}
+
+/**
+ * Those of `rules`, which follow data, that can report something in a file of `held`, what `callsIn` gives of each:
+ * the ones with a dangerous call there, and every one for which it is not told that there is none. A rule for
+ * helpers looks for the calls of the rule it is made from.
+ */
+export const rulesFor = (rules, held) =>
+  rules.filter((r) => {
+    const base = r.id.replace(/--summary$/, "");
+    return held.some(({ calls, told }) => calls.has(base) || !told.has(base));
+  });
+
+/** The errors that name a file, by file: those of one read in part, and those of one that was not read. */
+export function unreadOf(errors) {
+  const by = new Map();
+  for (const e of errors || []) if (e.path && String([e.type].flat()[0]) !== "Fixpoint timeout" && (readInPart(e) || lostBy(e) || e.level)) (by.get(e.path) || by.set(e.path, []).get(e.path)).push(e);
+  return [...by];
+}
+
+const listed = (names, most = 10) => names.slice(0, most).join(", ") + (names.length > most ? `, +${names.length - most} more` : "");
+
+/**
+ * One advisory for all the calls that were not followed to the end and that no request data was found for, and
+ * one, which factory mode stops on, for those in a project that does hold request data.
+ * `notes` maps a file's name to { calls: Map of category to a Set of lines, languages: Set, found, others, built },
+ * `found` where the project does hold request data and only what a method was called on is unread, `built` where
+ * the file looks minified or generated (sast-lost.mjs), which says how to have it read, and `others`
+ * where rules for other calls ran out of time on the file, and no search told whether it holds any. `tracked`
+ * names the folders no check reads that hold code in those languages the project keeps in git.
+ */
+export function unreadAdvisory(notes, tracked = []) {
+  const say = (these) =>
+    listed(
+      [...these].sort(([a], [b]) => (a < b ? -1 : 1)).map(([file, { calls }]) => {
+        // In the same order whichever pass came to a call first, as the time each took decides that.
+        const inOrder = [...calls].sort(([a], [b]) => a.localeCompare(b, "en"));
+        const kinds = inOrder.map(([category, lines]) => `${category}${lines.size ? ` at line ${listed([...lines].sort((a, b) => a - b), 5)}` : ""}`);
+        return `${file} (${kinds.join("; ")})`;
+      })
+    );
+  const none = [...notes].filter(([, n]) => !n.found);
+  const found = [...notes].filter(([, n]) => n.found);
+  const others = (these) => {
+    const late = these.filter(([, n]) => n.others).map(([file]) => file).sort();
+    return late.length ? ` These are not all the calls there may be: rules for other kinds of calls ran out of time on ${listed(late)}, so calls of those kinds in ${late.length > 1 ? "these files" : "this file"} may be unread as well.` : "";
+  };
+  const languages = [...new Set(none.flatMap(([, n]) => [...n.languages]))].sort().join(", ");
+  // Rules can know different forms, so the sentence is about those whose calls are named.
+  const rules = new Set(none.flatMap(([, n]) => [...n.languages].flatMap((l) => [...n.calls.keys()].map((c) => `${l} ${c}`)))).size > 1 ? "those rules know" : "that rule knows";
+  const fix = () => {
+    const of = (built) => found.filter(([, n]) => Boolean(n.built) === built).map(([file]) => file).sort();
+    const [built, own] = [of(true), of(false)];
+    const split = `split the longest functions, or move them to files of their own, and run again.`;
+    if (!built.length) return `To fix: ${split}`;
+    // The warning is about the files that look built, so it names them where "this file" could be another.
+    const warning = built.length === 1 && !own.length ? WARNING : WARNING.replace("this file", () => listed(built)).replace("read it", built.length === 1 ? "read it" : "read them");
+    if (!own.length) return `To fix: ${built.length === 1 ? "it" : "they"} ${builtSteps(built)} ${warning}`;
+    return `To fix: in ${listed(own)}, ${split} ${listed(built)} ${builtSteps(built)} ${warning}`;
+  };
+  return [
+    ...(none.length
+      ? [`sast: semgrep stopped early in ${none.length} file(s), so what reaches these calls was not followed to the end: ${say(none)}. No request data in a form ${rules} was found in this project's ${languages}${tracked.length ? `; not searched, as no check reads them, but in the project's git: ${listed([...tracked].sort(), 5)}` : ""}. If a framework hands it over in another form, have someone read these calls.${others(none)}`]
+      : []),
+    ...(found.length
+      ? [`sast: semgrep stopped early in ${found.length} file(s), so what reaches these calls was followed only in part: ${say(found)}. The function around each call was read, and what its value is built with was not. Have someone read these calls.${others(found)} ${fix()}`]
+      : []),
+  ];
+}

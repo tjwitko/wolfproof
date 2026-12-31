@@ -26,25 +26,37 @@ test("another reason, or a line that is not said any more, is told", () => {
   assert.deepEqual(notChecked([direct("a.js")], undefined), { other: [direct("a.js")], gone: [] });
 });
 
-test("what the manifest expects is two lines of one file, each with its whole reason, and no other", () => {
+test("what the manifest expects is two lines of one file and one of each minified file beside it, each with its whole reason, and no other", () => {
   const { apps } = JSON.parse(readFileSync(new URL("manifest.json", import.meta.url), "utf8"));
   const early = { cut: ["1:0"], late: false };
   const slow = { why: "Timeout", late: false };
-  const known = { "ktor-samples": ["chat/src/backendMain/resources/js/chat.js", early, slow], bookstack: ["public/libs/tinymce/tinymce.min.js", slow, early] };
+  const known = {
+    "ktor-samples": ["chat/src/backendMain/resources/js/chat.js", early, slow, ["client-mpp/jsApp/src/jsMain/resources/require.min.js", "fullstack-mpp/src/frontendMain/resources/require.min.js"]],
+    bookstack: ["public/libs/tinymce/tinymce.min.js", slow, early, ["public/libs/tinymce/themes/silver/theme.min.js"]],
+  };
   const some = apps.filter((a) => a.notChecked);
   assert.deepEqual(some.map((a) => a.name).sort(), Object.keys(known).sort());
-  // As the scan says them.
-  const say = (file, ...whys) => {
+  // As the scan says them: of the file, and of its calls to helpers.
+  const both = (file, ...whys) => {
     const of = new Map([[file, { whys, direct: ["SSRF"], helpers: [], through: ["f (a.js:1)"], built: true }]]);
-    return [...lostLines(of, "5 minutes"), ...lostCallLines(of, "5 minutes")];
+    return [lostLines(of, "5 minutes"), lostCallLines(of, "5 minutes")];
   };
+  const say = (file, ...whys) => both(file, ...whys).flat();
   for (const { name, notChecked: expected } of some) {
-    const [file, why, another] = known[name];
-    assert.deepEqual(notChecked(say(file, why), expected), { other: [], gone: [] }, name);
+    const [file, why, another, minified] = known[name];
+    const [first, beside] = [say(file, why), minified.map((f) => both(f, early)[0])];
+    assert.equal(expected.length, first.length + beside.flat().length, name);
+    assert.deepEqual(notChecked([...first, ...beside.flat()], expected), { other: [], gone: [] }, name);
     for (const start of expected) assert.match(start, / Reason: .*\.$/, "to the end of the reason");
-    for (const said of [say(`${file}x`, why), say(path.posix.join(path.posix.dirname(file), "other.js"), why), say(file, another), say(file, why, another), say(file, { ...why, late: true })])
-      assert.deepEqual(notChecked(said, expected), { other: said, gone: expected }, said[0]);
+    const wrong = (f, is, isNot) => [say(`${f}x`, is), say(path.posix.join(path.posix.dirname(f), "other.js"), is), say(f, isNot), say(f, is, isNot), say(f, { ...is, late: true })];
+    for (const said of wrong(file, why, another)) assert.deepEqual(notChecked([...said, ...beside.flat()], expected), { other: said, gone: expected.slice(0, 2) }, said[0]);
+    for (const [i, f] of minified.entries()) {
+      const rest = [...first, ...beside.filter((_, k) => k !== i).flat()];
+      for (const said of [...wrong(f, early, slow), say(f, { ...early, cut: ["1:0", "1:9"] })]) assert.deepEqual(notChecked([...rest, ...said], expected), { other: said, gone: [expected[2 + i]] }, said[0]);
+      const calls = both(f, early)[1];
+      assert.deepEqual(notChecked([...rest, ...beside[i], ...calls], expected), { other: calls, gone: [] }, "its calls to helpers are not among the known ones");
+    }
     const more = say("app/other.js", why);
-    assert.deepEqual(notChecked([...say(file, why), ...more], expected), { other: more, gone: [] }, "beside the known ones");
+    assert.deepEqual(notChecked([...first, ...beside.flat(), ...more], expected), { other: more, gone: [] }, "beside the known ones");
   }
 });

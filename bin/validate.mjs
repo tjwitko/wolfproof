@@ -583,7 +583,7 @@ async function gate(projectDirArg, taskFile, { env = process.env, preCommit = fa
             c.unclassified
               ? `factory: an advisory factory mode cannot classify${c.why ? ` (${c.why})` : ""}, so it cannot tell whether it means nothing was checked — ${a}`
               : c.class === NOT_CHECKED
-                ? `factory: nothing was checked — ${a}`
+                ? `factory: nothing was checked — ${markerStepsInFactory(a)}`
                 : `factory: blocked by the pipeline's policy (${c.id}) — ${a}`
           );
         } else if (action === "incomplete") {
