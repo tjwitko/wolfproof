@@ -517,8 +517,9 @@ const listed = (names, most = 10) => names.slice(0, most).join(", ") + (names.le
  * the file looks minified or generated (sast-lost.mjs), which says how to have it read, and `others`
  * where rules for other calls ran out of time on the file, and no search told whether it holds any. `tracked`
  * names the folders no check reads that hold code in those languages the project keeps in git.
+ * `notListed` is why git could not tell that, and `tracked` is then every folder no check reads.
  */
-export function unreadAdvisory(notes, tracked = []) {
+export function unreadAdvisory(notes, tracked = [], notListed = null) {
   const say = (these) =>
     listed(
       [...these].sort(([a], [b]) => (a < b ? -1 : 1)).map(([file, { calls }]) => {
@@ -537,6 +538,8 @@ export function unreadAdvisory(notes, tracked = []) {
   const languages = [...new Set(none.flatMap(([, n]) => [...n.languages]))].sort().join(", ");
   // Rules can know different forms, so the sentence is about those whose calls are named.
   const rules = new Set(none.flatMap(([, n]) => [...n.languages].flatMap((l) => [...n.calls.keys()].map((c) => `${l} ${c}`)))).size > 1 ? "those rules know" : "that rule knows";
+  const names = listed([...tracked].sort(), 5);
+  const folders = !tracked.length ? "" : notListed ? `; not searched, as no check reads them: ${names}, and whether the project keeps code there could not be told (${notListed})` : `; not searched, as no check reads them, but in the project's git: ${names}`;
   const fix = () => {
     const of = (built) => found.filter(([, n]) => Boolean(n.built) === built).map(([file]) => file).sort();
     const [built, own] = [of(true), of(false)];
@@ -549,7 +552,7 @@ export function unreadAdvisory(notes, tracked = []) {
   };
   return [
     ...(none.length
-      ? [`sast: semgrep stopped early in ${none.length} file(s), so what reaches these calls was not followed to the end: ${say(none)}. No request data in a form ${rules} was found in this project's ${languages}${tracked.length ? `; not searched, as no check reads them, but in the project's git: ${listed([...tracked].sort(), 5)}` : ""}. If a framework hands it over in another form, have someone read these calls.${others(none)}`]
+      ? [`sast: semgrep stopped early in ${none.length} file(s), so what reaches these calls was not followed to the end: ${say(none)}. No request data in a form ${rules} was found in this project's ${languages}${folders}. If a framework hands it over in another form, have someone read these calls.${others(none)}`]
       : []),
     ...(found.length
       ? [`sast: semgrep stopped early in ${found.length} file(s), so what reaches these calls was followed only in part: ${say(found)}. The function around each call was read, and what its value is built with was not. Have someone read these calls.${others(found)} ${fix()}`]

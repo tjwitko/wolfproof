@@ -34,6 +34,7 @@ import { tmpdir } from "os";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
+import { inRepository } from "./downloaded-modules.mjs";
 import { readSource } from "./source-files.mjs";
 import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
@@ -294,13 +295,25 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
     const name = path.relative(projectDir, at.file);
     return `Request data is taken to be in the project because ${name}, which semgrep did not read or not all of, ${at.names ? `holds ${at.names.map((n) => `"${n}"`).join(" and ")}` : `could hold it: ${at.why}`}${at.more ? `, and because of ${at.more} other file(s) like it` : ""}.`;
   };
-  // The folders no check reads that hold code of those languages the project keeps in git.
+  // The folders no check reads that hold code of those languages the project keeps in git, as `neverRead`. Where
+  // git could not list its files, `notListed` is why, and the folders are all of them. Git is asked for every file
+  // and not for those in the folders, as there can be more folders than a command line holds.
   const tracked = () => {
     const languages = new Set([...notes.values()].filter((n) => !n.found).flatMap((n) => [...n.languages]));
-    if (!languages.size || !neverRead.length) return [];
-    const r = spawnSync("git", ["-C", projectDir, "ls-files", "-z", "--", ...neverRead.map((d) => `:(literal)${path.relative(projectDir, d)}`)], { encoding: "utf8", env: gitEnv(projectDir), timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
-    const code = (r.stdout || "").split("\0").filter((f) => SAST_EXT.has(path.extname(f)) && languages.has(LANGUAGE[path.extname(f)] || "JavaScript/TypeScript"));
-    return neverRead.map((d) => path.relative(projectDir, d)).filter((d) => code.some((f) => f.startsWith(`${d}/`)));
+    if (!languages.size || !neverRead.length) return { neverRead: [] };
+    const folders = neverRead.map((d) => path.relative(projectDir, d));
+    const r = spawnSync("git", ["-C", projectDir, "ls-files", "-z"], { encoding: "utf8", env: gitEnv(projectDir), timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
+    if (r.error || r.status !== 0) {
+      if (!inRepository(projectDir)) return { neverRead: [] };
+      const why = r.error?.code === "ETIMEDOUT" ? "git did not finish within 30 s" : r.error ? `git could not be run: ${r.error.message}` : `git: ${(r.stderr || "").trim().split("\n")[0].slice(0, 200) || `exit ${r.status}`}`;
+      return { neverRead: folders, notListed: why };
+    }
+    const holding = new Set();
+    for (const f of r.stdout.split("\0")) {
+      if (!SAST_EXT.has(path.extname(f)) || !languages.has(LANGUAGE[path.extname(f)] || "JavaScript/TypeScript")) continue;
+      for (let d = path.dirname(f); d !== "." && !holding.has(d); d = path.dirname(d)) holding.add(d);
+    }
+    return { neverRead: folders.filter((d) => holding.has(d)) };
   };
   return {
     notes,
@@ -918,7 +931,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
     seen.add(`${key}@${h.blocking}`);
     findings.push(h);
   }
-  return { files: files.length, version, findings: identify(projectDir, findings), unparsed: [...unparsed], ...(early.notes.size ? { unread: early.notes, neverRead: early.tracked() } : {}), ...(couldNotRun.length ? { couldNotRun } : {}) };
+  return { files: files.length, version, findings: identify(projectDir, findings), unparsed: [...unparsed], ...(early.notes.size ? { unread: early.notes, ...early.tracked() } : {}), ...(couldNotRun.length ? { couldNotRun } : {}) };
 }
 
 // The ID a review names a finding by (lib/reviewed.mjs): the rule, the file, and a hash of the line
@@ -1666,7 +1679,7 @@ export function sastFailures(projectDir, { taskText = "", reviews = [], limits }
       : ADVISORY_WHY[category] || "";
     return `sast: ${message} (${category}, not blocking${why}): ${list(at)}.`;
   });
-  advisories.push(...unreadAdvisory(scan.unread || new Map(), scan.neverRead));
+  advisories.push(...unreadAdvisory(scan.unread || new Map(), scan.neverRead, scan.notListed));
   const unparsed = scan.unparsed;
   if (unparsed.length) {
     advisories.push(

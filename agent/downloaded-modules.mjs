@@ -29,7 +29,7 @@ const GIT_ENV = [
 export const foldPath = (p) => p.normalize("NFD").toUpperCase().toLowerCase().normalize("NFC");
 
 /** Whether `dir` or a directory above it holds a `.git`. */
-function inRepository(dir) {
+export function inRepository(dir) {
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
     if (existsSync(path.join(d, ".git"))) return true;
     if (path.dirname(d) === d) return false;

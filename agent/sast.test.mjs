@@ -1455,6 +1455,28 @@ test("the advisory names the folders no check reads that hold code the project k
   });
 });
 
+test("where git cannot list its files, the advisory names the folders no check reads and says why", () => {
+  within({ "a.py": OPEN, "build/gen.py": "x = 1\n", "web/dist/a.js": "x = 1\n" }, (d) => {
+    const unread = () => withFakeSemgrep({}, () => sastFailures(d).advisories.find((a) => a.startsWith("sast: semgrep stopped early")));
+    assert.equal(spawnSync("git", ["-C", d, "init", "-q"]).status, 0);
+    assert.doesNotMatch(unread(), /not searched/, "nothing in git");
+    writeFileSync(path.join(d, ".git", "index"), "not an index");
+    const said = unread();
+    assert.match(said, /project's Python; not searched, as no check reads them: build, web\/dist, and whether the project keeps code there could not be told \(git: .*index.*\)\. If/);
+    assert.equal(classifyAdvisory(said).id, "sast-unread");
+  });
+});
+
+test("more folders no check reads than a command line holds are all asked about", () => {
+  const long = `${"d".repeat(240)}/${"e".repeat(240)}`;
+  within({ "a.py": OPEN, [`${long}/4999/build/lib/gen.py`]: "x = 1\n" }, (d) => {
+    for (let i = 0; i < 4999; i++) mkdirSync(path.join(d, long, String(i), "build"), { recursive: true });
+    for (const a of [["init", "-q"], ["add", "."]]) assert.equal(spawnSync("git", ["-C", d, ...a]).status, 0, a[0]);
+    const said = withFakeSemgrep({}, () => sastFailures(d).advisories.find((a) => a.startsWith("sast: semgrep stopped early")));
+    assert.ok(said.includes(`but in the project's git: ${long}/4999/build. If`), said.slice(-400));
+  });
+});
+
 test("a rule that ran out of its time is an advisory where there is a call for it and no request data, and nothing only where a search read the whole file", () => {
   const call = stopped({ "a.py": "def run(c):\n    eval(c)\n# LATE_FIRST\n" });
   assert.deepEqual(call.lines, []);
