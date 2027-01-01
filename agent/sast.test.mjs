@@ -1617,13 +1617,15 @@ test("a second look whose time runs out part of the way says so of each file it 
 });
 
 test("a search for request data that is stopped by the time finds none only where no file holds the words for it", () => {
-  // The stand-in finds no request data in a comment, as semgrep finds none.
-  const view = "x = 1\n# request.form['c']\n";
+  // The stand-in finds no request data in a string, as semgrep finds none.
+  const view = "x = 1\ns = 'request.form'\n";
   const done = stopped({ "a.py": OPEN, "view.py": view }, { earlyMs: 5000 });
   assert.deepEqual([done.lines, done.unread.length], [[], 1]);
   const cut = stopped({ "a.py": OPEN, "view.py": `${view}# SEARCH_WAITS\n` }, { earlyMs: 5000 });
   assert.deepEqual([cut.lines.length, cut.unread], [1, []]);
   assert.match(cut.lines[0], /^a\.py was not fully checked .*, and the 5s for scanning such files again, all of them together, ran out before this was done\. .*command injection \([^()]*\) in the call on line 3\. Request data is taken to be in the project because view\.py, which semgrep did not read or not all of, holds /);
+  const comment = stopped({ "a.py": OPEN, "view.py": "x = 1\n# request.form['c'] SEARCH_WAITS\n" }, { earlyMs: 5000 });
+  assert.match(comment.lines[0], /because view\.py, which semgrep did not read or not all of, could hold it: the search for it did not finish there\./);
   // No search is needed to know that there is none, so the time does not matter.
   const none = stopped({ "a.py": OPEN, "view.py": "x = 1\n" }, { earlyMs: 0 });
   assert.deepEqual([none.lines, none.unread.length], [[], 1]);

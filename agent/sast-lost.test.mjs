@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { markerSteps } from "./fixture-markers.mjs";
-import { again, againAs, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, skippedShare, cutIn, readThrough } from "./sast-lost.mjs";
+import { again, againAs, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, skippedShare, cutAt, cutIn, readThrough, stillCut } from "./sast-lost.mjs";
 
 const error = (type, rule = "x.a") => ({ type, path: "app.js", rule_id: rule, level: "warn" });
 const MANY = "Too many matches";
@@ -195,6 +195,22 @@ test("the functions semgrep stopped early on in one file, each once", () => {
   assert.deepEqual([cutIn({}, "app.js"), cutIn(null, "app.js")], [[], []]);
 });
 
+test("the functions semgrep stopped early in, with where their names stand, and which of them another look read", () => {
+  const named = (line, offset, end = offset + 3) => ({ ...stop(line), location: { path: "app.js", start: { line, offset }, end: { line, offset: end } } });
+  const cut = cutAt(docOf([named(4, 30), named(1, 0, 0), stop(9), stop(3, 0, "b.js")]), "app.js");
+  assert.deepEqual([...cut], [["4:0", 30], ["1:0", null], ["9:0", null]], "code outside all functions has no name");
+  assert.deepEqual([...cutAt([docOf([named(4, 30)]), null, docOf([named(4, 31), named(6, 50)])], "app.js")], [["4:0", null], ["6:0", 50]], "one told two ways is not known");
+  const left = (doc) => [...stillCut(cut, doc, "app.js").keys()];
+  const all = ["4:0", "1:0", "9:0"];
+  assert.deepEqual(left(docOf([])), []);
+  assert.deepEqual(left(docOf([named(4, 30), named(7, 70)])), ["4:0"], "one that only the later look stopped in was read before");
+  assert.deepEqual(left(null), all, "no second look");
+  for (const errors of [[error(MANY)], [error("Timeout", "x.a")], [error("Syntax error")], [{ type: "Timeout", level: "warn" }]]) assert.deepEqual(left({ ...docOf([]), errors }), all, `it did not read the file: ${JSON.stringify(errors)}`);
+  assert.deepEqual(left({ ...docOf([]), errors: [error(["PartialParsing", []]), { ...error(MANY), path: "b.js" }] }), [], "what is said of a part no look can read, or of another file");
+  assert.deepEqual(left({ ...docOf([]), paths: { scanned: ["b.js"] } }), all, "it does not say that it read the file");
+  assert.deepEqual(left({ ...docOf([]), paths: { scanned: ["app.js"] } }), []);
+});
+
 test("what semgrep stopped early on is read once more, and only what both scans stopped at is left", () => {
   const read = (first, ask, left = () => 1000) => {
     const asked = [];
@@ -204,8 +220,8 @@ test("what semgrep stopped early on is read once more, and only what both scans 
   assert.deepEqual(read(docOf([], [1]), null), { asked: [], offsets: [1], cut: [] }, "read to its end");
   assert.deepEqual(read(docOf([stop(1)], [1]), { doc: docOf([], [1, 2]) }), { asked: [["ab", 1000]], offsets: [1, 2], cut: [] });
   // Found by one scan and not the other, and a rule's id has the name of a temporary directory in it.
-  assert.deepEqual(read(docOf([stop(1), stop(5)], [1, 2]), { doc: docOf([stop(5), stop(8)], [2, 3], "two") }), { asked: [["ab", 1000]], offsets: [1, 2, 3], cut: [{ units: ["a", "b"], why: { cut: ["5:0"], late: false } }] });
-  const left = (late) => [{ units: ["a", "b"], why: { cut: ["1:0"], late } }];
+  assert.deepEqual(read(docOf([stop(1), stop(5)], [1, 2]), { doc: docOf([stop(5), stop(8)], [2, 3], "two") }), { asked: [["ab", 1000]], offsets: [1, 2, 3], cut: [{ units: ["a", "b"], why: { cut: ["5:0"], at: new Map([["5:0", null]]), late: false } }] });
+  const left = (late) => [{ units: ["a", "b"], why: { cut: ["1:0"], at: new Map([["1:0", null]]), late } }];
   assert.deepEqual(read(docOf([stop(1)], [1]), null, () => 0), { asked: [], offsets: [1], cut: left(true) }, "no time for it");
   assert.deepEqual(read(docOf([stop(1)], [1]), { stopped: "timeout" }).cut, left(true));
   assert.deepEqual(read(docOf([stop(1)], [1]), { stopped: "SIGKILL" }).cut, left(false));

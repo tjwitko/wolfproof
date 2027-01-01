@@ -12,7 +12,7 @@
 // Calls and request data are searched for with the rules' own patterns and without following data, which has
 // no such limit.
 
-import { givenTo, isGiven, namesOf, wordsOf } from "./given-to.mjs";
+import { givenTo, isGiven, namesOf, wordsOf, withoutComments } from "./given-to.mjs";
 import { charOffset, LANG_OF_EXT, SEP } from "./sast-hops.mjs";
 import { builtSteps, lostBy, readInPart, skippedSpans, skippedText, WARNING } from "./sast-lost.mjs";
 import path from "path";
@@ -46,6 +46,52 @@ export function searchRules(rules, sourcesOf, kinds = ["source", "sink"]) {
     meaning.set(id, { kind, ids });
   }
   return { rules: out, meaning };
+}
+
+// How each language writes a function with a name, for where one that semgrep stopped early in ends. The name alone is
+// what semgrep gives of it.
+const JS_FUNCTIONS = ["function $F(...) { ... }", "$F = function (...) { ... }"];
+const C_FUNCTIONS = ["$RET $F(...) { ... }"];
+const FUNCTIONS = {
+  python: ["def $F(...):\n  ...", "async def $F(...):\n  ..."],
+  javascript: JS_FUNCTIONS,
+  typescript: JS_FUNCTIONS,
+  java: ["$RET $F(...) { ... }", "$F(...) { ... }"],
+  csharp: ["$RET $F(...) { ... }"],
+  kotlin: ["fun $F(...) { ... }", "fun $F(...) = $E"],
+  go: ["func $F(...) { ... }", "func ($R $RT) $F(...) { ... }"],
+  ruby: ["def $F(...)\n  ...\nend", "def self.$F(...)\n  ...\nend"],
+  php: ["function $F(...) { ... }"],
+  rust: ["fn $F(...) { ... }"],
+  c: C_FUNCTIONS,
+  cpp: C_FUNCTIONS,
+};
+const FUNCTION_RULE = "functions-";
+// What goes wrong for one rule in a file, and says nothing of the others.
+const RULE_ALONE = new Set(["Timeout", "Too many matches"]);
+const functionRule = (lang) => ({ id: `${FUNCTION_RULE}${lang}`, languages: [lang], severity: "INFO", message: "function", "pattern-either": FUNCTIONS[lang].map((pattern) => ({ pattern })) });
+
+/**
+ * Whether a call could be in a function semgrep stopped early in. `cut` has where the names of those stand, as cutAt
+ * (sast-lost.mjs) gives them, and `functions` is where the functions of the file start and end, or null where that is
+ * not known. Every call could be where one of them is not found, as for code outside all functions. Otherwise one
+ * could that is in such a function, in any function inside it, or in none that was read to its end.
+ */
+export function inCut(cut, functions) {
+  const all = () => true;
+  if (!cut || !functions) return all;
+  const ranges = [];
+  for (const name of cut.values()) {
+    // The smallest around its name: its own, or that of one it stands in.
+    const [own] = name == null ? [] : functions.filter((f) => f.start <= name && name < f.end).sort((a, b) => a.end - a.start - (b.end - b.start));
+    if (!own) return all;
+    ranges.push(own);
+  }
+  return ({ start, end, line }) => {
+    if (start != null) return ranges.some((f) => start < f.end && end > f.start) || !functions.some((f) => f.start <= start && end <= f.end);
+    // One told by its line alone, in a part that could not be parsed, which is said of the file in any case.
+    return ranges.some((f) => f.from <= line && line <= f.to) || !functions.some((f) => f.from < line && line < f.to);
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -147,6 +193,8 @@ const unescaped = (text) =>
 const STRETCH = 200;
 const MARGIN = 500;
 const LONGEST_WORD = 100;
+// What a call is given that is strings alone, one after another.
+const STRINGS = /^(?:"(?:[^"\\\n]|\\[\s\S])*"\s*)+(?=[,)])/;
 const FURTHEST = 10_000;
 
 /**
@@ -335,6 +383,13 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     return r;
   };
 
+  // A file's text without its comments: what stands in one is no code.
+  const codes = new Map();
+  const codeOf = (f) => {
+    if (!codes.has(f)) codes.set(f, withoutComments(textOf(f), LANG_OF_EXT[path.extname(f)]));
+    return codes.get(f);
+  };
+
   /**
    * Whether the text of any of `these` could hold request data of `rule`: the first that could, as { file, names }
    * or { file, why }, with `more`, how many others could.
@@ -343,7 +398,7 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     const could = (file) => {
       const text = textOf(file);
       if (text == null) return { file, why: "it could not be read as text" };
-      const names = wordsHeld(sources(rule), text, { near: true });
+      const names = wordsHeld(sources(rule), codeOf(file), { near: true });
       if (names) return { file, names };
       const js = rule.languages.includes("javascript");
       const errors = partRead.get(file);
@@ -401,11 +456,21 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
    * told: Set of id }. A call with no start is one the text could hold where Semgrep did not read it. `told` are
    * the rules whose calls in the file are all in `calls`: Semgrep read the whole file for them, and said so.
    */
+  // Where the functions of a file start and end, or null where a search for them did not get through it.
+  const functions = new Map();
   function callsIn(these, rules, sourcesOf = sources) {
     const out = new Map(these.map((f) => [f, { calls: new Map(), sources: new Set(), told: new Set() }]));
     const { rules: searches, meaning } = searchRules(rules, sourcesOf);
     const given = these.filter((f) => !tooSlow(f));
-    const { doc } = given.length ? searchFor(given, searches) : {};
+    const unplaced = given.filter((f) => !functions.has(f));
+    const places = [...new Set(unplaced.map((f) => LANG_OF_EXT[path.extname(f)]))].filter((l) => FUNCTIONS[l]).map(functionRule);
+    const r = given.length ? searchFor(given, [...searches, ...places]) : {};
+    const ofFunctions = (x) => idOf({ check_id: x.check_id ?? x.rule_id ?? "" }).startsWith(FUNCTION_RULE);
+    const doc = r.doc && { ...r.doc, results: (r.doc.results || []).filter((x) => !ofFunctions(x)), errors: (r.doc.errors || []).filter((e) => !(ofFunctions(e) && RULE_ALONE.has([e.type].flat()[0]))) };
+    for (const f of unplaced) {
+      const through = r.doc?.paths?.scanned?.includes(f) && !(r.doc.errors || []).some((e) => (!e.path || e.path === f) && !readInPart(e));
+      functions.set(f, through ? (r.doc.results || []).filter((x) => x.path === f && ofFunctions(x)).map((x) => ({ start: x.start.offset, end: x.end.offset, from: x.start.line, to: x.end.line })) : null);
+    }
     const note = (f, id, call) => {
       const { kind, ids } = meaning.get(id);
       const of = out.get(f);
@@ -423,8 +488,8 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
         const { kind, ids } = meaning.get(s.id);
         const items = s["pattern-either"];
         if (text == null) note(f, s.id, {});
-        else if (kind === "source") wordsHeld(items, text, { near: true }) && note(f, s.id);
-        else if (!ids.some((i) => out.get(f).calls.has(i))) for (const line of linesHeld(items, text, spans)) note(f, s.id, { line });
+        else if (kind === "source") wordsHeld(items, codeOf(f), { near: true }) && note(f, s.id);
+        else if (!ids.some((i) => out.get(f).calls.has(i))) for (const line of linesHeld(items, codeOf(f), spans)) note(f, s.id, { line });
       }
     };
     for (const f of doc ? these.filter((f) => !given.includes(f)) : these) fromText(f);
@@ -442,18 +507,20 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
 
   /**
    * What rule `r` left unread in `file` at `calls`, given the `results` it reported there: { stop, note }, the
-   * calls request data could reach unseen, and those to be read by a person where no such data was found.
+   * calls request data could reach unseen, and those to be read by a person where no such data was found. Where
+   * `cut` is given, the functions semgrep stopped early in, a call that none of them could hold was read.
    * `follows` is whether the rule follows a function's parameters, and not request data itself; `base` the
    * project's rule it is made from, and `here` whether that one has request data in this file.
    */
-  function leftIn(file, { base, follows, here }, calls, results) {
+  function leftIn(file, { base, follows, here, cut = null }, all, results) {
+    const calls = all.filter(inCut(cut, functions.get(file)));
     const at = (x) => `${x.start.offset}:${x.end.offset}`;
     const said = new Map();
     for (const x of results) (said.get(at(x)) || said.set(at(x), new Set()).get(at(x))).add(String(x.extra?.message || "").split(SEP)[2]);
     const text = textOf(file);
     const lang = LANG_OF_EXT[path.extname(file)];
     // Nothing reaches a call that is given only strings and numbers.
-    const varies = calls.filter((c) => text == null || c.start == null || (readAs(valueOf(text, c), lang)?.some((x) => x.k === "word") ?? true));
+    const varies = calls.filter((c) => text == null || c.start == null || (readAs(valueOf(text, c, lang), lang)?.some((x) => x.k === "word") ?? true));
     if (!follows) {
       const unsaid = varies.filter((c) => !said.has(`${c.start}:${c.end}`));
       return here ? { stop: unsaid, note: [] } : { stop: [], note: unsaid };
@@ -462,7 +529,7 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     const maybe = [];
     for (const c of varies) {
       const params = said.get(`${c.start}:${c.end}`) || new Set();
-      const how = !params.size || text == null ? "open" : leftAt(valueOf(text, c), params, scopeOf(file, text, charOffset(text, c.start), params), lang);
+      const how = !params.size || text == null ? "open" : leftAt(valueOf(text, c, lang), params, scopeOf(file, text, charOffset(text, c.start), params), lang);
       if (how !== "none") (how === "open" ? open : maybe).push(c);
     }
     if (open.length && inProject(base)) return { stop: open, note: maybe };
@@ -470,9 +537,13 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
   }
 
   // Semgrep ends a template string before the backtick that closes it, and the brace of a value it ends with.
-  function valueOf(text, c) {
+  function valueOf(text, c, lang) {
     const end = charOffset(text, c.end);
-    const value = text.slice(charOffset(text, c.start), end);
+    const from = charOffset(text, c.start);
+    const value = text.slice(from, end);
+    // And it ends one of several strings that C puts together inside the last of them.
+    const strings = (lang === "c" || lang === "cpp") && STRINGS.exec(text.slice(from, from + FURTHEST))?.[0];
+    if (strings && strings.length > value.length) return strings;
     const open = value.replace(/\\[\s\S]/g, "").split("`").length % 2 === 0;
     return open ? value + (/^\s*\}?`/.exec(text.slice(end, end + 200))?.[0] || "") : value;
   }

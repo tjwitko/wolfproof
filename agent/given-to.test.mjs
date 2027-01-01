@@ -948,6 +948,40 @@ test("what stands in a comment is blank, each place and line kept, and what only
   }
 });
 
+// A sign that starts a comment, in each kind of string, template and regular expression a language has: ~~ is where it
+// stands, with CALL(x) in code after it.
+const QUOTED = {
+  c: ['s = "~~";', "c = '~~';", 's = "\\"~~";', 's = L"~~";', 's = "a" "~~";', 's = "a\\\n~~";'],
+  cpp: ['s = "~~";', "c = '~~';", 's = R"(~~)";', 's = R"x(")~~)x";', "n = 1'000; s = \"~~\";"],
+  go: ['s := "~~";', "s := `~~`;", 's := `\\`; t := "~~";', "r := '\"'; s := \"~~\";", "s := `a\n~~`;"],
+  java: ['s = "~~";', "c = '~~';", 's = """\n~~\n""";', 's = """\n\\"""~~""";', "c = '\"'; s = \"~~\";"],
+  csharp: ['s = "~~";', "c = '~~';", 's = @"\\~~";', 's = @"a""~~";', 's = $"{a}~~";', 's = $@"\\{a}~~";', 's = """a"~~""";'],
+  kotlin: ['s = "~~";', "c = '~~';", 's = """a"~~""";', 's = "${a}~~";', 's = "${"~~"}";'],
+  rust: ['s = "~~";', 's = r"\\~~";', 's = r#"a"~~"#;', 's = b"~~";', "c = '\"'; s = \"~~\";", "fn a<'a>() {}; s = \"~~\";"],
+  python: ['s = "~~";', "s = '~~';", 's = """a"~~""";', "s = '''a\n~~''';", 's = r"\\~~";', 's = f"{a}~~";', "s = 'a' \"~~\";"],
+  ruby: ['s = "~~";', "s = '~~';", 's = "#{a}~~";', "s = %q(~~);", "s = %w[~~ a];", "r = /~~/;", "r = %r{~~};", "s = `~~`;", "s = <<A\n~~\nA\n", "s = <<~'A'\n  ~~\n  A\n", "x = b.split /~~/;"],
+  php: ["<?php $s = '~~';", '<?php $s = "~~";', '<?php $s = "{$a}~~";', "<?php $s = `~~`;", "<?php $s = <<<A\n~~\nA;\n", "<?php $s = <<<'A'\n~~\nA;\n", "<?php $s = '\\\\'; $t = '~~';"],
+  javascript: ["s = '~~';", 's = "~~";', "s = `~~`;", "s = `${a}~~`;", "s = `${`~~`}`;", "r = /a[/~~]/;", "s = a ? /[~~/]/ : b;", "f(/[~~]/g);", "r = b || /[~~]/;"],
+  typescript: ["s = '~~';", 's = "~~";', "s = `a\n~~`;", "r = /[~~]/ as R;", "r = a!.replace(/[~~]/g, '');", "const a: A<B> = '~~';"],
+};
+const SIGNS = { python: ["#"], ruby: ["#", "# "], php: ["//", "/*", "#"] };
+
+test("a sign of a comment in a string, a template or a regular expression starts none, in each language", () => {
+  for (const [lang, forms] of Object.entries(QUOTED)) {
+    for (const form of forms) {
+      for (const sign of SIGNS[lang] || ["//", "/*"]) {
+        // With a comment further on, so that one that starts where it should not is seen to end.
+        for (const after of [" CALL(x)\n", sign === "/*" ? " CALL(x); /* b */\n" : ` CALL(x) ${sign} b\n`]) {
+          const text = form.replaceAll("~~", () => sign) + after;
+          const code = withoutComments(text, lang);
+          assert.ok(code.includes("CALL(x)"), `${lang}: ${JSON.stringify(text)} gives ${JSON.stringify(code)}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(Object.keys(QUOTED).sort(), Object.keys(COMMENTS.blank).sort(), "each language with comments that are blanked");
+});
+
 test("a text whose comments cannot be told is given back as it is", () => {
   const text = "// CALL(x)\n";
   assert.equal(withoutComments(text, "cobol"), text, "a language it does not read");

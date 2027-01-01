@@ -163,10 +163,36 @@ export function againAs(units, errors, unitsOf, ask, allowedMs, other) {
 /** Whether `why`, as `again` and `readThrough` give it, is the time a rule or a function took. */
 export const timedOutOrCut = ({ why, cut }) => Boolean(cut) || why === TIMEOUT;
 
-/** Where the functions in `file` start that Semgrep stopped following for the time they took, as `line:column`. */
-export const cutIn = (doc, file) =>
-  // The place in the message is the function's: that in `location` is given without its column.
-  [...new Set((doc?.time?.fixpoint_timeouts || []).filter((e) => e.location?.path === file).map((e) => /:(\d+:\d+) \[rules/.exec(e.message)?.[1] ?? `${e.location.start?.line ?? 1}:0`))];
+/**
+ * The functions in `file` that Semgrep stopped following for the time they took, in any of `docs`: Map from where each
+ * starts, as `line:column`, to where its name stands, in bytes, or null where that is not told, as for code outside
+ * all functions.
+ */
+export function cutAt(docs, file) {
+  const out = new Map();
+  for (const { location: at, message } of [docs].flat().flatMap((doc) => doc?.time?.fixpoint_timeouts || [])) {
+    if (at?.path !== file) continue;
+    const place = /:(\d+:\d+) \[rules/.exec(message)?.[1] ?? `${at.start?.line ?? 1}:0`;
+    const named = at.end?.offset > at.start?.offset ? at.start.offset : null;
+    out.set(place, out.has(place) && out.get(place) !== named ? null : named);
+  }
+  return out;
+}
+
+/** Those places alone. */
+export const cutIn = (doc, file) => [...cutAt(doc, file).keys()];
+
+/**
+ * What is left of `before`, functions of `file` that no look at it has read to the end, after one more, `doc`. A
+ * function it does not name was read, by every rule that was asked. None was where it did not get through the file, or
+ * where something went wrong that is not told of one file.
+ */
+export function stillCut(before, doc, file) {
+  if (!doc || (doc.errors || []).some((e) => (!e.path || e.path === file) && !readInPart(e))) return before;
+  if (doc.paths?.scanned && !doc.paths.scanned.includes(file)) return before;
+  const now = cutAt(doc, file);
+  return new Map([...before].filter(([place]) => now.has(place)));
+}
 
 /** One result of two scans of a file, however each named its temporary files. */
 export const sameAs = (x) => [String(x.check_id).split(".").pop(), x.start?.offset, x.end?.offset, x.extra?.message].join(" ");
@@ -181,18 +207,17 @@ export function readThrough(r, file, ask, timeLeft) {
   if (r.error) return r;
   const cut = [];
   const kept = r.kept.flatMap((k) => {
-    const once = cutIn(k.doc, file);
-    if (!once.length) return [k];
-    const note = (places, late) => places.forEach((at) => cut.push({ units: k.units, why: { cut: [at], late } }));
+    const once = cutAt(k.doc, file);
+    if (!once.size) return [k];
+    const note = (places, late) => places.forEach((name, at) => cut.push({ units: k.units, why: { cut: [at], at: new Map([[at, name]]), late } }));
     const left = timeLeft();
     const more = left > 0 ? ask(k.units, left) : null;
     if (!more?.doc || lostIn(more.doc.errors).size) {
       note(once, !more || more.stopped === "timeout");
       return [k];
     }
-    const twice = cutIn(more.doc, file);
-    note(once.filter((at) => twice.includes(at)), false);
-    if (!twice.length) return [{ ...more, units: k.units }];
+    note(stillCut(once, more.doc, file), false);
+    if (!cutIn(more.doc, file).length) return [{ ...more, units: k.units }];
     const seen = new Set((more.doc.results || []).map(sameAs));
     const isNew = (x) => !seen.has(sameAs(x));
     return [{ ...k, doc: { ...k.doc, results: (k.doc.results || []).filter(isNew) }, ...(k.found ? { found: k.found.filter(({ x }) => isNew(x)) } : {}) }, { ...more, units: k.units }];

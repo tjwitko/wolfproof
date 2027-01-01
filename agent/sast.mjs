@@ -41,7 +41,7 @@ import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
 import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadRules, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, inOrder, patternRules, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
-import { againAs, cutIn, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, readThrough, sameAs, timedOutOrCut, WARNING } from "./sast-lost.mjs";
+import { againAs, cutAt, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, readThrough, sameAs, stillCut, timedOutOrCut, WARNING } from "./sast-lost.mjs";
 import { rulesFor, unreadAdvisory, unreadIn, unreadOf } from "./sast-unread.mjs";
 import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
 import { gitEnv } from "../lib/git-guard.mjs";
@@ -331,7 +331,8 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
       const had = new Set(lists.flat().map((x) => `${x.path} ${sameAs(x)}`));
       return (x) => !had.has(`${x.path} ${sameAs(x)}`);
     },
-    judge: (file, ids, resultsOf, noting = true) => {
+    // `cutOf` gives the functions semgrep stopped early in for a rule, or for a unit, or null where it is all of the file.
+    judge: (file, ids, resultsOf, cutOf, noting = true) => {
       const out = { stops: new Set(), direct: new Map(), helpers: new Map(), untold: new Set() };
       if (!ids.size) return out;
       lookFor([file]);
@@ -343,7 +344,7 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
         const category = r.metadata?.category;
         for (const [id, follows, to] of [[r.id, false, out.direct], [`${r.id}--summary`, true, out.helpers]]) {
           if (!ids.has(id)) continue;
-          const left = ask.leftIn(file, { base: r.id, follows, here: held.sources.has(r.id) }, calls, resultsOf(id));
+          const left = ask.leftIn(file, { base: r.id, follows, here: held.sources.has(r.id), cut: cutOf(id) }, calls, resultsOf(id));
           if (left.stop.length) {
             out.stops.add(id);
             const lines = to.get(category) || to.set(category, new Set()).get(category);
@@ -356,7 +357,7 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
       }
       return out;
     },
-    judgeCalls: (file, units, resultsOf, noting = true) => {
+    judgeCalls: (file, units, resultsOf, cutOf, noting = true) => {
       const unasked = units.filter((u) => !seenCalls.get(file)?.has(ruleOf(u).id));
       if (unasked.length) lookForCalls([file], unasked);
       const stops = new Map();
@@ -367,7 +368,7 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
         if (!told) stops.untold.add(unit);
         if (!calls.length) continue;
         const { base, next } = unit[0];
-        const left = ask.leftIn(file, { base: base.id, follows: next, here }, calls, resultsOf(unit));
+        const left = ask.leftIn(file, { base: base.id, follows: next, here, cut: cutOf(unit) }, calls, resultsOf(unit));
         if (left.stop.length) stops.set(unit, left.stop.map((c) => c.line).filter(Boolean));
         if (noting && next) note(file, base.metadata?.category, left.note, base.id);
         stops.noted ||= Boolean(noting && next && left.note.length);
@@ -428,6 +429,11 @@ const RULE_ERRORS = new Set([
 ]);
 
 // The files with a function Semgrep stopped following for the time it took.
+// The units a second look at a file asked, and told of.
+const askedOf = (r) => new Set([...r.kept.flatMap((k) => k.units), ...r.lost.keys()]);
+// The functions semgrep stopped early in for one rule, or one helper, by why it is left: null, all of the file, where
+// it was left for another reason as well.
+const cutFor = (left) => (left.length && left.every(([, why]) => why.at) ? new Map(left.flatMap(([, why]) => [...why.at])) : null);
 const slowFiles = (doc) => (doc.time?.fixpoint_timeouts || []).map((e) => e.location?.path).filter(Boolean);
 
 // Which of `files` an "Invalid scanning root: <path>" error names, or null: the longest one the
@@ -792,11 +798,23 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   const againLeft = { left: againMs, apart: () => early.used() };
   const stillLost = new Map();
   const early = earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, partRead: new Map(unreadOf(first.docs.flatMap((d) => (d.errors || []).filter((e) => !lostBy(e))))), copies, limits, readScript });
-  const cutFirst = new Set(first.docs.flatMap(slowFiles));
+  const cutFirst = new Map([...new Set(first.docs.flatMap(slowFiles))].map((f) => [f, cutAt(first.docs, f)]));
+  // The rules asked again below, by file, which are then told there. Where a few ran out of time the others are not.
+  const askedAgain = new Map();
   const every = [...loadRules(), ...(summaryConfig ? summaryRules(taint) : [])];
   const resultsFor = (file) => (id) => (id.endsWith("--summary") ? summaryResults : results).filter((x) => x.path === file && String(x.check_id).split(".").pop() === id);
-  const lostFor = (file, whys, { direct, helpers, also }, calls) =>
-    stillLost.set(path.relative(projectDir, file), { whys, direct, helpers, also, built: isBuilt(file), ...(calls ? { calls, because: early.because([...calls.stops].filter((id) => id.endsWith("--summary")).map((id) => id.slice(0, -"--summary".length))) } : {}) });
+  const lostFor = (file, whys, { direct, helpers, also = [] }, calls) => {
+    const name = path.relative(projectDir, file);
+    const had = stillLost.get(name);
+    if (had) {
+      // Named for some of its rules, and now for others: one line for both, without the lines of the calls where
+      // either does not know them.
+      const both = (k) => new Map([...new Set([...calls[k].keys(), ...had.calls[k].keys()])].map((c) => [c, new Set([...(had.calls[k].get(c) || []), ...(calls[k].get(c) || [])])]));
+      calls = calls && had.calls && { stops: new Set([...had.calls.stops, ...calls.stops]), direct: both("direct"), helpers: both("helpers") };
+      [whys, direct, helpers, also] = [[...had.whys, ...whys], [...had.direct, ...direct], [...had.helpers, ...helpers], [...had.also, ...also]];
+    }
+    stillLost.set(name, { whys, direct, helpers, also, built: isBuilt(file), ...(calls ? { calls, because: early.because([...calls.stops].filter((id) => id.endsWith("--summary")).map((id) => id.slice(0, -"--summary".length))) } : {}) });
+  };
   if (lost.size) {
     const redone = eachLost(lost, againLeft, (file, errors, allowedMs) => {
       const units = every.filter((r) => r.languages.includes(LANG_OF_EXT[path.extname(file)]));
@@ -805,6 +823,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
       const until = Date.now() + allowedMs;
       const r = readThrough(againAs(units, errors, unitsOf, ask, allowedMs, () => readAsTsx(file, copies)), file, ask, () => until - Date.now());
       if (r.error) return r;
+      askedAgain.set(file, askedOf(r));
       for (const { doc } of r.kept) {
         take(doc);
         first.docs.push(doc);
@@ -814,7 +833,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
         const left = [...[...r.lost], ...r.cut.flatMap((c) => c.units.map((u) => [u, c.why]))].filter(([u, why]) => u.mode === "taint" || !why.cut);
         // One that ran out of time is told by what the file holds for it; any other lost its results.
         const told = ([u, why]) => u.mode === "taint" && timedOutOrCut(why);
-        const judged = early.judge(file, new Set(left.filter(told).map(([u]) => u.id)), resultsFor(file));
+        const judged = early.judge(file, new Set(left.filter(told).map(([u]) => u.id)), resultsFor(file), (id) => cutFor(left.filter(([u]) => u.id === id)));
         const gone = left.filter((l) => !told(l));
         const of = (these, isSummary) => these.filter(([u]) => u.id.endsWith("--summary") === isSummary).map(([u]) => u.metadata?.category);
         const direct = [...of(gone, false), ...judged.direct.keys()];
@@ -831,23 +850,27 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   }
   // The files with a function semgrep stopped early in are read again, those that hold a call it could have
   // missed, in one call for all of them, and by itself what request data could still reach unseen after that.
-  const cut = [...cutFirst].filter((f) => !lost.has(f) && !tempFailed.has(f));
   // Only a rule that follows data through a function stops early in it, so the others have read these files.
   const following = every.filter((u) => u.mode === "taint");
-  const ids = new Set(following.map((u) => u.id));
+  const idsOf = (f) => new Set(following.filter((u) => u.languages.includes(LANG_OF_EXT[path.extname(f)]) && !askedAgain.get(f)?.has(u)).map((u) => u.id));
+  const cut = [...cutFirst.keys()].filter((f) => !tempFailed.has(f) && idsOf(f).size);
   early.lookFor(cut);
-  let left = cut.filter(early.holdsCall);
+  // The functions in each that no look read to the end. What one look did not get through the next one can.
+  const open = new Map(cut.filter(early.holdsCall).map((f) => [f, cutFirst.get(f)]));
   const read = (these) => {
     const { doc } = early.scan(these, early.rulesFor(these, following));
     if (doc) take({ ...doc, errors: [], results: (doc.results || []).filter(early.isNew(results, summaryResults)) });
-    return these.filter((f) => !doc || cutIn(doc, f).length || lostIn(doc.errors).has(f));
+    for (const f of these) open.set(f, stillCut(open.get(f), doc, f));
   };
-  if (left.length) left = read(left);
-  for (const file of left) {
-    const judge = () => early.judge(file, ids, resultsFor(file), false);
-    if (judge().stops.size && !read([file]).length) continue;
-    const judged = early.judge(file, ids, resultsFor(file));
-    if (judged.stops.size) lostFor(file, [{ cut: first.docs.flatMap((d) => cutIn(d, file)), late: early.late() }], { direct: [...judged.direct.keys()], helpers: [...judged.helpers.keys()] }, judged);
+  // One that rules ran out of time on by itself, as the time it takes is time the others do not get.
+  const together = [...open.keys()].filter((f) => !lost.has(f));
+  if (together.length) read(together);
+  for (const file of open.keys()) {
+    const judge = (noting) => early.judge(file, idsOf(file), resultsFor(file), () => open.get(file), noting);
+    if (open.get(file).size && judge(false).stops.size) read([file]);
+    if (!open.get(file).size) continue;
+    const judged = judge(true);
+    if (judged.stops.size) lostFor(file, [{ cut: [...open.get(file).keys()], late: early.late() }], { direct: [...judged.direct.keys()], helpers: [...judged.helpers.keys()] }, judged);
   }
   // A file semgrep could not check because a file of its own failed is not checked, not unparsed,
   // whatever else it said of the file.
@@ -1483,14 +1506,15 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
           found.push(...(doc.results || []));
           take(doc);
           lostIn(doc.errors, lost);
-          if (perRule === 1) for (const f of slowFiles(doc)) cut.set(f, cutIn(doc, f));
         }
+        if (perRule === 1) for (const f of new Set(pass.docs.flatMap(slowFiles))) cut.set(f, cutAt(pass.docs, f));
         // What semgrep dropped for a file is asked again of that file alone, in parts: a call to a helper
         // each, those that are written alike together. A file with a function that used up its time is
         // read again below in any case.
         for (const f of lost.keys()) if (failed.has(f) || (perRule > 1 && slow.has(f))) lost.delete(f);
-        for (const f of [...lost.keys(), ...failed.keys()]) cut.delete(f);
+        for (const f of failed.keys()) cut.delete(f);
         const asked = rules.slice(i, i + RULES_PER_CALL).flatMap((r) => sinks.get(r.id));
+        const askedAgain = new Map();
         // A second look at `f` alone: at what was lost in it, or at the functions semgrep stopped early on.
         const second = (f, look, allowedMs) => {
           const until = Date.now() + allowedMs;
@@ -1508,6 +1532,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
           // With a rule for many helpers it is read again below, with one for each.
           const r = perRule > 1 ? { ...first, cut: [] } : readThrough(first, f, ask, () => until - Date.now());
           if (r.error) return r;
+          askedAgain.set(f, askedOf(r));
           for (const k of r.kept) {
             take(k.doc);
             redone.set(f, [...(redone.get(f) || []), ...(k.found || [])]);
@@ -1518,7 +1543,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
         // Those that ran out of time are told by what the file holds for them, as in the first pass.
         const drop = (f, left) => {
           const told = left.filter(([, why]) => timedOutOrCut(why));
-          const stops = early.judgeCalls(f, told.map(([unit]) => unit), (unit) => foundFor(f, unit));
+          const stops = early.judgeCalls(f, told.map(([unit]) => unit), (unit) => foundFor(f, unit), (unit) => cutFor(told.filter(([u]) => u === unit)));
           const kept = left.filter(([unit, why]) => !timedOutOrCut(why) || stops.has(unit)).map(([unit, why]) => [unit, why, stops.get(unit)]);
           // As in the first pass, a file that rules ran out of time on is named for what no search told of it.
           // A helper whose name is nowhere in the file is not called there, as for the files a pass asks about.
@@ -1533,7 +1558,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
         // The others semgrep stopped early in are read again as in the first pass, where request data could
         // reach a call to a helper in them.
         const chunk = rules.slice(i, i + RULES_PER_CALL);
-        const unitsIn = (f) => asked.filter(([e]) => e.base.languages.includes(LANG_OF_EXT[path.extname(f)]));
+        const unitsIn = (f) => asked.filter((u) => u[0].base.languages.includes(LANG_OF_EXT[path.extname(f)]) && !askedAgain.get(f)?.has(u));
         const read = (these) => {
           const { doc } = early.scan(these, chunk);
           if (doc) {
@@ -1541,16 +1566,18 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
             const isNew = early.isNew(found, [...redone.values()].flat().map(({ x }) => x));
             for (const f of these) redone.set(f, [...(redone.get(f) || []), ...hopResults((doc.results || []).filter((x) => x.path === f && isNew(x)), sinks)]);
           }
-          return these.filter((f) => !doc || cutIn(doc, f).length || lostIn(doc.errors).has(f));
+          for (const f of these) cut.set(f, stillCut(cut.get(f), doc, f));
         };
+        for (const f of [...cut.keys()].filter((f) => !unitsIn(f).length)) cut.delete(f);
         if (!cut.size) continue;
         early.lookForCalls([...cut.keys()], asked);
-        const reach = (f) => early.judgeCalls(f, unitsIn(f), (unit) => foundFor(f, unit), false).size > 0;
+        const reach = (f) => early.judgeCalls(f, unitsIn(f), (unit) => foundFor(f, unit), () => cut.get(f), false).size > 0;
         const again = [...cut.keys()].filter(reach);
-        const still = new Set(again.length ? read(again) : []);
-        for (const [f, at] of cut) {
-          if (again.includes(f) && (!still.has(f) || (reach(f) && !read([f]).length))) continue;
-          drop(f, unitsIn(f).map((unit) => [unit, { cut: at, late: early.late() }]));
+        if (again.length) read(again);
+        for (const f of cut.keys()) {
+          if (again.includes(f) && cut.get(f).size && reach(f)) read([f]);
+          const at = cut.get(f);
+          if (at.size) drop(f, unitsIn(f).map((unit) => [unit, { cut: [...at.keys()], at, late: early.late() }]));
         }
       }
       const once = hopResults(found, sinks);

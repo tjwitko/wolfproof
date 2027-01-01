@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { readJs } from "./js-functions.mjs";
-import { hasEscapedName, leftAt, linesHeld, nameless, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
+import { hasEscapedName, inCut, leftAt, linesHeld, nameless, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
 import { builtSteps, WARNING } from "./sast-lost.mjs";
 import { LANG_OF_EXT, loadRules, loadTaintRules, summaryRules } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
@@ -271,7 +271,10 @@ scanner("request data counts as present in the project wherever it was not looke
   assert.equal(inProject("python", { "run.py": run, "big.py": view }, { unsearched: ["big.py"] }), true, "in a file over the size limit");
   assert.equal(inProject("python", { "run.py": run, "big.py": "x = 1\n" }, { unsearched: ["big.py"] }), false, "a large file without the words");
   assert.equal(inProject("python", { "run.py": run, "view.py": "x = 1\nprint 'a' request.args['c'] ]]\n" }), true, "in a part semgrep could not parse");
-  assert.equal(inProject("python", { "run.py": run, "view.py": "# request.args\nprint 'a' x ]]\n" }), true, "or anywhere in such a file, as where the part is may not be exact");
+  assert.equal(inProject("python", { "run.py": run, "view.py": "'request.args'\nprint 'a' x ]]\n" }), true, "or anywhere in such a file, as where the part is may not be exact");
+  assert.equal(inProject("python", { "run.py": run, "view.py": "# request.args\nprint 'a' x ]]\n" }), false, "but in a comment");
+  assert.equal(inProject("python", { "run.py": run, "big.py": "# request.args\n" }, { unsearched: ["big.py"] }), false, "nor in one of a file over the size limit");
+  assert.equal(inProject("javascript", { "run.js": "x\n", "big.js": "s = `//${req.query.c}`;\n" }, { unsearched: ["big.js"] }), true, "what only looks like one counts");
   assert.equal(inProject("python", { "run.py": run, "view.py": "print 'a' x ]]\n" }), false, "one without the words");
   const part = [{ type: ["PartialParsing", [{ start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 9, offset: 8 } }]], level: "warn" }];
   const escaped = "x = \\u0061b;\n";
@@ -322,8 +325,96 @@ function leftOf(ask, text, f, held, base, said) {
   };
   return { helpers: of(true, results), direct: of(false, []) };
 }
+test("a call counts where a function that was not read could hold it", () => {
+  const functions = [{ start: 0, end: 100, from: 1, to: 10 }, { start: 20, end: 60, from: 2, to: 6 }, { start: 200, end: 300, from: 20, to: 30 }, { start: 400, end: 500, from: 40, to: 50 }];
+  const at = (start, end = start + 5) => ({ start, end });
+  const counts = (cut, calls, of = functions) => calls.filter(inCut(cut, of)).map((c) => c.start ?? "text");
+  const all = [at(10), at(30), at(70), at(150), at(250), at(450), {}];
+  const every = [10, 30, 70, 150, 250, 450, "text"];
+  assert.deepEqual(counts(new Map([["1:0", 5]]), all), [10, 30, 70, 150, "text"], "in it, in one inside it, and outside all functions");
+  assert.deepEqual(counts(new Map([["2:0", 22]]), all), [30, 150, "text"], "in the smaller of two");
+  assert.deepEqual(counts(new Map([["2:0", 22], ["9:0", 405]]), all), [30, 150, 450, "text"]);
+  assert.deepEqual(counts(new Map([["2:0", 22], ["1:0", null]]), all), every, "one whose name is not told");
+  assert.deepEqual(counts(new Map([["5:0", 150]]), all), every, "one that is not among the functions found");
+  assert.deepEqual(counts(new Map([["5:0", 100]]), all), every, "nor where one just ends");
+  assert.deepEqual(counts(null, all), every, "where it was left for another reason");
+  assert.deepEqual(counts(new Map([["1:0", 5]]), all, null), every, "where the functions are not known");
+  assert.deepEqual(counts(new Map([["3:0", 210]]), [at(195, 205), at(298, 305), at(98, 105), at(300), at(195, 200)]), [195, 298, 98, 300, 195], "over the edge of one that was read, or of the other");
+  assert.deepEqual(counts(new Map([["2:0", 22]]), [at(15, 25), at(55, 65), at(10, 20), at(60, 70)]), [15, 55], "over the edge of one inside another that was read");
+  // Those told by their line alone.
+  const lines = (cut, of = functions) => [1, 5, 10, 15, 20, 21, 30, 45].filter((line) => inCut(cut, of)({ line }));
+  assert.deepEqual(lines(new Map([["1:0", 5]])), [1, 5, 10, 15, 20, 30], "and on the line where one that was read starts or ends, another can stand");
+  assert.deepEqual([1, 2, 5, 6, 7, 10].filter((line) => inCut(new Map([["2:0", 22]]), functions)({ line })), [1, 2, 5, 6, 10], "on the first and last line of one inside another");
+  assert.deepEqual(lines(new Map([["3:0", 210]])), [1, 10, 15, 20, 21, 30]);
+  assert.deepEqual(lines(new Map([["1:0", null]])), [1, 5, 10, 15, 20, 21, 30, 45]);
+  assert.deepEqual(lines(new Map([["1:0", 5]]), null), [1, 5, 10, 15, 20, 21, 30, 45]);
+});
+
+/** The calls in `text`, a file of that name, that count as unread where the functions of the names in `cut` were not read. */
+const cutCalls = (name, text, cut, rules, how) =>
+  asked({ [name]: text }, (ask, { at }) => {
+    const f = at(name);
+    const held = ask.callsIn([f], rules.map(rule)).get(f);
+    const places = new Map(cut.map((c) => [c, Buffer.byteLength(text.slice(0, text.indexOf(c)))]));
+    const calls = held.calls.get(rules[0]) || [];
+    return ask.leftIn(f, { base: rules[0], follows: false, here: true, cut: places }, calls, []).stop.map((c) => c.line);
+  }, how);
+
+scanner("where a function ends is found in each language, and a word of a call in a comment is no call", () => {
+  for (const [name, id, text, one, two] of [
+    ["a.js", "javascript-command-injection", "const { exec } = require('child_process');\nclass A {\n  one(a) {\n    exec(a);\n  }\n  static async two(a) { exec(a); }\n}\n", [4], [6]],
+    ["a.ts", "javascript-command-injection", "import { exec } from 'child_process';\nconst one = (a: string) => { exec(a); };\nconst two = async function (a: string) { exec(a); };\n", [2], [3]],
+    ["a.py", "python-command-injection", "import os\n# \u00e9\u00e9\u00e9\nclass A:\n    def one(self, a):\n        os.system(a)\n    async def two(self, a) -> int:\n        os.system(a)\n", [5], [7]],
+    ["A.java", "java-command-injection", "class A {\n  void one(String a) throws Exception { Runtime.getRuntime().exec(a); }\n  @X public static <T> T two(String a) { Runtime.getRuntime().exec(a); return null; }\n}\n", [2], [3]],
+    ["A.cs", "csharp-command-injection", "class A {\n  void one(string a) { Process.Start(\"cmd.exe\", a); }\n  public static async Task<int> two(string a) { Process.Start(\"cmd.exe\", a); return 1; }\n}\n", [2], [3]],
+    ["a.kt", "kotlin-command-injection", "fun one(a: String) { Runtime.getRuntime().exec(a) }\nsuspend fun two(a: String): Process = Runtime.getRuntime().exec(a)\n", [1], [2]],
+    ["a.rs", "rust-command-injection", "fn one(a: String) { Command::new(\"sh\").arg(\"-c\").arg(a); }\nimpl S { pub async fn two(&self, a: String) -> i32 { Command::new(\"sh\").arg(\"-c\").arg(a); 1 } }\n", [1], [2]],
+    ["a.cpp", "c-command-injection", "void one(char *a) { system(a); }\nclass B { int two(char *a) const { return system(a); } };\n", [1], [2]],
+  ]) {
+    assert.deepEqual(cutCalls(name, text, ["one"], [id]), one, `${name}: the first`);
+    assert.deepEqual(cutCalls(name, text, ["two"], [id]), two, `${name}: the second`);
+  }
+  const broken = "void one(char *a) { b(a); }\n/* popen(a) as before */\nint x = = ;\n";
+  const c = (text) => cutCalls("a.c", text, ["one"], ["c-command-injection"]);
+  assert.deepEqual(c(broken), [], "in a comment near a part semgrep could not parse");
+  assert.deepEqual(c(broken.replace("x = = ;", "x = = popen(a);")), [3], "and in that part itself");
+  const inside = (name) => `void one(char *a) {\n  b(a);\n${name === "one" ? "  int x = = popen(a);\n" : ""}}\nvoid two(char *a) {\n  b(a);\n${name === "two" ? "  int x = = popen(a);\n" : ""}  c(a);\n}\n`;
+  assert.deepEqual(c(inside("one")), [3], "in such a part of the function that was not read");
+  assert.deepEqual(c(inside("two")), [], "and not in one of a function that was");
+  assert.deepEqual(c(broken.replace("/* popen(a) as before */", "s = \"/*\"; popen(a); s = \"*/\";")), [2], "what only looks like one");
+});
+
+test("where the functions of a file could not be searched for, each call in it counts", () => {
+  const text = "def one(a):\n    os.system(a)\ndef two(a):\n    os.system(a)\n";
+  const from = (errors, scanned = ["a.py"]) => {
+    const scan = (these, rules) => ({ doc: { errors, paths: { scanned }, results: rules.flatMap((r) => (r.id.startsWith("functions-") ? [[0, 29], [29, 58]] : r.message === "sink" ? [[25, 26], [54, 55]] : []).map(([a, b]) => ({ check_id: `tmp.${r.id}`, path: "a.py", start: { line: a > 28 ? 4 : 2, offset: a }, end: { offset: b }, extra: {} }))) } });
+    const ask = unreadIn({ taint, files: ["a.py"], textOf: () => text, scriptOf: () => null, scan });
+    const base = "python-command-injection";
+    const held = ask.callsIn(["a.py"], [rule(base)]).get("a.py");
+    return { told: held.told.has(base), lines: ask.leftIn("a.py", { base, follows: false, here: true, cut: new Map([["1:4", 4]]) }, held.calls.get(base), []).stop.map((c) => c.line) };
+  };
+  const error = (type, rule_id) => ({ type, rule_id, path: "a.py", level: "warn" });
+  assert.deepEqual(from([]), { told: true, lines: [2] });
+  assert.deepEqual(from([error("Timeout", "tmp.functions-python")]), { told: true, lines: [2, 4] }, "and the calls themselves are still told");
+  assert.deepEqual(from([error("Too many matches", "tmp.functions-python")]), { told: true, lines: [2, 4] });
+  assert.deepEqual(from([error("Stack overflow", "tmp.functions-python")]), { told: false, lines: [2, 4] });
+  assert.deepEqual(from([], []), { told: false, lines: [2, 4] });
+});
+
 const REQ = { "view.js": "app.get('/', (req, res) => { go(req.query.c); });\n" };
 const EXEC = "const { exec } = require('child_process');\n";
+
+scanner("a format written as several strings in C is no value that varies", () => {
+  const text = (format) => `#include <stdio.h>\nvoid one(char *a, int b) {\n  fprintf(stderr, ${format});\n  c(a);\n}\n`;
+  const said = (format, name = "a.c") => cutCalls(name, text(format), ["one"], ["c-format-string"]);
+  for (const name of ["a.c", "a.cpp"]) {
+    assert.deepEqual(said('"at %s, "\n    "then \\"%s\\" (and more) "\n  "b.\\n", a, a', name), [], name);
+    assert.deepEqual(said('"at %s, "\n    "then more, and more"', name), [], "where nothing comes after it");
+    assert.deepEqual(said('"at %s, "\n    "then " AND_MORE', name), [3], "a name after them, which can stand for more than a string");
+    assert.deepEqual(said('b ? "at %s, " "then" : a, a', name), [3]);
+    assert.deepEqual(said("a", name), [3]);
+  }
+});
 
 scanner("a call is open unless all its value is made of was reported, in any of the functions around it", () => {
   const cases = [
