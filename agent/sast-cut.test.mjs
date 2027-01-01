@@ -243,3 +243,13 @@ scanner("in a file semgrep could not parse all of, the line where a helper is de
   const cut = scan({ "view.c": CGI, "a.c": body("reads(p, 1, 0)") }, [["two"]]);
   assert.match(cut.unread, /through reads \(a\.c:8\), in the call on line 17\b/, "and a call of it is one");
 });
+
+scanner("in a minified file all calls count where a function in it was cut, as where its functions end is not looked for", () => {
+  const many = (n) => Array.from({ length: n }, (_, i) => `function f${i}(a){return a+"${"x".repeat(20)}"}`).join("");
+  const files = (n, call) => js(`${many(n)}\nfunction other(a) {\n  ${call}\n}\n\nfunction long(a) {\n  return a;\n}\n\n`);
+  assert.match(scan(files(300, "exec(a + last);"), [["long"]]).unread, /run\.js was not fully checked .*command injection .*in the call on line 6\./);
+  assert.equal(scan(files(3, "exec(a + last);"), [["long"]]).unread, "", "and where it is looked for, not one in a function that was read");
+  assert.equal(scan(files(300, "return last;"), [["long"]]).unread, "", "nor is a file named that has no such call");
+  const inside = scan(js(`${many(300)}\nfunction long(a) {\n  exec(a + last);\n}\n\n`), [["long"]]);
+  assert.match(inside.unread, /run\.js was not fully checked .*command injection .*in the call on line 6\./, "in the function itself");
+});

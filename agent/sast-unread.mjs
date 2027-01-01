@@ -66,10 +66,34 @@ const FUNCTIONS = {
   c: C_FUNCTIONS,
   cpp: C_FUNCTIONS,
 };
-const FUNCTION_RULE = "functions-";
-// What goes wrong for one rule in a file, and says nothing of the others.
-const RULE_ALONE = new Set(["Timeout", "Too many matches"]);
-const functionRule = (lang) => ({ id: `${FUNCTION_RULE}${lang}`, languages: [lang], severity: "INFO", message: "function", "pattern-either": FUNCTIONS[lang].map((pattern) => ({ pattern })) });
+// Semgrep takes out every line of each function it finds, so a function costs it the length of its lines. In a
+// minified file those are most of the file for each, and the search takes minutes: 50 s for 170 MB in all. Where
+// functions end is not looked for in such a file, and then all of it counts.
+const MOST_IN_FUNCTIONS = 2_000_000;
+const FUNCTION_WORD = { python: "def", ruby: "def", javascript: "function", typescript: "function", php: "function", go: "func", kotlin: "fun", rust: "fn" };
+
+/** Whether the lines of the functions in `text`, each with all of its own, are more than `most` characters together. It is an estimate. */
+export function muchInFunctions(text, lang, most = MOST_IN_FUNCTIONS) {
+  const lines = (from, to) => {
+    const end = text.indexOf("\n", to);
+    return (end < 0 ? text.length : end) - (from ? text.lastIndexOf("\n", from - 1) + 1 : 0);
+  };
+  const word = FUNCTION_WORD[lang] && `(?<!\\w)${FUNCTION_WORD[lang]}(?!\\w)`;
+  const ends = lang === "python" || lang === "ruby" ? "" : `[^{}]{0,2000}\\{${/script$/.test(lang) ? "|=>\\s*\\{?" : ""}|[{}]`;
+  const open = [];
+  let sum = 0;
+  for (const m of text.matchAll(word ? new RegExp(word + ends, "g") : /\)[^(){};]{0,500}\{|[{}]/g)) {
+    if (m[0] === "{") open.push(null);
+    else if (m[0] === "}") {
+      const from = open.pop();
+      if (from != null) sum += lines(from, m.index);
+    } else if (m[0].endsWith("{")) open.push(m.index);
+    else sum += lines(m.index, m.index);
+    if (sum > most) return true;
+  }
+  return sum + open.reduce((all, from) => all + (from == null ? 0 : lines(from, text.length)), 0) > most;
+}
+const functionRule = (lang) => ({ id: `functions-${lang}`, languages: [lang], severity: "INFO", message: "function", "pattern-either": FUNCTIONS[lang].map((pattern) => ({ pattern })) });
 
 /**
  * Whether a call could be in a function semgrep stopped early in. `cut` has where the names of those stand, as cutAt
@@ -518,6 +542,24 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
   }
 
   /**
+   * Finds where the functions of `these` start and end, once for each, in a search of its own: what goes wrong in it
+   * says nothing of the calls.
+   */
+  function placeFunctions(these) {
+    const unplaced = [];
+    for (const f of these.filter((x) => !functions.has(x))) {
+      if (!FUNCTIONS[LANG_OF_EXT[path.extname(f)]] || textOf(f) == null || muchInFunctions(textOf(f), LANG_OF_EXT[path.extname(f)])) functions.set(f, null);
+      else unplaced.push(f);
+    }
+    if (!unplaced.length) return;
+    const { doc } = searchFor(unplaced, [...new Set(unplaced.map((f) => LANG_OF_EXT[path.extname(f)]))].map(functionRule));
+    for (const f of unplaced) {
+      const through = doc?.paths?.scanned?.includes(f) && !(doc.errors || []).some((e) => (!e.path || e.path === f) && !readInPart(e));
+      functions.set(f, through ? (doc.results || []).filter((x) => x.path === f).map((x) => ({ start: x.start.offset, end: x.end.offset, from: x.start.line, to: x.end.line })) : null);
+    }
+  }
+
+  /**
    * The calls each of `rules` takes for dangerous in each of `these` files, and which of the rules has request
    * data in the file itself: Map of file to { calls: Map of id to [{ start, end, line }], sources: Set of id,
    * told: Set of id }. A call with no start is one the text could hold where Semgrep did not read it. `told` are
@@ -529,15 +571,8 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     const out = new Map(these.map((f) => [f, { calls: new Map(), sources: new Set(), told: new Set() }]));
     const { rules: searches, meaning } = searchRules(rules, sourcesOf);
     const given = these.filter((f) => !tooSlow(f));
-    const unplaced = given.filter((f) => !functions.has(f));
-    const places = [...new Set(unplaced.map((f) => LANG_OF_EXT[path.extname(f)]))].filter((l) => FUNCTIONS[l]).map(functionRule);
-    const r = given.length ? searchFor(given, [...searches, ...places]) : {};
-    const ofFunctions = (x) => idOf({ check_id: x.check_id ?? x.rule_id ?? "" }).startsWith(FUNCTION_RULE);
-    const doc = r.doc && { ...r.doc, results: (r.doc.results || []).filter((x) => !ofFunctions(x)), errors: (r.doc.errors || []).filter((e) => !(ofFunctions(e) && RULE_ALONE.has([e.type].flat()[0]))) };
-    for (const f of unplaced) {
-      const through = r.doc?.paths?.scanned?.includes(f) && !(r.doc.errors || []).some((e) => (!e.path || e.path === f) && !readInPart(e));
-      functions.set(f, through ? (r.doc.results || []).filter((x) => x.path === f && ofFunctions(x)).map((x) => ({ start: x.start.offset, end: x.end.offset, from: x.start.line, to: x.end.line })) : null);
-    }
+    const { doc } = given.length ? searchFor(given, searches) : {};
+    placeFunctions(given.filter((f) => !tooSlow(f)).filter((f) => !doc || (doc.errors || []).some((e) => !e.path || e.path === f) || doc.results?.some((x) => x.path === f && meaning.get(idOf(x))?.kind === "sink")));
     const note = (f, id, call) => {
       const { kind, ids } = meaning.get(id);
       const of = out.get(f);

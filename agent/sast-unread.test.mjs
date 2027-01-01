@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { readJs } from "./js-functions.mjs";
-import { cParameters, definitions, hasEscapedName, inCut, leftAt, linesHeld, nameless, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
+import { cParameters, definitions, hasEscapedName, inCut, leftAt, linesHeld, muchInFunctions, nameless, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
 import { builtSteps, WARNING } from "./sast-lost.mjs";
 import { LANG_OF_EXT, loadRules, loadTaintRules, summaryRules } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
@@ -494,10 +494,39 @@ scanner("where a function ends is found in each language, and a word of a call i
   assert.deepEqual(c(broken.replace("/* popen(a) as before */", "s = \"/*\"; popen(a); s = \"*/\";")), [2], "what only looks like one");
 });
 
+test("how much text is in functions is told by the lines of each, whatever the length of one line", () => {
+  const filled = (code, length) => code.replace("@", "x".repeat(Math.max(0, length - code.length)));
+  const rows = (n, per, length, code) => `${Array.from({ length: per }, () => filled(code, Math.floor(length / per))).join("")}\n`.repeat(n);
+  const FORMS = {
+    javascript: ['function f(a){return "@"}', 'f=function(a){return "@"};', 'f=(a)=>{return "@"};', 'f=a=>"@";'],
+    typescript: ['function f(a:T){return "@"}', 'f=a=>"@";'],
+    php: ['function f($a){return "@";}'], go: ['func f(a T) R {return "@"};'], kotlin: ['fun f(a: T) {g("@")};'], rust: ['fn f(a: T) -> R {g("@")}'],
+    c: ['int f(int a){g("@");}'], cpp: ['int f(int a) const {g("@");}'], java: ['int f(int a) throws X {g("@");}'], csharp: ['int f<T>(int a) where T : X {g("@");}'],
+    python: ['def f(a): g("@");'], ruby: ['def f(a) g("@") end;'],
+  };
+  for (const [lang, forms] of Object.entries(FORMS)) {
+    for (const code of forms) {
+      assert.equal(muchInFunctions(rows(200, 60, 4900, code), lang), true, `${lang}, many on each of many lines: ${code}`);
+      assert.equal(muchInFunctions(rows(1, 100, 100_000, code), lang), true, `${lang}, many on one line: ${code}`);
+      assert.equal(muchInFunctions(rows(3000, 1, 200, code), lang), false, `${lang}, one on each line: ${code}`);
+      // A line of data is not in a function, however long it is, and is in no more than the one it stands in.
+      const data = `x = "${"y".repeat(1_500_000)}";\n`;
+      assert.equal(muchInFunctions(data + rows(3000, 1, 100, code), lang), false, `${lang}, with data: ${code}`);
+    }
+  }
+  const data = `static const int t[] = {${"{1,2},".repeat(300_000)}};\n`;
+  assert.equal(muchInFunctions(`${data}int f(int a)\n{\n  return t[a];\n}\n`, "c"), false);
+  // Each function around another has its lines as well, and one that does not end has all that follows.
+  const nested = (n) => `${"function f(){\n".repeat(n)}${"x;\n".repeat(200_000)}${"}\n".repeat(n)}`;
+  assert.equal(muchInFunctions(nested(2), "javascript"), false);
+  assert.equal(muchInFunctions(nested(5), "javascript"), true);
+  assert.equal(muchInFunctions(nested(5).replaceAll("}", ""), "javascript"), true);
+});
+
 test("where the functions of a file could not be searched for, each call in it counts", () => {
   const text = "def one(a):\n    os.system(a)\ndef two(a):\n    os.system(a)\n";
   const from = (errors, scanned = ["a.py"]) => {
-    const scan = (these, rules) => ({ doc: { errors, paths: { scanned }, results: rules.flatMap((r) => (r.id.startsWith("functions-") ? [[0, 29], [29, 58]] : r.message === "sink" ? [[25, 26], [54, 55]] : []).map(([a, b]) => ({ check_id: `tmp.${r.id}`, path: "a.py", start: { line: a > 28 ? 4 : 2, offset: a }, end: { offset: b }, extra: {} }))) } });
+    const scan = (these, rules) => ({ doc: { errors: rules.some((r) => r.id.startsWith("functions-")) ? errors : [], paths: { scanned: rules.some((r) => r.id.startsWith("functions-")) ? scanned : these }, results: rules.flatMap((r) => (r.id.startsWith("functions-") ? [[0, 29], [29, 58]] : r.message === "sink" ? [[25, 26], [54, 55]] : []).map(([a, b]) => ({ check_id: `tmp.${r.id}`, path: "a.py", start: { line: a > 28 ? 4 : 2, offset: a }, end: { offset: b }, extra: {} }))) } });
     const ask = unreadIn({ taint, files: ["a.py"], textOf: () => text, scriptOf: () => null, scan });
     const base = "python-command-injection";
     const held = ask.callsIn(["a.py"], [rule(base)]).get("a.py");
@@ -505,10 +534,25 @@ test("where the functions of a file could not be searched for, each call in it c
   };
   const error = (type, rule_id) => ({ type, rule_id, path: "a.py", level: "warn" });
   assert.deepEqual(from([]), { told: true, lines: [2] });
-  assert.deepEqual(from([error("Timeout", "tmp.functions-python")]), { told: true, lines: [2, 4] }, "and the calls themselves are still told");
-  assert.deepEqual(from([error("Too many matches", "tmp.functions-python")]), { told: true, lines: [2, 4] });
-  assert.deepEqual(from([error("Stack overflow", "tmp.functions-python")]), { told: false, lines: [2, 4] });
-  assert.deepEqual(from([], []), { told: false, lines: [2, 4] });
+  for (const type of ["Timeout", "Too many matches", "Stack overflow"]) assert.deepEqual(from([error(type, "tmp.functions-python")]), { told: true, lines: [2, 4] }, `${type}, and the calls themselves are still told`);
+  assert.deepEqual(from([], []), { told: true, lines: [2, 4] });
+});
+
+test("where functions end is not searched for in a file that is much text in functions, nor in one with no call", () => {
+  const asked = (texts, results = (rules, f) => rules.filter((r) => r.message === "sink").map((r) => ({ check_id: `tmp.${r.id}`, path: f, start: { line: 1, offset: 0 }, end: { offset: 1 }, extra: {} }))) => {
+    const placed = [];
+    const scan = (these, rules) => {
+      if (rules.some((r) => r.id.startsWith("functions-"))) placed.push(...these);
+      return { doc: { errors: [], paths: { scanned: these }, results: these.flatMap((f) => results(rules, f)) } };
+    };
+    const files = Object.keys(texts);
+    const ask = unreadIn({ taint, files, textOf: (f) => texts[f], scriptOf: () => null, scan });
+    for (let i = 0; i < 2; i++) ask.callsIn(files, [rule("python-command-injection")]);
+    return placed;
+  };
+  const much = `${"def f(): g()\n".replace("\n", ` # ${"x".repeat(200_000)}\n`)}`.repeat(11);
+  assert.deepEqual(asked({ "a.py": "f()\n", "b.py": much, "c.py": null }), ["a.py"], "once, and for that one alone");
+  assert.deepEqual(asked({ "a.py": "f()\n" }, () => []), [], "no call");
 });
 
 const REQ = { "view.js": "app.get('/', (req, res) => { go(req.query.c); });\n" };
@@ -683,12 +727,17 @@ test("a file semgrep ran out of time on under more than one search is told by it
   // `late` are the searches that run out of time on slow.js, by their place in the call.
   const asking = (late, type = "Timeout") => {
     const given = [];
+    const placed = [];
     const scan = (these, searches) => {
+      if (searches[0].id.startsWith("functions-")) {
+        placed.push(...these.map((f) => path.basename(f)));
+        return { doc: { results: [], errors: [], paths: { scanned: these } } };
+      }
       given.push(these.map((f) => path.basename(f)).join("+"));
       const errors = these.includes(slow) ? late.filter((i) => searches[i]).map((i) => ({ level: "warn", type, path: slow, message: "x", rule_id: `tmp.x.${searches[i].id}` })) : [];
       return { doc: { results: [], errors, paths: { scanned: these } } };
     };
-    return { given, ask: unreadIn({ taint, files: [slow, other], textOf: (f) => texts[f], scriptOf: () => null, scan }) };
+    return { given, placed, ask: unreadIn({ taint, files: [slow, other], textOf: (f) => texts[f], scriptOf: () => null, scan }) };
   };
   const twice = asking([1, 2]);
   const first = twice.ask.callsIn([slow, other], inJs);
@@ -699,6 +748,7 @@ test("a file semgrep ran out of time on under more than one search is told by it
   assert.ok(again.get(slow).sources.has("javascript-code-injection"));
   assert.equal(again.get(slow).told.size, 0, "no rule is left out of the second look at it");
   assert.ok(again.get(other).told.size > 0);
+  assert.deepEqual(twice.placed, [], "nor is it searched for where its functions end");
   // Nor is it given where request data is looked for in the project.
   assert.deepEqual(twice.ask.inProject("javascript-code-injection"), { file: slow, names: ["req", "query"], more: 0 });
   assert.deepEqual(twice.given.slice(2), ["other.js"]);
@@ -708,6 +758,7 @@ test("a file semgrep ran out of time on under more than one search is told by it
   const once = asking([1]);
   for (let i = 0; i < 3; i++) once.ask.callsIn([slow, other], inJs);
   assert.deepEqual(once.given, Array(3).fill("slow.js+other.js"));
+  assert.deepEqual(once.placed, ["slow.js"], "where the functions of that one end is asked once");
   // Another error says nothing of the time the next search takes.
   const many = asking([1, 2], "Too many matches");
   for (let i = 0; i < 2; i++) many.ask.callsIn([slow, other], inJs);
@@ -748,6 +799,7 @@ test("which searches run out of time first, or together, changes nothing of what
   const said = (late) => {
     let n = 0;
     const scan = (these, searches) => {
+      if (searches[0].id.startsWith("functions-")) return { doc: { results: [], errors: [], paths: { scanned: these } } };
       const now = late[n++] || [];
       return { doc: { results: [], errors: searches.filter((s) => now.includes(lists.indexOf(JSON.stringify(s["pattern-either"])))).map((s) => ({ level: "warn", type: "Timeout", path: f, message: "x", rule_id: s.id })), paths: { scanned: these } } };
     };

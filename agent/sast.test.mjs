@@ -839,6 +839,11 @@ if (/- id: search-\\d/.test(configText)) {
   process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: found.filter((x) => !late.some((e) => e.path === x.path)), errors: late, paths: { scanned: files.filter((f, i) => !texts[i].includes("SEARCH_SKIPS")) }, time: { fixpoint_timeouts: [] } }));
   process.exit(0);
 }
+// And where its functions end, which is said of none of them: then a call in it counts wherever it stands.
+if (/- id: functions-/.test(configText)) {
+  process.stdout.write(JSON.stringify({ version: "0.0.0-stand-in", results: [], errors: [], paths: { scanned: files }, time: { fixpoint_timeouts: [] } }));
+  process.exit(0);
+}
 fs.appendFileSync(process.env.FAKE_SEMGREP_LOG, (hop ? "hop " : "") + files.length + "\\n");
 // As semgrep does with a target it will not scan: the whole call fails, naming the first such file.
 // REFUSED_HOP is refused in a helper pass only.
