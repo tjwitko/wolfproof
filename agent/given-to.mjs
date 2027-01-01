@@ -531,24 +531,39 @@ export function givenTo(name, list, lang) {
       if (isWord(q)) return READS.has(list[q].v) && !["else", "do", "then"].includes(list[q].v);
       return v(q) != null && !["{", "}", ";", ")", ":", "=>", "->", "&&", "||", "?"].includes(v(q)) && (v(q) !== "," || inBrackets(from));
     };
-    // Along what is written after what ends at `j`: `.x`, `["x"]`, `.set("x", other)`.
+    // Along what is written after what ends at `j`: `.x`, `["x"]`, `.set("x", other)`. -1 where that is not known here.
     const along = (from, j) => {
       for (const start = j; ; ) {
         const a = on(j);
         const beside = a === j + 1 || is.js || is.ends === "never";
-        if (ACCESS.has(v(a)) && isWord(on(a))) j = on(a);
-        else if (v(a) === "[" && beside) j = list[a].other;
-        else if (v(a) === "(" && beside) {
+        if (ACCESS.has(v(a))) {
+          // `.x`, `.#x`, `.@x`, and Rust's `.0`; `?.[0]`, `?.(b)` and Go's `.(T)`; PHP's `->{"x"}`.
+          const x = on(a);
+          if (isWord(x) || list[x]?.k === "number") j = x;
+          else if (["#", "@"].includes(v(x)) && isWord(x + 1)) j = x + 1;
+          else if (v(x) === "{" || (v(x) === "(" && lang === "go")) j = list[x].other;
+          else if (v(x) === "(" || v(x) === "[") j = a;
+          else return -1;
+        } else if (v(a) === "[" && beside) j = list[a].other;
+        else if (v(a) === "{" && lang === "cpp" && (j === start || v(j) === "]")) {
+          // `std::string name{other}`, `char name[9]{other}`
+          out.push(list.slice(a + 1, list[a].other));
+          j = list[a].other;
+        } else if (v(a) === "{" && lang === "php" && name.startsWith("$")) {
+          // `$name{0}`, as `$name[0]` could be written before PHP 8.
+          j = list[a].other;
+        } else if (v(a) === "(" && beside) {
           // A method may put what it is given in the object. Where its result is read, a setter does, and `concat`.
           if (j > start && ((!READERS.has(list[j].v) && !isRead(from)) || /^(?:set(?![a-z])|concat$)/.test(list[j].v))) out.push(list.slice(a + 1, list[a].other));
           // `std::string name(other)`
           if (j === start && lang === "cpp") out.push(list.slice(a + 1, list[a].other));
           j = list[a].other;
-        } else if (["!!", "++", "--"].includes(v(a)) || (v(a) === "!" && a === j + 1 && is.js)) j = a;
+        } else if (["!!", "++", "--"].includes(v(a)) || (a === j + 1 && ((v(a) === "!" && (is.js || lang === "csharp")) || (v(a) === "?" && v(a + 1) === "[" && lang === "csharp")))) j = a;
         else return j;
       }
     };
     const j = along(i, i);
+    if (j < 0) return null;
 
     // Given by `=` and the like: the name, or what is around it: `[a, [name]] = b`, `({ a: { b: name } } = c)`,
     // `list($a, $name) = $b`, `(name as T).x = b`.
@@ -564,7 +579,15 @@ export function givenTo(name, list, lang) {
       // An index is read.
       if (o < 0 || (v(o) === "[" && operand(back(o)))) break;
       const close = list[o].other;
-      op = givesTo(v(o) === "(" && !operand(back(o)) ? along(o, close) : close, list[o].within);
+      // C++'s `auto& [a, name](b)`. Without the `auto` it is what a function takes from around it.
+      const [from, to] = [["&", "&&"].includes(v(back(o))) ? back(back(o)) : back(o), on(close)];
+      if (lang === "cpp" && isWord(from, "auto") && (v(to) === "(" || v(to) === "{")) {
+        out.push(list.slice(to + 1, list[to].other));
+        given = true;
+      }
+      const last = v(o) === "(" && !operand(back(o)) ? along(o, close) : close;
+      if (last < 0) return null;
+      op = givesTo(last, list[o].within);
     }
     if (given) continue;
 

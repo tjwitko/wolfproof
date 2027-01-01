@@ -7,6 +7,10 @@ import { leftAt } from "./sast-unread.mjs";
 // follows, so the answer may not be that nothing else is given to it. Without a value it is the name itself.
 const GIVES = {
   javascript: [
+    ["cmd.#x = other;"],
+    ["cmd.a.#x = other;"],
+    ["cmd.#x.y = other;"],
+    ["cmd.#x[0] = other;"],
     ["cmd = other;"],
     ["cmd.x = other; exec(cmd.x);", "cmd.x"],
     ["cmd.x = other;"],
@@ -122,6 +126,10 @@ const GIVES = {
     ["cmd.a.b = other\nos.system(cmd.a.b)", "cmd.a.b"],
   ],
   php: [
+    ["$cmd->{'x'} = $other;"],
+    ["$cmd{0} = $other;"],
+    ["$cmd->x{0} = $other;"],
+    ["$cmd->{$a} = $other;"],
     ["$cmd = $other;"],
     ["$cmd->x = $other; system($cmd->x);", "$cmd->x"],
     ["$cmd->x = $other;"],
@@ -271,6 +279,7 @@ const GIVES = {
     ["this.z = other; cmd = this.z;"],
   ],
   csharp: [
+    ["cmd.@x = other;"],
     ["cmd = other;"],
     ["cmd.X = other; Process.Start(\"sh\", cmd.X);", "cmd.X"],
     ["cmd.X = other;"],
@@ -304,6 +313,7 @@ const GIVES = {
     ["cmd = x == null\n ? \"a\"\n : other;"],
   ],
   kotlin: [
+    ["cmd.`x` = other"],
     ["cmd = other"],
     ["cmd.x = other\nRuntime.getRuntime().exec(cmd.x)", "cmd.x"],
     ["cmd.x = other"],
@@ -334,6 +344,11 @@ const GIVES = {
     ["cmd = \"a\" + // it's\n other"],
   ],
   rust: [
+    ["cmd.0 = other;"],
+    ["cmd.0.x = other;"],
+    ["cmd.0[0] = other;"],
+    ["cmd.0.1 = other;"],
+    ["cmd.x.0 = other;"],
     ["cmd = other;"],
     ["cmd.x = other; Command::new(\"sh\").arg(\"-c\").arg(cmd.x).output();", "cmd.x"],
     ["cmd = x\n + other;"],
@@ -394,6 +409,50 @@ test("a name that anything else is given to, in a way semgrep follows, is never 
     const own = lang === "php" ? "$cmd" : "cmd";
     for (const [source, value = own, name = own] of forms) assert.notEqual(leftAt(value, new Set([name]), source, lang), "none", `${lang}: ${source}`);
   }
+});
+
+test("a name with something after it that is not known here cannot be told", () => {
+  const given = (lang, source) => givenTo("cmd", wordsOf(source, lang), lang)?.map((l) => l.map((t) => t.v).join(" ")) ?? null;
+  for (const [lang, source, is] of [
+    ["cpp", "cmd.*p = a;", null],
+    ["cpp", "cmd->*p = a;", null],
+    ["cpp", "(cmd).*p = a;", null],
+    ["cpp", "std::string cmd{a};", ["a"]],
+    ["cpp", "char cmd[9]{a};", ["a"]],
+    ["cpp", "char cmd[9][9]{a};", ["a"]],
+    ["cpp", "auto [cmd, x](a);", ["a"]],
+    ["cpp", "const auto& [x, cmd]{a};", ["a"]],
+    ["cpp", "auto&& [cmd](a);", ["a"]],
+    ["cpp", "auto [cmd] = a;", ["a"]],
+    ["cpp", "x = [cmd](T a) { b; };", []],
+    ["cpp", "f(&[cmd](T a) { b; });", []],
+    ["cpp", "auto [cmd, x]; (a);", []],
+    ["java", "x = [cmd](a);", []],
+    ["javascript", "auto[cmd](a);", []],
+    ["csharp", "cmd!.X = a;", ["a"]],
+    ["csharp", "cmd.X! = a;", ["a"]],
+    ["csharp", "cmd![0] = a;", ["a"]],
+    ["csharp", "cmd?[0] = a;", ["a"]],
+    ["csharp", "x = cmd != a;", []],
+    ["csharp", "x = cmd ? [a] : b;", []],
+    ["csharp", "x = cmd?[0];", []],
+    ["java", "x = cmd {a}", []],
+    ["cpp", "x = cmd.y {a}", []],
+    ["java", "cmd.<T>f(a);", null],
+    ["csharp", "cmd.@(a);", null],
+    ["csharp", "b.@x = cmd.@y;", []],
+    ["javascript", "b = cmd.#y; c", []],
+    ["javascript", "b = cmd?.[0]; c", []],
+    ["javascript", "b = cmd?.(c); d", []],
+    ["javascript", "cmd?.[0].y(a); c", ["a"]],
+    ["go", "b := cmd.(T)", []],
+    ["go", "cmd.(*T).x = a", ["a"]],
+    ["rust", "let b = cmd.0.y();", []],
+    ["php", "$b = cmd->{'x'};", []],
+    ["php", "class A extends cmd { const B = 1; } $x = 2;", []],
+  ])
+    assert.deepEqual(given(lang, source), is, `${lang}: ${source}`);
+  assert.deepEqual(givenTo("$cmd", wordsOf("class A extends $cmd { } x = a;", "javascript"), "javascript"), []);
 });
 
 test("a value can start, or go on, after a line break, a blank line or a comment line", () => {
@@ -460,6 +519,9 @@ test("a value with nothing in it, or that stops at a sign, cannot be told", () =
     ["go", "cmd <- ;"],
   ])
     assert.equal(givenTo("cmd", wordsOf(source, lang), lang), null, `${lang}: ${source}`);
+  // Nor can a call that was reported for no name.
+  assert.equal(leftAt('"a"', new Set(), 'exec("a");'), "open");
+  assert.equal(leftAt('"a"', new Set(["cmd"]), 'exec("a");'), "none");
 });
 
 test("what a function gives back is asked about where the function is itself a value", () => {
@@ -625,6 +687,13 @@ test("each language's strings, comments and signs are read as it writes them", (
     ["csharp", "a # b", "a # b"],
     ["python", "a // b", "a // b"],
     ["python", "f(a, *b) # /* c\nd", "f ( a , * b ) / d"],
+    ["php", "use A\\B;\nc", "use A \\ B ; / c"],
+    ["kotlin", "/* a */ b /* c */ d", "b d"],
+    ["csharp", "a is B ?>c", "a is B ? > c"],
+    ["ruby", "x __END__\nc", "x __END__ / c"],
+    ["ruby", "x =begin\n a\nend", "x = begin / a / end"],
+    ["python", 'R"a" + b', '"" + b'],
+    ["javascript", "constructor + toString", "constructor + toString"],
   ])
     assert.equal(reads(lang, source), read, `${lang}: ${source}`);
 });
@@ -659,6 +728,36 @@ test("a value put in a name by a sign, by its declaration, or by the statement a
     ["kotlin", "cmd = a\nelse b", null],
     ["ruby", "cmd << if a\n b\nend", null],
     ["ruby", "x = 1\ncmd.fill a\nb", null],
+    // What one language does is not what another does.
+    ["python", "cmd = a if b\\\n else c", ["a if b else c"]],
+    ["python", "cmd = f(a)\nelse_ = b", ["f ( a )"]],
+    ["python", "if x:\n cmd = a\nelse:\n b", ["a"]],
+    ["typescript", "switch (a) { case cmd[0]:\n b = c }", []],
+    ["go", "cmd = a\ndo(b)", ["a"]],
+    ["go", "cmd = do", ["do"]],
+    ["python", "cmd\n[x].fill(a)", []],
+    ["python", "cmd\n(x).fill(a)", []],
+    ["cpp", "n = cmd.find(a); b", []],
+    ["javascript", "cmd! = a; b", ["a"]],
+    ["typescript", "cmd!.x = a; b", ["a"]],
+    ["csharp", "async T cmd() { }", []],
+    // What stands beside or after it is another's.
+    ["ruby", "for cmd in a; b; end", ["a"]],
+    ["typescript", "(cmd: T) => 1; x = a", []],
+    ["javascript", "f(cmd, x = a)", []],
+    ["javascript", "x = [cmd, y]; z = a", []],
+    ["python", "f(cmd, x=a)", []],
+    ["javascript", "[cmd, x] = a; b", ["a"]],
+    ["java", "f(a, cmd); x = b;", []],
+    ["java", "int cmd, x = a;", []],
+    ["javascript", "let cmd, x = a;", []],
+    ["javascript", "const { cmd } = a; b", ["a"]],
+    ["typescript", "function f(cmd: T) { } x = a; b", []],
+    ["java", "x = a >> cmd; b", []],
+    ["javascript", "if (cmd in a) b", []],
+    ["javascript", "if (x in cmd) y = a", []],
+    ["javascript", "const { cmd, x } = a.b; c", ["a . b"]],
+    ["javascript", "f(x, { cmd }); for (const y of a) b", []],
   ])
     assert.deepEqual(given(lang, source), is, `${lang}: ${source}`);
   // What it stands in is only looked for so far.
@@ -668,4 +767,6 @@ test("a value put in a name by a sign, by its declaration, or by the statement a
   assert.deepEqual(given("python", "x[1]\ncmd.fill(a)\nb"), ["a"]);
   assert.deepEqual(given("python", "return cmd.fill(a)"), []);
   assert.deepEqual(given("python", "x = f(1,\ncmd.fill(a))\nb"), []);
+  // An end without its start.
+  for (const end of [")", "]", "}"]) assert.equal(wordsOf(`cmd ${end}`, "java"), null, end);
 });
