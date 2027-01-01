@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { readJs } from "./js-functions.mjs";
-import { hasEscapedName, inCut, leftAt, linesHeld, nameless, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
+import { cParameters, definitions, hasEscapedName, inCut, leftAt, linesHeld, nameless, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
 import { builtSteps, WARNING } from "./sast-lost.mjs";
 import { LANG_OF_EXT, loadRules, loadTaintRules, summaryRules } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
@@ -348,6 +348,116 @@ test("a call counts where a function that was not read could hold it", () => {
   assert.deepEqual(lines(new Map([["3:0", 210]])), [1, 10, 15, 20, 21, 30]);
   assert.deepEqual(lines(new Map([["1:0", null]])), [1, 5, 10, 15, 20, 21, 30, 45]);
   assert.deepEqual(lines(new Map([["1:0", 5]]), null), [1, 5, 10, 15, 20, 21, 30, 45]);
+});
+
+test("a name where a function is defined is no call of it, and every other place with that name is", () => {
+  const WORD = {
+    python: [["def f(x):", "async def f(x):", "@a\ndef f(x):"], ["f(x)", "x = f(x)", "def g(a=f(x)):", "# def\nf(x)", "undef f(x)", "a.def f(x)", "def g(): f(x)"]],
+    ruby: [["def f(x)", "def self.f(x)"], ["f(x)", "def g() f(x) end", "self.f(x)", "# def\nf(x)", ":def; f(x)"]],
+    javascript: [["function f(x) {", "async function f(x) {", "function* f(x) {", "function *f(x) {"], ["f(x)", "function g(a = f(x)) {", "function () { f(x)", "// function\nf(x)", "return f(x)", "my$function f(x)", "new f(x)"]],
+    typescript: [["function f(x: string): R {", "export function f(x) {"], ["f(x)", "await f(x)", "// function\nf(x)"]],
+    php: [["function f($x) {", "private static function f($x)", "function &f($x)"], ["f($x)", "$this->f($x)", "// function\nf($x)", "$function f($x)", "fn($a) => f($x)"]],
+    go: [["func f(x string) {", "func (s *S) f(x string) {", "func (s S[T]) f(x string) {"], ["f(x)", "go f(x)", "func() { f(x)", "// func\nf(x)", "func (s *S) g() { f(x)", "func (s *S) g(a T) (b U) { f(x)"]],
+    kotlin: [["fun f(x: T) {", "private fun f(x: T)"], ["f(x)", "fun g() = f(x)", "// fun\nf(x)"]],
+    rust: [["fn f(x: T) {", "pub fn f(x: T) {"], ["f(x)", "fn g() { f(x)", "// fn\nf(x)"]],
+  };
+  for (const [lang, [own, calls]] of Object.entries(WORD)) {
+    const said = (code) => definitions(code, lang, [])(/(?<!\w)f\(/.exec(code).index);
+    for (const code of own) assert.equal(said(code), true, `${lang}: ${code}`);
+    for (const code of calls) assert.equal(said(code), false, `${lang}: ${code}`);
+  }
+  // In these it is for semgrep to say that a function stands there.
+  for (const lang of ["c", "cpp", "java", "csharp"]) {
+    const said = (code, functions = [[0, code.length]]) => definitions(code, lang, functions)(/(?<!\w)f\s*\(/.exec(code).index);
+    for (const code of ["int f(char *x) { }", "static struct a *\nf (char *x) { }", "public void f(A x) { }"]) {
+      assert.equal(said(code), true, `${lang}: ${code}`);
+      assert.equal(said(code, []), false, `${lang}: ${code}, where semgrep placed none`);
+    }
+    for (const code of ["else f(x) { }", "return f(x) { }", "int g(int a) { f(x); }", "a.f(x) { }", "ATTR(1) int f(char *x) { }", "f(x) { }"]) assert.equal(said(code), false, `${lang}: ${code}`);
+  }
+  // On one line with a word of the language, or with a definition of its own, a call is still one.
+  const calls = (code, lang, functions = [[0, code.length]]) => {
+    const defines = definitions(code, lang, functions);
+    return [...code.matchAll(/(?<!\w)f\(/g)].filter((m) => !defines(m.index)).length;
+  };
+  const SAME_LINE = {
+    python: ["return f(x)", "await f(x)", "yield f(x)", "lambda x: f(x)", "if f(x): pass", "def f(x): return f(x)", "def g(x): return f(x)"],
+    ruby: ["return f(x)", "else f(x)", "yield f(x)", "def f(x) f(x) end", "def g(x) f(x) end", "def g(x) = f(x)", "def f(x) = f(x)", "do f(x) end"],
+    javascript: ["return f(x)", "else f(x)", "new f(x)", "await f(x)", "typeof f(x)", "function f(x) { return f(x) }", "function g(x) { return f(x) }", "function (x) { f(x) }", "async () => f(x)"],
+    typescript: ["return f(x)", "else f(x)", "new f(x)", "await f(x)", "function f(x: T) { return f(x) }", "function g(x: T): R { return f(x) }"],
+    php: ["return f($x);", "else f($x);", "new f($x);", "echo f($x);", "function f($x) { return f($x); }", "function g($x) { return f($x); }", "fn($x) => f($x)"],
+    go: ["return f(x)", "defer f(x)", "go f(x)", "func f(x T) { f(x) }", "func (s *S) f(x T) { f(x) }", "func (s *S) g(x T) { f(x) }", "func(x T) { f(x) }(y)", "defer func() { f(x) }()"],
+    kotlin: ["return f(x)", "else f(x)", "fun f(x: T) = f(x)", "fun g(x: T) { f(x) }", "throw f(x)"],
+    rust: ["return f(x)", "else { f(x) }", "fn f(x: T) { f(x) }", "fn g(x: T) -> R { f(x) }", "async move { f(x) }"],
+    ...Object.fromEntries(["c", "cpp", "java", "csharp"].map((lang) => [lang, ["return f(x);", "else f(x);", "do f(x); while (y);", "case 1: f(x);", "new f(x) { };", "await f(x);", "throw f(x);", "int f(int x) { return f(x); }", "int g(int x) { return f(x); }", "co_await f(x);"]])),
+  };
+  for (const [lang, forms] of Object.entries(SAME_LINE)) for (const code of forms) assert.equal(calls(code, lang), 1, `${lang}: ${code}`);
+  // What a search of the text gives.
+  const items = rule("python-command-injection")["pattern-sinks"];
+  const text = "def system(c): pass\nos.system(c)\n";
+  assert.deepEqual(linesHeld([{ pattern: "system($X)" }], text, [[0, text.length]], definitions(text, "python", [])), [2]);
+  assert.deepEqual(linesHeld(items, "os.system(c)\n", [[0, 12]], () => false), [1]);
+  // Where a letter is written by its number, the places in the text that is searched are others.
+  const moved = 's = "\\u0061"; function ab(){f(x)}';
+  assert.deepEqual(linesHeld([{ pattern: "f($X)" }], moved, [[0, moved.length]], definitions(moved, "javascript", [])), [1]);
+});
+
+test("the parameters of a C function are told only where its definition and what it does with them are certain", () => {
+  const of = (text, name = "f") => {
+    const at = text.search(new RegExp(`\\b${name}\\s*\\(`));
+    return cParameters(text, at, [text.lastIndexOf("\n\n", at) + 1 && text.lastIndexOf("\n\n", at) + 2, text.length]);
+  };
+  for (const [text, names] of [
+    ["void f(char *p) { open(p); }", ["p"]],
+    ["static ngx_int_t\nf(ngx_event_pipe_t *p)\n{\n  open(p->temp, 1);\n}", ["p"]],
+    ["int f(const char *a, struct x *b, unsigned long n) { return open(a); }", ["a", "b", "n"]],
+    ["char **f(char * const a, size_t b) { return 0; }", ["a", "b"]],
+    // What they point to can change, and they can be compared and read.
+    ["void f(node_t *p) { p->a = 1; p->n++; ++p->n; g(&p->a); if (p == q && p->b) { open(p); } if (q && p) { g(q); } x.p = 1; x->p = 2; }", ["p"]],
+    ["void f(node_t *p) { if (a) { g(p); } else if (b) { h(p); } while (c(p)) { } for (i = 0; i < p->n; i++) { } switch (p->k) { } }", ["p"]],
+    ["void f(node_t *p) { LOG(p->a); open(p); }", ["p"]],
+  ]) assert.deepEqual(of(text), names, text);
+  for (const [why, text] of [
+    ["none", "void f(void) { }"],
+    ["none told", "void f() { }"],
+    ["old style", "int f(a, b) char *a; int b; { open(a); }"],
+    ["old style with one line for each", "int\nf(a)\n  char *a;\n{ open(a); }"],
+    ["no name", "void f(int) { }"],
+    ["no name, of a type with a name", "void f(size_t, char *b) { }"],
+    ["no name, of a type of two words", "void f(unsigned int) { }"],
+    ["no name, a qualifier first", "void f(const x_t) { }"],
+    ["a pointer with no type", "void f(*a) { }"],
+    ["no name, of a struct", "void f(struct x) { }"],
+    ["no name, a pointer", "void f(char *) { }"],
+    ["no name, a qualifier last", "void f(x_t * const) { }"],
+    ["any number", "void f(char *a, ...) { }"],
+    ["a pointer to a function", "void f(void (*g)(int), char *b) { }"],
+    ["an array", "void f(char a[10]) { }"],
+    ["a condition in the list", "void f(char *a\n#if X\n, char *b\n#endif\n) { }"],
+    ["a macro in the list", "void f(char *a UNUSED) { }"],
+    ["a macro for a parameter", "void f(PARAMS) { }"],
+    ["a macro of the file", "#define more int x, char\n\nvoid f(more *b) { }"],
+    ["a macro as the definition", "DEFINE(f) { }"],
+    ["no type", "f(char *a) { }"],
+    ["a type that could be a macro", "void f(NODE *p) { open(p); }"],
+    ["an attribute after it", "void f(char *a) __attribute__((x)) { }"],
+    ["two of one name", "void f(int a, int a) { }"],
+    ["a comment that is not told", "void f(char *a /* x */) { }"],
+    ["a new value", "void f(char *p) { p = g(); open(p); }"],
+    ["a new value after", "void f(char *p) { for (;;) { open(p); p = g(); } }"],
+    ["a new value in brackets", "void f(char *p) { (p) = g(); open(p); }"],
+    ["moved on", "void f(char *p) { p += 2; open(p); }"],
+    ["moved on by one", "void f(char *p) { open(*p++); }"],
+    ["moved on by one before", "void f(char *p) { open(*++p); }"],
+    ["moved back", "void f(char *p) { --p; open(p); }"],
+    ["its address given away", "void f(char *p) { next(&p); open(p); }"],
+    ["the second given a new value", "void f(char *a, char *b) { b = g(); open(a, b); }"],
+    ["given to a macro", "void f(char *p) { NEXT(p); open(p); }"],
+    ["given to a macro of the file", "#define next(x) x = g()\n\nvoid f(char *p) { next(p); open(p); }"],
+    ["another of its name", "void f(char *p) { { char *p = g(); open(p); } }"],
+    ["a function inside it", "void f(char *p) { int g(char *q) { return open(q); } g(p); }"],
+    ["assembly", "void f(char *p) { __asm__(\"\" : \"=r\"(q)); open(p); }"],
+  ]) assert.equal(of(text), null, why);
 });
 
 /** The calls in `text`, a file of that name, that count as unread where the functions of the names in `cut` were not read. */

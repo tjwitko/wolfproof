@@ -21,6 +21,8 @@ const scanner = (name, fn) =>
 // STOPS is a list for each scan that follows data, in order, the last for all after it: names of functions, or "" for
 // code outside all of them. A function here ends at the first blank line. Searches stop nowhere. "!" and a rule's id is
 // that rule running out of time on a file that holds the word LOSES, and "!f()" the first of those for calls to a helper of that name.
+// "~" before a name is a function that semgrep stopped early in after it had reported what it does there, and "?" one
+// it stopped early in where it was asked the rules for parameters, after those and no others had reported.
 const STAND_IN = `#!/usr/bin/env node
 const { spawnSync } = require("child_process");
 const fs = require("fs");
@@ -40,7 +42,9 @@ fs.appendFileSync(process.env.STOPS_LOG, ".");
 doc.time = { ...doc.time, fixpoint_timeouts: [] };
 for (const file of doc.paths.scanned) {
   const text = fs.readFileSync(file, "utf8");
-  for (const name of all[Math.min(n, all.length - 1)]) {
+  for (const given of all[Math.min(n, all.length - 1)]) {
+    const name = given.replace(/[~?]/, "");
+    if (given[0] === "?" && !configs.some((c) => fs.statSync(c).isDirectory() || /--summary/.test(fs.readFileSync(c, "utf8")))) continue;
     if (name[0] === "!") {
       const asked = configs.map((c) => (fs.statSync(c).isDirectory() ? "" : fs.readFileSync(c, "utf8"))).join("\\n");
       // The first scan gives the project's own rules by their directory. Those for a helper have no name of their own.
@@ -56,7 +60,7 @@ for (const file of doc.paths.scanned) {
     const at = name ? text.indexOf(name + "(") : 0;
     if (at < 0) continue;
     const end = name ? (text.indexOf("\\n\\n", at) + 1 || text.length) : text.length;
-    doc.results = doc.results.filter((x) => x.path !== file || x.start.offset < at || x.start.offset >= end);
+    if (given[0] !== "~") doc.results = doc.results.filter((x) => x.path !== file || x.start.offset < at || x.start.offset >= end || (given[0] === "?" && x.check_id.endsWith("--summary")));
     const line = text.slice(0, at).split("\\n").length;
     const col = at - (text.lastIndexOf("\\n", at - 1) + 1);
     const place = (c, offset) => ({ line, col: c, offset });
@@ -190,4 +194,52 @@ scanner("each language's functions are found by their names, and a call in the o
     assert.equal(scan(files(false), [[long]]).unread, "", name);
     assert.match(scan(files(true), [[long]]).unread, new RegExp(`${name.replace(".", "\\.")} was not fully checked`), `${name}, with a call in it`);
   }
+});
+
+const CGI = "#include <stdlib.h>\n\nchar *view(void) {\n  return getenv(\"QUERY_STRING\");\n}\n";
+const opens = (body, head = "static int\none(struct a *p)") => ({ "view.c": CGI, "a.c": `#include <fcntl.h>\n\n${head}\n{\n  ${body}\n}\n\n` });
+
+scanner("in C, a call that was reported for each parameter of a function is read where the other rules got through it", () => {
+  const through = [["?one"]];
+  const named = /a\.c was not fully checked .*path traversal .*in the call on line 6\./;
+  const files = opens("return open(p->name, 1);");
+  assert.equal(scan(files, through).unread, "");
+  assert.match(scan(files, [["~one"]]).unread, named, "where they stopped in it too");
+  assert.match(scan(files, [["one"], ["one"], ["one"], []]).unread, named, "where nothing was reported");
+  for (const [why, body, head] of [
+    ["one of two was not reported", "return open(p->name, 1);", "static int\none(struct a *p, int b)"],
+    ["a list that is not certain", "return open(p->name, 1);", "static int\none(struct a *p, ...)"],
+    ["a new value", "p = p->next; return open(p->name, 1);", undefined],
+  ]) assert.match(scan(opens(body, head), through).unread, named, why);
+  assert.match(scan(opens("open(p->name, 1);\n  return open(last(), 1);"), through).unread, /in the calls? on line (?:6, )?7\./, "each call for itself");
+  const own = opens("recv(3, p->name, 9, 0);\n  return open(p->name, 1);");
+  assert.match(scan(own, through).blocks, /a\.c:7\b/, "a source in the function itself, which the last look reports");
+  assert.match(scan(own, [["?one"], ["?one"], ["?one"], ["one"]]).unread, /a\.c was not fully checked .*path traversal .*line 7\b/, "and where it stopped there too");
+  const other = opens(files["a.c"].split("{\n  ")[1].split("\n}")[0]);
+  other["a.c"] += "void two(char *b) {\n  recv(3, b, 9, 0);\n}\n\n";
+  assert.equal(scan(other, through).unread, "", "a source in another function");
+  const cpp = opens("return open(p->name, 1);");
+  assert.match(scan({ "view.c": CGI, "a.cpp": cpp["a.c"] }, through).unread, /a\.cpp was not fully checked/, "in C++");
+  assert.match(scan({ "view.c": CGI, "a.h": cpp["a.c"] }, through).unread, /a\.h was not fully checked/, "in a header");
+});
+
+scanner("the same holds for a call to a helper of the project", () => {
+  const files = { "help.c": "#include <fcntl.h>\n\nint reads(char *c)\n{\n  return open(c, 1);\n}\n", ...opens("return reads(p->name);") };
+  const through = [["?one"]];
+  const named = /calls to project helpers in a\.c were not all checked\. .*path traversal .*through reads \(help\.c:3\), in the call on line 6\./;
+  assert.equal(scan(files, through).unread, "");
+  assert.match(scan(files, [["~one"]]).unread, named, "where they stopped in it too");
+  assert.match(scan({ ...files, ...opens("p = p->next; return reads(p->name);") }, through).unread, named, "a new value");
+  const own = { ...files, ...opens("recv(3, p->name, 9, 0);\n  return reads(p->name);") };
+  assert.match(scan(own, through).blocks, /a\.c:7\b/, "a source in the function itself, which the last look reports");
+  assert.match(scan(own, [["one"]]).unread, /path traversal .*through reads \(help\.c:3\), in the call on line 7\./, "and where it stopped there too");
+});
+
+scanner("in a file semgrep could not parse all of, the line where a helper is defined is no call of it", () => {
+  // `UNUSED` is a macro, which semgrep does not know, and it then reads the definition only in part.
+  const body = (call) => `#include <fcntl.h>\n\nint one(struct a *p)\n{\n  return p->n;\n}\n\nint reads(struct a *c,\n          int n UNUSED,\n          struct b **d UNUSED)\n{\n  return open(c->name, 1);\n}\n\nint two(struct a *p)\n{\n  return ${call};\n}\n\n`;
+  const r = scan({ "view.c": CGI, "a.c": body("1") }, [["one"]]);
+  assert.doesNotMatch(r.unread, /through reads/);
+  const cut = scan({ "view.c": CGI, "a.c": body("reads(p, 1, 0)") }, [["two"]]);
+  assert.match(cut.unread, /through reads \(a\.c:8\), in the call on line 17\b/, "and a call of it is one");
 });

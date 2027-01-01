@@ -94,6 +94,42 @@ export function inCut(cut, functions) {
   };
 }
 
+const C_QUALIFIERS = new Set("const volatile restrict register static extern inline".split(" "));
+const C_TYPES = new Set("void char short int long float double signed unsigned struct union enum".split(" "));
+const constant = (w) => /^[A-Z][A-Z0-9_]*$/.test(w) && w !== "FILE" && w !== "DIR";
+
+/**
+ * The names of all the parameters of the C function whose name stands at `name` in `code`, a text without its comments,
+ * and whose range is [start, end]. Null where that is not certain, and where one of them is given a value in it.
+ */
+export function cParameters(code, name, [start, end]) {
+  const word = /^[A-Za-z_]\w*/.exec(code.slice(name, end))?.[0];
+  if (!word) return null;
+  // A type and no more before the name, a list with no brackets of its own after it, and then the body: no macro, no
+  // pointer to a function, and no old-style definition, whose types stand between the two.
+  const before = code.slice(start, name);
+  const list = /^\s*\(([\w\s*,]*)\)\s*\{/.exec(code.slice(name + word.length, end))?.[1];
+  if (!/^(?:[A-Za-z_]\w*[\s*]+)+$/.test(before) || list == null) return null;
+  const names = list.split(",").map((p) => {
+    const words = p.match(/\w+|\*/g) || [];
+    const own = words.at(-1);
+    const type = words.slice(0, -1).filter((w) => w !== "*" && !C_QUALIFIERS.has(w));
+    return /^[A-Za-z_]\w*$/.test(own || "") && !C_TYPES.has(own) && !C_QUALIFIERS.has(own) && type.length && !/^(?:struct|union|enum)$/.test(type.at(-1)) ? own : null;
+  });
+  if (names.some((n) => !n) || new Set(names).size !== names.length) return null;
+  const defined = new Set([...code.matchAll(/^[ \t]*#[ \t]*define[ \t]+(\w+)/gm)].map((m) => m[1]));
+  const macro = (w) => constant(w) || defined.has(w);
+  if ([word, ...`${before} ${list}`.match(/\w+/g)].some(macro)) return null;
+  const body = code.slice(name + word.length, end).slice(list.length);
+  // A function inside it, which only GNU C has, and assembly, which can write to anything.
+  if ([...body.matchAll(/\w[\s*]+(\w+)\s*\([^;{}]*\)\s*\{/g)].some((m) => !/^(?:if|for|while|switch)$/.test(m[1])) || /(?<!\w)(?:__)?asm(?:__)?(?!\w)/.test(body)) return null;
+  // `p->a = b` and `&p->a` leave p as it was. A macro given it can do anything with it.
+  const given = (n) =>
+    new RegExp(`(?<![\\w.]|->)${n}[\\s)]*(?:=(?!=)|[-+*/%&|^]=|<<=|>>=|\\+\\+|--)|(?:\\+\\+|--|(?<!&)&(?!&))[\\s(]*${n}(?!\\w|\\s*->)`).test(body) ||
+    [...body.matchAll(/(?<!\w)([A-Za-z_]\w*)\s*\(([^;{}]*)/g)].some((m) => macro(m[1]) && new RegExp(`(?<![\\w.]|->)${n}(?!\\w|\\s*->)`).test(m[2]));
+  return names.some(given) ? null : names;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The same question asked of text, for what Semgrep did not read
 // ---------------------------------------------------------------------------------------------
@@ -253,8 +289,10 @@ export function wordsHeld(items, text, { near = false } = {}) {
  * Without `spans` semgrep read nothing of the file, and the lines are those with the name of what is called where
  * the call's other words are anywhere in the file. `import subprocess as sp` can stand far above `sp.run(c, …,
  * shell=True)`, and nobody else says that such a call was not read.
+ *
+ * `defines` says of a place in `text` whether the name there is that of a function where it is defined, and no call.
  */
-export function linesHeld(items, text, spans = null) {
+export function linesHeld(items, text, spans = null, defines = () => false) {
   const lines = new Set();
   const parts = [];
   for (const [start, end] of spans || [[0, text.length]]) {
@@ -275,13 +313,42 @@ export function linesHeld(items, text, spans = null) {
       const part = unescaped(text.slice(from, to));
       const read = part + unescaped(text.slice(to, to + FURTHEST));
       const before = text.slice(0, from).split("\n").length;
+      const placed = part.length === to - from;
       for (const m of part.matchAll(new RegExp(first.source, `${first.flags}g`))) {
         if (then && !ahead(read, m.index + m[0].length, (STRETCH + LONGEST_WORD) * others.length).some((t) => then.test(t))) continue;
+        if (placed && defines(from + m.index)) continue;
         lines.add(before + part.slice(0, m.index).split("\n").length - 1);
       }
     }
   }
   return [...lines].sort((a, b) => a - b);
+}
+
+const DEFINES = {
+  python: /(?<![\w.])def[ \t]+$/,
+  ruby: /(?<![\w.])def[ \t]+(?:self\.)?$/,
+  javascript: /(?<![\w.$])function(?:[ \t]+|[ \t]*\*[ \t]*)$/,
+  typescript: /(?<![\w.$])function(?:[ \t]+|[ \t]*\*[ \t]*)$/,
+  php: /(?<![\w$>:])function[ \t]+&?[ \t]*$/i,
+  go: /(?<![\w.])func[ \t]+(?:\([\w \t*.[\],]*\)[ \t]*)?$/,
+  kotlin: /(?<![\w.])fun[ \t]+$/,
+  rust: /(?<![\w.])fn[ \t]+$/,
+};
+const NO_TYPE = /(?<!\w)(?:else|return|do|case|goto|throw|new|await|yield|co_return|co_yield|co_await|delete|typeof|sizeof)(?!\w)/;
+
+/**
+ * For linesHeld: whether the name at a place in `code` is that of a function where it is defined. A language with a word
+ * for that has it just before, on the same line. In the others it is where semgrep placed a function, `functions` as [start, end], with
+ * nothing but the words of a type before its name.
+ */
+export function definitions(code, lang, functions) {
+  if (DEFINES[lang]) return (at) => DEFINES[lang].test(code.slice(Math.max(0, at - 200), at));
+  const names = new Set();
+  for (const [start, end] of functions) {
+    const head = /^((?:[A-Za-z_]\w*[\s*]+)+)[A-Za-z_]\w*\s*\(/.exec(code.slice(start, end))?.[1];
+    if (head && !NO_TYPE.test(head)) names.add(start + head.length);
+  }
+  return (at) => names.has(at);
 }
 
 /** Whether a name in `code` is written with an escape, as `qu\\u0065ry`. */
@@ -483,13 +550,15 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     // none for the rule.
     const fromText = (f, errors) => {
       const text = textOf(f);
+      const lang = LANG_OF_EXT[path.extname(f)];
+      const defines = text == null ? null : definitions(codeOf(f), lang, (functions.get(f) || []).map((x) => [charOffset(text, x.start), charOffset(text, x.end)]));
       const spans = text != null && errors?.every(readInPart) ? skippedSpans(errors, text) : null;
-      for (const s of searches.filter((s) => s.languages.includes(LANG_OF_EXT[path.extname(f)]))) {
+      for (const s of searches.filter((s) => s.languages.includes(lang))) {
         const { kind, ids } = meaning.get(s.id);
         const items = s["pattern-either"];
         if (text == null) note(f, s.id, {});
         else if (kind === "source") wordsHeld(items, codeOf(f), { near: true }) && note(f, s.id);
-        else if (!ids.some((i) => out.get(f).calls.has(i))) for (const line of linesHeld(items, codeOf(f), spans)) note(f, s.id, { line });
+        else if (!ids.some((i) => out.get(f).calls.has(i))) for (const line of linesHeld(items, codeOf(f), spans, defines)) note(f, s.id, { line });
       }
     };
     for (const f of doc ? these.filter((f) => !given.includes(f)) : these) fromText(f);
@@ -508,12 +577,14 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
   /**
    * What rule `r` left unread in `file` at `calls`, given the `results` it reported there: { stop, note }, the
    * calls request data could reach unseen, and those to be read by a person where no such data was found. Where
-   * `cut` is given, the functions semgrep stopped early in, a call that none of them could hold was read.
+   * `cut` is given, the functions semgrep stopped early in, a call that none of them could hold was read. `others`
+   * are those of them that a look without the rules for parameters stopped in as well, or null for no such look.
    * `follows` is whether the rule follows a function's parameters, and not request data itself; `base` the
    * project's rule it is made from, and `here` whether that one has request data in this file.
    */
-  function leftIn(file, { base, follows, here, cut = null }, all, results) {
-    const calls = all.filter(inCut(cut, functions.get(file)));
+  function leftIn(file, { base, follows, here, cut = null, others = null }, all, results) {
+    // That look is one of the rule itself, where it follows no parameters.
+    const calls = all.filter(inCut(!follows && others ? others : cut, functions.get(file)));
     const at = (x) => `${x.start.offset}:${x.end.offset}`;
     const said = new Map();
     for (const x of results) (said.get(at(x)) || said.set(at(x), new Set()).get(at(x))).add(String(x.extra?.message || "").split(SEP)[2]);
@@ -529,11 +600,28 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     const maybe = [];
     for (const c of varies) {
       const params = said.get(`${c.start}:${c.end}`) || new Set();
+      if (cut && others && params.size && text != null && allReported(file, text, c, params, cut, others)) continue;
       const how = !params.size || text == null ? "open" : leftAt(valueOf(text, c, lang), params, scopeOf(file, text, charOffset(text, c.start), params), lang);
       if (how !== "none") (how === "open" ? open : maybe).push(c);
     }
     if (open.length && inProject(base)) return { stop: open, note: maybe };
     return { stop: [], note: [...open, ...maybe] };
+  }
+
+  /**
+   * Whether a rule that follows parameters has nothing more to say of a call in a C function: each parameter was
+   * reported there. C has no function inside another that could hold more, and what the other rules look for is for
+   * them to say, so none of them may have stopped in it. Not for a header, which can be C++.
+   */
+  function allReported(file, text, c, params, cut, others) {
+    if (c.start == null || path.extname(file) !== ".c") return false;
+    const all = functions.get(file) || [];
+    const [own] = all.filter((f) => f.start <= c.start && c.end <= f.end).sort((a, b) => a.end - a.start - (b.end - b.start));
+    if (!own || all.some((f) => f !== own && f.start <= own.end && f.end >= own.start && !(f.start === own.start && f.end === own.end))) return false;
+    const here = [...cut].filter(([, name]) => name != null && own.start <= name && name < own.end);
+    if (here.length !== 1 || others.has(here[0][0])) return false;
+    const names = cParameters(codeOf(file), charOffset(text, here[0][1]), [charOffset(text, own.start), charOffset(text, own.end)]);
+    return Boolean(names?.every((n) => params.has(n)));
   }
 
   // Semgrep ends a template string before the backtick that closes it, and the brace of a value it ends with.

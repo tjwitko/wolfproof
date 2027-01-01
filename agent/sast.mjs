@@ -332,7 +332,8 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
       return (x) => !had.has(`${x.path} ${sameAs(x)}`);
     },
     // `cutOf` gives the functions semgrep stopped early in for a rule, or for a unit, or null where it is all of the file.
-    judge: (file, ids, resultsOf, cutOf, noting = true) => {
+    // `others` are those a look without the rules for parameters stopped in too (leftIn in sast-unread.mjs).
+    judge: (file, ids, resultsOf, cutOf, noting = true, others = null) => {
       const out = { stops: new Set(), direct: new Map(), helpers: new Map(), untold: new Set() };
       if (!ids.size) return out;
       lookFor([file]);
@@ -344,7 +345,7 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
         const category = r.metadata?.category;
         for (const [id, follows, to] of [[r.id, false, out.direct], [`${r.id}--summary`, true, out.helpers]]) {
           if (!ids.has(id)) continue;
-          const left = ask.leftIn(file, { base: r.id, follows, here: held.sources.has(r.id), cut: cutOf(id) }, calls, resultsOf(id));
+          const left = ask.leftIn(file, { base: r.id, follows, here: held.sources.has(r.id), cut: cutOf(id), others }, calls, resultsOf(id));
           if (left.stop.length) {
             out.stops.add(id);
             const lines = to.get(category) || to.set(category, new Set()).get(category);
@@ -357,7 +358,7 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
       }
       return out;
     },
-    judgeCalls: (file, units, resultsOf, cutOf, noting = true) => {
+    judgeCalls: (file, units, resultsOf, cutOf, noting = true, others = null) => {
       const unasked = units.filter((u) => !seenCalls.get(file)?.has(ruleOf(u).id));
       if (unasked.length) lookForCalls([file], unasked);
       const stops = new Map();
@@ -368,7 +369,7 @@ function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, part
         if (!told) stops.untold.add(unit);
         if (!calls.length) continue;
         const { base, next } = unit[0];
-        const left = ask.leftIn(file, { base: base.id, follows: next, here, cut: cutOf(unit) }, calls, resultsOf(unit));
+        const left = ask.leftIn(file, { base: base.id, follows: next, here, cut: cutOf(unit), others }, calls, resultsOf(unit));
         if (left.stop.length) stops.set(unit, left.stop.map((c) => c.line).filter(Boolean));
         if (noting && next) note(file, base.metadata?.category, left.note, base.id);
         stops.noted ||= Boolean(noting && next && left.note.length);
@@ -866,10 +867,17 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   const together = [...open.keys()].filter((f) => !lost.has(f));
   if (together.length) read(together);
   for (const file of open.keys()) {
-    const judge = (noting) => early.judge(file, idsOf(file), resultsFor(file), () => open.get(file), noting);
+    const judge = (noting, others) => early.judge(file, idsOf(file), resultsFor(file), () => open.get(file), noting, others);
     if (open.get(file).size && judge(false).stops.size) read([file]);
     if (!open.get(file).size) continue;
-    const judged = judge(true);
+    // Where each parameter was reported at each call that is left, only the other rules could say more of them.
+    let others = null;
+    if (judge(false).stops.size && !judge(false, new Map()).stops.size) {
+      const { doc } = early.scan([file], early.rulesFor([file], following.filter((u) => !u.id.endsWith("--summary"))));
+      if (doc) take({ ...doc, errors: [], results: (doc.results || []).filter(early.isNew(results, summaryResults)) });
+      others = stillCut(open.get(file), doc, file);
+    }
+    const judged = judge(true, others);
     if (judged.stops.size) lostFor(file, [{ cut: [...open.get(file).keys()], late: early.late() }], { direct: [...judged.direct.keys()], helpers: [...judged.helpers.keys()] }, judged);
   }
   // A file semgrep could not check because a file of its own failed is not checked, not unparsed,
@@ -1474,6 +1482,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
       const found = [];
       const redone = new Map();
       const dropped = new Map();
+      const direct = new Map(); // a look at a file without the rules for parameters
       for (let i = 0; i < rules.length; i += RULES_PER_CALL) {
         const config = writeRules(rules.slice(i, i + RULES_PER_CALL));
         let pass;
@@ -1541,9 +1550,9 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
         };
         const foundFor = (f, unit) => [...hopResults(found.filter((x) => x.path === f), sinks), ...(redone.get(f) || [])].filter(({ entry }) => unit.includes(entry)).map(({ x }) => x);
         // Those that ran out of time are told by what the file holds for them, as in the first pass.
-        const drop = (f, left) => {
+        const drop = (f, left, others = null) => {
           const told = left.filter(([, why]) => timedOutOrCut(why));
-          const stops = early.judgeCalls(f, told.map(([unit]) => unit), (unit) => foundFor(f, unit), (unit) => cutFor(told.filter(([u]) => u === unit)));
+          const stops = early.judgeCalls(f, told.map(([unit]) => unit), (unit) => foundFor(f, unit), (unit) => cutFor(told.filter(([u]) => u === unit)), true, others);
           const kept = left.filter(([unit, why]) => !timedOutOrCut(why) || stops.has(unit)).map(([unit, why]) => [unit, why, stops.get(unit)]);
           // As in the first pass, a file that rules ran out of time on is named for what no search told of it.
           // A helper whose name is nowhere in the file is not called there, as for the files a pass asks about.
@@ -1559,25 +1568,36 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
         // reach a call to a helper in them.
         const chunk = rules.slice(i, i + RULES_PER_CALL);
         const unitsIn = (f) => asked.filter((u) => u[0].base.languages.includes(LANG_OF_EXT[path.extname(f)]) && !askedAgain.get(f)?.has(u));
-        const read = (these) => {
-          const { doc } = early.scan(these, chunk);
+        const look = (these, asking) => {
+          const { doc } = early.scan(these, asking);
           if (doc) {
             take(doc);
             const isNew = early.isNew(found, [...redone.values()].flat().map(({ x }) => x));
             for (const f of these) redone.set(f, [...(redone.get(f) || []), ...hopResults((doc.results || []).filter((x) => x.path === f && isNew(x)), sinks)]);
           }
+          return doc;
+        };
+        const read = (these) => {
+          const doc = look(these, chunk);
           for (const f of these) cut.set(f, stillCut(cut.get(f), doc, f));
         };
         for (const f of [...cut.keys()].filter((f) => !unitsIn(f).length)) cut.delete(f);
         if (!cut.size) continue;
         early.lookForCalls([...cut.keys()], asked);
-        const reach = (f) => early.judgeCalls(f, unitsIn(f), (unit) => foundFor(f, unit), () => cut.get(f), false).size > 0;
-        const again = [...cut.keys()].filter(reach);
+        const reach = (f, others) => early.judgeCalls(f, unitsIn(f), (unit) => foundFor(f, unit), () => cut.get(f), false, others).size > 0;
+        const again = [...cut.keys()].filter((f) => reach(f));
         if (again.length) read(again);
         for (const f of cut.keys()) {
           if (again.includes(f) && cut.get(f).size && reach(f)) read([f]);
           const at = cut.get(f);
-          if (at.size) drop(f, unitsIn(f).map((unit) => [unit, { cut: [...at.keys()], at, late: early.late() }]));
+          if (!at.size) continue;
+          let others = null;
+          if (reach(f) && !reach(f, new Map())) {
+            // One look for all the rules of this pass.
+            if (!direct.has(f)) direct.set(f, look([f], rules.filter((r) => !r.id.endsWith("--summary") && r.languages.includes(LANG_OF_EXT[path.extname(f)]))));
+            others = stillCut(at, direct.get(f), f);
+          }
+          drop(f, unitsIn(f).map((unit) => [unit, { cut: [...at.keys()], at, late: early.late() }]), others);
         }
       }
       const once = hopResults(found, sinks);
