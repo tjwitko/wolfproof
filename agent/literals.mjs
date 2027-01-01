@@ -142,12 +142,12 @@ function jsSpans(text, rest = null, jsx = false) {
       regexOK = r === "sub";
     } else if (c === "/" && text[i + 1] === "/") {
       const nl = text.indexOf("\n", i);
-      rest?.push({ start: i, end: nl < 0 ? n : nl });
+      rest?.push({ start: i, end: nl < 0 ? n : nl, comment: true });
       i = nl < 0 ? n : nl;
     } else if (c === "/" && text[i + 1] === "*") {
       const end = text.indexOf("*/", i + 2);
       if (end < 0) return null;
-      rest?.push({ start: i, end: end + 2 });
+      rest?.push({ start: i, end: end + 2, comment: true });
       i = end + 2;
     } else if (c === '"' || c === "'") {
       let j = i + 1;
@@ -235,6 +235,27 @@ function jsSpans(text, rest = null, jsx = false) {
   }
   if (depth !== 0 || subs.length || elements.length) return null;
   return spans;
+}
+
+// What a slash can divide or start a regular expression after, as jsSpans tells it by the last word or sign alone:
+// `if (a) /[/*]/.test(b)` and `i++ / 2`.
+const EITHER = /(?:[)}]|\+\+|--|[\w$)\]]!|\.\s*[a-z]+)\s*$/;
+
+/**
+ * Where the comments of JavaScript or TypeScript source stand, as [from, to] in order. Null when the source cannot be
+ * followed, and when a slash in it could be read in two ways: one of them can hide where a comment starts.
+ */
+export function jsComments(text, { jsx = false } = {}) {
+  const rest = [];
+  if (!jsSpans(text, rest, jsx)) return null;
+  const code = maskedJs(text, { jsx });
+  for (let at = code.indexOf("/"); at >= 0; at = code.indexOf("/", at + 1)) {
+    const end = text.indexOf("\n", at);
+    const more = text.indexOf("/", at + 1);
+    if (more < 0 || (end >= 0 && more > end)) continue;
+    if (EITHER.test(code.slice(Math.max(0, at - 200), at))) return null;
+  }
+  return rest.filter((r) => r.comment).map((r) => [r.start, r.end]).sort((a, b) => a[0] - b[0]);
 }
 
 /**

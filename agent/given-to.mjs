@@ -13,7 +13,7 @@
 // It asks what the rules would have asked of the same source, read to its end: a call is named for what they would
 // have said, and not for more.
 
-import { maskedJs } from "./literals.mjs";
+import { jsComments, maskedJs } from "./literals.mjs";
 
 const SLASHES = { line: ["//"], block: true };
 // `ends`: what a line break ends: every statement (but in brackets), one that could end there, or none.
@@ -118,8 +118,11 @@ function plain(text, i, out, lang) {
   return i + v.length;
 }
 
-/** The other languages. Null where a string or a comment does not end as the language ends it. */
-function readCode(text, lang) {
+/**
+ * The other languages. Null where a string or a comment does not end as the language ends it. `comments`, when
+ * given, is filled with where each comment stands, as [from, to], but for Ruby's `=begin`.
+ */
+function readCode(text, lang, comments = null) {
   const is = LANGUAGES[lang];
   const out = [];
   const n = text.length;
@@ -205,11 +208,14 @@ function readCode(text, lang) {
       if (is.line.some((l) => text.startsWith(l, i)) && !(lang === "php" && next === "[") && !(lang === "python" && ch === "/")) {
         const end = text.indexOf("\n", i);
         const tag = lang === "php" ? text.indexOf("?>", i) : -1;
+        const from = i;
         i = Math.min(...[end, tag].filter((x) => x >= 0), n);
+        comments?.push([from, i]);
         continue;
       }
       if (is.block && ch === "/" && next === "*") {
         let open = 1;
+        const from = i;
         for (i += 2; open > 0; ) {
           const end = text.indexOf("*/", i);
           if (end < 0) return -1;
@@ -217,6 +223,7 @@ function readCode(text, lang) {
           if (more >= 0 && more < end) [open, i] = [open + 1, more + 2];
           else [open, i] = [open - 1, end + 2];
         }
+        comments?.push([from, i]);
         continue;
       }
       if (lang === "ruby" && lineStart && text.startsWith("=begin", i)) {
@@ -333,6 +340,62 @@ function readCode(text, lang) {
 
 // A piece of Ruby or PHP that is all inside a string which can be given values.
 const readString = (text, lang) => readCode(`"${text.replace(/(\\[\s\S])|"/g, (m, escaped) => escaped || " ")}"`, lang);
+
+// What can make a comment end, or start, where it is not seen to here: a line break that is not one everywhere, and
+// for each language what it reads before its comments, or in a way of its own.
+const LINE_BREAKS = /\r(?!\n)|[\u0085\u2028\u2029]/;
+const C_COMMENTS = /\/\\[ \t]*\r?\n|\?\?\/|#[ \t]*include[ \t]*<[^>\n]*\/[/*]|(?<![\w])(?:u8|[uUL])?R"/;
+// A file that says it is written in another way than as UTF-8 can hold line breaks that are not seen here.
+const ENCODED = /^(?:[^\n]*\n)?[^\n]*coding[:=](?![ \t]*(?:utf-?8|ascii|us-ascii|latin-?1)(?![-\w]))/i;
+const UNSURE = {
+  python: ENCODED,
+  ruby: ENCODED,
+  c: C_COMMENTS,
+  cpp: C_COMMENTS,
+  // A tag that not every server reads as one.
+  php: /<\?(?!php(?![\w])|=)/i,
+  // `"`, `'`, `*`, `/`, `\` and the line breaks, written as Java reads them before all else.
+  java: /\\u+00(?:2[27aAfF]|5[cC]|0[aAdD])/,
+  javascript: /<!--|^[ \t]*-->/m,
+  typescript: /<!--|^[ \t]*-->/m,
+};
+const MOST_READ_FOR_COMMENTS = 2 * 1024 * 1024;
+
+/**
+ * `text` with its comments blanked, each place and line where it was. Only what is surely a comment is: where the
+ * text cannot be read to its end, or holds what could move where a comment ends, it is given back as it is.
+ */
+export function withoutComments(text, lang) {
+  const is = LANGUAGES[lang];
+  if (!is || text.length > MOST_READ_FOR_COMMENTS || LINE_BREAKS.test(text) || UNSURE[lang]?.test(text)) return text;
+  // PHP outside its tags is a page, and not read as code.
+  const from = lang === "php" ? text.indexOf("<?") : 0;
+  if (from < 0) return text;
+  const comments = [];
+  const code = text.slice(from);
+  if (is.js) {
+    // The text of an element can hold `//`, and only one reading knows an element. What is a comment in both is one.
+    const plain = jsComments(code);
+    const jsx = /<\/|\/>/.test(code) ? jsComments(code, { jsx: true }) : plain;
+    if (!plain || !jsx) return text;
+    const also = new Set(jsx.map(String));
+    comments.push(...plain.filter((c) => also.has(String(c))));
+  } else if (!readCode(code, lang, comments)) return text;
+  const isOne = ([a, b]) => {
+    if (code[a] !== "#" || lang !== "ruby") return true;
+    // Ruby's strings and regular expressions are told apart by what stands around them, and `#{` is what one is given.
+    return code[a + 1] !== "{" && !/["'`/%?]/.test(code.slice(code.lastIndexOf("\n", a) + 1, a));
+  };
+  // A line comment in C goes on where its line ends in a backslash.
+  if ((lang === "c" || lang === "cpp") && comments.some(([a, b]) => code[a + 1] === "/" && /\\[ \t\r]*$/.test(code.slice(a, b)))) return text;
+  let out = text.slice(0, from);
+  let at = 0;
+  for (const [a, b] of comments.filter(isOne)) {
+    out += code.slice(at, a) + code.slice(a, b).replace(/[^\r\n]/g, " ");
+    at = b;
+  }
+  return out + code.slice(at);
+}
 
 /** `text` as [{ k, v, other }], `other` the place of a bracket's other half, or null where it cannot be followed. */
 export function wordsOf(text, lang) {

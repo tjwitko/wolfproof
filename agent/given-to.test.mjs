@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { givenTo, namesOf, wordsOf } from "./given-to.mjs";
+import { givenTo, namesOf, withoutComments, wordsOf } from "./given-to.mjs";
 import { leftAt } from "./sast-unread.mjs";
 
 // [source, value, name]: `other` reaches `value` in the source, by way of `name`. Each is one that semgrep
@@ -769,4 +769,191 @@ test("a value put in a name by a sign, by its declaration, or by the statement a
   assert.deepEqual(given("python", "x = f(1,\ncmd.fill(a))\nb"), []);
   // An end without its start.
   for (const end of [")", "]", "}"]) assert.equal(wordsOf(`cmd ${end}`, "java"), null, end);
+});
+
+// Texts with CALL(x) in a comment, and in code that could be taken for one: in a string, after a string, a regular
+// expression or a page's text that holds the signs of one, and where a comment ends sooner or later than it seems.
+const COMMENTS = {
+  blank: {
+    c: [
+      "// CALL(x)\ny();",
+      "/* a\n CALL(x) */ y();",
+      "s = \"http://a\"; // CALL(x)",
+      "#if 0\n// CALL(x)\n#endif",
+      "c = '\"'; /* CALL(x) */",
+      "s = \"a\\\"b\"; // CALL(x)",
+      "#include <sys/a.h> /* CALL(x) */",
+    ],
+    cpp: [
+      "// CALL(x)\n",
+    ],
+    go: [
+      "s := `a\"b`\n// CALL(x)\n",
+      "r := '\"' // CALL(x)\n",
+    ],
+    java: [
+      "// CALL(x)\n",
+      "/** CALL(x) */ void m() {}",
+    ],
+    csharp: [
+      "s = @\"c:\\\"; // CALL(x)\n",
+      "/// <a>CALL(x)</a>\n",
+    ],
+    kotlin: [
+      "/* a /* b */ CALL(x) */ y()",
+      "val s = \"\"\"a\"b\"\"\" // CALL(x)\n",
+    ],
+    rust: [
+      "/* a /* b */ CALL(x) */",
+      "let s = r#\"a\"b\"#; // CALL(x)\n",
+      "let c = '\"'; // CALL(x)\n",
+    ],
+    python: [
+      "# -*- coding: utf-8 -*-\n# CALL(x)\n",
+      "import codecs\nx = 1\ncoding = utf7  # CALL(x)\n",
+      "# CALL(x)\n",
+      "s = 'a#b' # CALL(x)\n",
+      "s = \"\"\"a\"b\"\"\" # CALL(x)\n",
+    ],
+    ruby: [
+      "# CALL(x)\ny",
+      "a = 1 # CALL(x)\n",
+    ],
+    php: [
+      "<?php // CALL(x)\n y();",
+      "<?php # CALL(x)\n",
+      "<?php /* CALL(x) */ ?>",
+      "<p>it's</p> <?php /* CALL(x) */ ?>",
+    ],
+    javascript: [
+      "x = (a) / 2;\n// CALL(x)\n",
+      "a = <a>{/* CALL(x) */}</a>; // b\n",
+      "// CALL(x)\n",
+      "a = /[\"']/; /* CALL(x) */ b()",
+      "s = `a // ${b /* CALL(x) */}`",
+      "s = 'http://a'; // CALL(x)\n",
+    ],
+    typescript: [
+      "const a: string = b; // CALL(x)\n",
+    ],
+  },
+  kept: {
+    c: [
+      "/\\\n* \" */ s = \"/*\"; CALL(x); /* */",
+      "s = R\"(\")\"; t = \"/*\"; CALL(x); /* */",
+      "s = u8R\"(\")\"; t = \"/*\"; CALL(x); /* */",
+      "// a \\\n/* \nCALL(x); // */",
+      "s = \"/*\"; CALL(x); s = \"*/\";",
+      "#if 0\nCALL(x);\n#endif",
+      "// what??/\n/*\nCALL(x); // */",
+      "/\\\n* \" */ CALL(x); /* \" */",
+      "// a\rCALL(x);",
+      "#include <a/*b>\nCALL(x);\n/* */",
+      "#error don't\nCALL(x); // it's",
+    ],
+    cpp: [
+      "s = R\"(\")\"; /* \" */ CALL(x);",
+      "s = R\"(/*)\"; CALL(x); /* */",
+      "s = u8R\"x(/*)x\"; CALL(x); /* */",
+    ],
+    go: [
+      "s := `/*`; CALL(x); t := `*/`",
+    ],
+    java: [
+      "/* \\u002a\\u002f CALL(x); /* */",
+      "// \\u000a CALL(x);",
+      "s = \"\\u0022 /*\"; CALL(x); /* */",
+      "s = \"\"\"\n/*\n\"\"\"; CALL(x); /* */",
+    ],
+    csharp: [
+      "s = @\"\\\"; CALL(x); s = @\"//\";",
+      "s = @\"/*\"\"/*\"; CALL(x); /* */",
+      "s = $\"{CALL(x)} // \";",
+      "s = \"\"\"\"/*\"\"\"\"; CALL(x); /* */",
+    ],
+    kotlin: [
+      "val s = \"${CALL(x)} // \"",
+      "val s = \"\"\"/*\"\"\"; CALL(x) /* */",
+    ],
+    rust: [
+      "let s = \"/*\"; CALL(x); /* */",
+      "let s = r#\"\"/*\"#; CALL(x); /* */",
+      "let s = cr#\"\"/*\"#; CALL(x); /* */",
+    ],
+    python: [
+      "# coding: utf-7\n# a +AAo- CALL(x)\n",
+      "#!/usr/bin/python\n# vim: set fileencoding=utf_7 :\n# CALL(x)\n",
+      "s = '''\n# CALL(x)\n'''",
+      "s = f'# {CALL(x)}'",
+      "s = '#'; CALL(x)",
+    ],
+    ruby: [
+      "y = f %(#); CALL(x)",
+      "x = a /b; c = '/#'; CALL(x)",
+      "s = \"# #{CALL(x)}\"",
+      "s = <<~sql\n#{CALL(x)}\nsql\n",
+      "s = <<~SQL\n  #{CALL(x)}\nSQL\n",
+      "r = /#/; CALL(x)",
+      "s = %q(#); CALL(x)",
+      "s = ?#; CALL(x)",
+      "x = a /2 ; '#'; CALL(x)",
+      "s = <<~sql\n=begin\nsql\nCALL(x)\nt = <<~sql\n=end\nsql\n",
+    ],
+    php: [
+      "<?php // a ?> <?php CALL(x);",
+      "<p>/*</p> <?php CALL(x); /* */",
+      "a // <?= CALL(x) ?>",
+      "<? /* ?> <?php CALL(x); /* */",
+      "<?php $s = '//'; CALL(x);",
+      "<?php $s = <<<A\n/*\nA;\nCALL(x); /* */",
+      "<?php $s = \"# {$a->CALL(x)}\";",
+      "a /* b */ CALL(x)",
+      "<?php #[CALL(x)]\nf();",
+      "<?xml /* ?> <?php CALL(x); /* */",
+    ],
+    javascript: [
+      "if (a) /b\\/*/.test(c); CALL(x); /* */",
+      "a = <a>//{CALL(x)}</a>;\n",
+      "a = <a b='c'>/*{CALL(x)}*/</a>;\n",
+      "a = <a>it's //{CALL(x)}</a>;\n",
+      "a = <T,>(x) => x;\nb = <a>//{CALL(x)}</a>;\n",
+      "if (a) /[/*]/.test(b); CALL(x); /* */",
+      "r = /[/*]/; CALL(x); /* */",
+      "s = `${CALL(x)} // `",
+      "s = '//'; CALL(x);",
+      "// a\u2028CALL(x);",
+      "<!-- /*\nCALL(x); /* */",
+      "// a\rCALL(x);",
+      "i++ / `/ ` ; CALL(x) ; ` /*`",
+      "a.in /[/*]/ 2; CALL(x); /* */",
+    ],
+    typescript: [
+      "f = <T>x;\nb = <a>//{CALL(x)}</a>;\n",
+      "a! / `/ ` ; CALL(x) ; ` /*\n`; /* */",
+      "s = `//`; CALL(x)",
+    ],
+  },
+};
+
+test("what stands in a comment is blank, each place and line kept, and what only looks like one is not", () => {
+  for (const [what, of] of Object.entries(COMMENTS)) {
+    for (const [lang, texts] of Object.entries(of)) {
+      for (const text of texts) {
+        const code = withoutComments(text, lang);
+        assert.equal(code.includes("CALL(x)"), what === "kept", `${lang}: ${JSON.stringify(text)} gives ${JSON.stringify(code)}`);
+        assert.equal(code.length, text.length, text);
+        assert.deepEqual([...code.matchAll(/\r?\n/g)].map((m) => m.index), [...text.matchAll(/\r?\n/g)].map((m) => m.index), text);
+      }
+    }
+  }
+});
+
+test("a text whose comments cannot be told is given back as it is", () => {
+  const text = "// CALL(x)\n";
+  assert.equal(withoutComments(text, "cobol"), text, "a language it does not read");
+  assert.equal(withoutComments(`${text}s = "a;\n`, "c"), `${text}s = "a;\n`, "a string with no end");
+  assert.equal(withoutComments(`${text}/* a\n`, "java"), `${text}/* a\n`, "a comment with no end");
+  const large = text + "x;\n".repeat(700_000);
+  assert.equal(withoutComments(large, "c"), large, "one too large to read");
+  assert.equal(withoutComments("a page // CALL(x)\n", "php"), "a page // CALL(x)\n", "one with no PHP in it");
 });
