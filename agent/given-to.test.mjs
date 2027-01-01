@@ -396,6 +396,99 @@ test("a name that anything else is given to, in a way semgrep follows, is never 
   }
 });
 
+test("a value can start, or go on, after a line break, a blank line or a comment line", () => {
+  // `@` is where the line breaks.
+  const all = ["cmd =@ other", "cmd +=@ other", "cmd.x =@ other", "cmd[0] =@ other"];
+  const forms = {
+    javascript: [...all, "[cmd] =@ other", "({ a: cmd } =@ other)", "const { cmd } =@ other", "cmd = await@ other", "cmd = typeof@ other", "cmd = !@ other", "cmd =!@ other", "cmd = x?@ other : y", "cmd = x +@ other", "cmd = x@ + other"],
+    typescript: [...all, "let cmd: string@ = other", "let cmd:@ string = other", "let cmd: A |@ B = other", "let cmd: { a: string }@ = other", "let cmd: Map<A, B> = other@", "let [cmd]: T =@ other"],
+    kotlin: [...all, "val (cmd, y) =@ other", "val cmd: String@ = other", "val cmd:@ String = other", "val cmd: Map<A, B> =@ other", "cmd = x ?:@ other", "cmd = x ?: if (y)@ other@ else y", "cmd = !@ other"],
+    ruby: [...all, "cmd, x =@ other", "cmd,@ x = other, 1", "(cmd, x), y =@ other", "cmd <<@ other", "cmd = x ?@ other : x", "cmd = x || begin@ other@ end", "cmd = x rescue@ other", "cmd = x@ .y(other)", "for cmd in@ other do end"],
+    go: [...all, "cmd :=@ other", "cmd, x :=@ g(other)", "cmd,@ x = other, 1", "cmd = <-@ other", "cmd <-@ other", "for _, cmd := range@ other { }", "for _, cmd :=@ range other { }", "var cmd *@ T = other", "if cmd :=@ other; x { }"],
+    python: ["cmd = (@ other)", "cmd = g(@ other)", "(cmd,@ x) = other", "f(cmd :=@ other)"],
+    php: ["$cmd =@ $other;", "$cmd .=@ $other;", "[$cmd] =@ $other;", "list($cmd) =@ $other;"],
+    java: ["cmd =@ other;", "cmd +=@ other;", "String@ cmd@ =@ other;", "for (T cmd :@ other) { }"],
+    csharp: ["cmd =@ other;", "cmd +=@ other;", "(cmd, x) =@ other;", "foreach (var cmd in@ other) { }"],
+    rust: ["cmd =@ other;", "cmd +=@ other;", "let (cmd, x) =@ other;", "let cmd:@ A<B, C>@ =@ other;", "for cmd in@ other { }"],
+    c: ["cmd =@ other;", "cmd +=@ other;", "*cmd =@ other;"],
+    cpp: ["cmd =@ other;", "auto [cmd, x] =@ other;", "cmd <<@ other;"],
+  };
+  for (const [lang, sources] of Object.entries(forms)) {
+    const own = lang === "php" ? "$cmd" : "cmd";
+    const note = ["python", "ruby"].includes(lang) ? "# note" : "// note";
+    const known = new Set([own, "x", "y"]);
+    for (const source of sources)
+      for (const gap of ["\n", "\n\n", `\n${note}\n`, `\n\n ${note}\n\n ${note}\n`])
+        assert.notEqual(leftAt(own, known, source.replaceAll("@", gap), lang), "none", `${lang}: ${JSON.stringify(source.replaceAll("@", gap))}`);
+  }
+});
+
+test("a value ends with its line where the language ends it", () => {
+  for (const [lang, source] of [
+    ["javascript", "cmd = x\nz = other"],
+    ["javascript", "switch (x) { case cmd:\n z = other }"],
+    ["typescript", "cmd = x!\nz = other"],
+    ["typescript", "let cmd: A\nz = other"],
+    ["python", "cmd = x\nz = other"],
+    ["python", "if cmd:\n z = other"],
+    ["kotlin", "cmd = x!!\nz = other"],
+    ["kotlin", "val cmd: String\nz = other"],
+    ["ruby", "cmd = x.empty?\nz = other"],
+    ["ruby", "cmd = x.strip!\nz = other"],
+    ["ruby", "cmd = x if y\nz = other"],
+    ["ruby", "for cmd in x\n z = other\nend"],
+    ["go", "cmd = x\nz = other"],
+    ["go", "cmd++\nz = other"],
+    ["go", "cmd = x\n*z = other"],
+    ["ruby", "cmd = x\n[z].each { other }"],
+    ["typescript", "(cmd: A, z = other) => cmd"],
+    ["typescript", "let cmd: A<B<C>>, z = other"],
+  ])
+    assert.equal(leftAt("cmd", new Set(["cmd", "x", "y"]), source, lang), "none", `${lang}: ${source}`);
+});
+
+test("a value with nothing in it, or that stops at a sign, cannot be told", () => {
+  for (const [lang, source] of [
+    ["javascript", "cmd = ;"],
+    ["javascript", "cmd ="],
+    ["javascript", "cmd = \n"],
+    ["javascript", "cmd = a + ;"],
+    ["javascript", "for (const cmd of ) b"],
+    ["python", "cmd =\nb"],
+    ["python", "cmd = a +\nb"],
+    ["python", "for cmd in :\n b"],
+    ["go", "cmd <- ;"],
+  ])
+    assert.equal(givenTo("cmd", wordsOf(source, lang), lang), null, `${lang}: ${source}`);
+});
+
+test("what a function gives back is asked about where the function is itself a value", () => {
+  const left = (lang, source, value = "cmd", params = ["cmd"]) => leftAt(value, new Set(params), source, lang);
+  for (const [lang, source, value, params] of [
+    ["javascript", "(cmd, get) => { cmd = get(); exec(cmd); }"],
+    ["javascript", "(cmd, get) => { exec(get()); }", "get()"],
+    ["javascript", "(cmd) => { const get = () => other; cmd = get(); exec(cmd); }"],
+    ["javascript", "(cmd) => { cmd = other; exec(cmd()); }", "cmd()"],
+    ["javascript", "(cmd, x) => { x = other; cmd = x(); exec(cmd); }", "cmd", ["cmd", "x"]],
+    ["python", "def f(cmd, get):\n  cmd = get()\n  os.system(cmd)"],
+    ["go", "func f(cmd string, get func() string) { cmd = get(); g(cmd) }"],
+    ["php", "function f($cmd, $get) { $cmd = $get(); system($cmd); }", "$cmd", ["$cmd"]],
+  ])
+    assert.equal(left(lang, source, value, params), "open", `${lang}: ${source}`);
+  for (const [lang, source, value, params] of [
+    ["javascript", "(cmd) => { cmd = trim(cmd); exec(cmd); }"],
+    ["javascript", "(cmd) => { a.trim = b; cmd = trim(cmd); exec(cmd); }"],
+    ["javascript", "(cmd) => { exec(cmd()); }", "cmd()"],
+    ["python", "def get(): pass\ndef f(cmd):\n  cmd = get()\n  os.system(cmd)"],
+    ["php", "function f($cmd) { f(get); $cmd = get(); system($cmd); }", "$cmd", ["$cmd"]],
+    ["java", "void f(String cmd, T get) { cmd = get(); }"],
+    ["ruby", "def f(cmd, get)\n cmd = get()\nend"],
+    ["cpp", "cmd = trim(cmd); trim(other);"],
+    ["cpp", "trim(other); system(trim(cmd));", "trim(cmd)"],
+  ])
+    assert.equal(left(lang, source, value, params), "none", `${lang}: ${source}`);
+});
+
 test("a name that is only read is given nothing", () => {
   for (const [lang, source] of Object.entries(READS)) assert.deepEqual(givenTo(lang === "php" ? "$cmd" : "cmd", wordsOf(source, lang), lang), [], lang);
 });

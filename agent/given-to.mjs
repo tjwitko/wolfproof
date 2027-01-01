@@ -113,7 +113,8 @@ function plain(text, i, out, lang) {
   }
   const v = [...(SIGNS_OF[lang] || []), ...SIGNS].find((s) => text.startsWith(s, i)) || text[i];
   // PHP's point joins two strings.
-  out.push(sign(lang === "php" && v === "." ? "+" : v));
+  // `tight`: with nothing before it, as in Ruby's `a.empty?`, which is no `a ? b : c`.
+  out.push({ ...sign(lang === "php" && v === "." ? "+" : v), tight: /\S/.test(text[i - 1] || " ") });
   return i + v.length;
 }
 
@@ -362,20 +363,35 @@ export function wordsOf(text, lang) {
 
 /**
  * The names a value is made of: `values`, and `receivers`, those a method is only called on, as `$` in
- * `$.trim(x)`. A property's name and a function's own are neither. `list` is what wordsOf gives.
+ * `$.trim(x)`. A property's name and a function's own are neither, and the second are in `called`, where the
+ * function can be what a name was given. `list` is what wordsOf gives.
  */
 export function namesOf(list) {
   const values = new Set();
   const receivers = new Set();
+  const called = new Set();
   const t = list.filter((x) => x.k !== "line");
   for (let i = 0; i < t.length; i++) {
     if (t[i].k !== "word" || WORDS.has(t[i].v) || (t[i - 1]?.k === "sign" && ACCESS.has(t[i - 1].v))) continue;
-    if (t[i + 1]?.v === "(") continue;
+    if (t[i + 1]?.v === "(") {
+      called.add(t[i].v);
+      continue;
+    }
     let j = i + 1;
     while (t[j]?.k === "sign" && ACCESS.has(t[j].v) && t[j + 1]?.k === "word") j += 2;
     (j > i + 1 && t[j]?.v === "(" ? receivers : values).add(t[i].v);
   }
-  return { values, receivers };
+  return { values, receivers, called };
+}
+
+// Where a variable and a function of one name are told apart by how they are written.
+const APART = new Set(["java", "ruby"]);
+
+/** Whether what is called `name` in `list` can be a value it was given: it is mentioned other than to call it. */
+export function isGiven(name, list, lang) {
+  if (APART.has(lang) || (lang === "php" && !name.startsWith("$"))) return false;
+  const t = list.filter((x) => x.k !== "line");
+  return t.some((x, i) => x.k === "word" && x.v === name && t[i + 1]?.v !== "(" && !(t[i - 1]?.k === "sign" && ACCESS.has(t[i - 1].v)));
 }
 
 // Words after which a name is read, and that are no type.
@@ -390,6 +406,8 @@ const LONG = { ruby: new Set("if unless case begin while until for".split(" ")),
 // Signs that leave the value beside them as it is, where none of what is asked before says otherwise.
 const LEAVES = new Set([...SIGNS, ...Object.values(SIGNS_OF).flat(), ..."()[]{};,:.?!+-*/%&|^~<>=", "range"]);
 const SIGNS_ON = new Set("+ - * / % & | ^ ? : < > == != === !== <= >= && || ?? ?: . ?. -> ?-> &. :: << >> >>> ** => , = =~ .. ..< ( [ {".split(" "));
+// Words that cannot end a value: what they are for comes after them, on the next line too.
+const WORDS_ON = new Set("await typeof void delete new not and or in instanceof as is if unless while until rescue else then".split(" "));
 
 // Methods that only read what they are called on, whatever is done with their result.
 const READERS = new Set(
@@ -422,31 +440,43 @@ export function givenTo(name, list, lang) {
   const operand = (i) => i >= 0 && (["number", "string"].includes(list[i]?.k) || [")", "]", "}"].includes(v(i)) || (list[i]?.k === "word" && !READS.has(list[i].v)));
   const inBrackets = (i) => ["(", "["].includes(v(list[i]?.within));
 
+  // Whether what is at `i` can be the end of a value.
+  const finishes = (i) =>
+    list[i]?.k === "word" ? !WORDS_ON.has(list[i].v) : [")", "]", "}", "++", "--", "!!"].includes(v(i)) || (["!", "?"].includes(v(i)) ? list[i].tight && operand(i - 1) : ["number", "string"].includes(list[i]?.k));
+  // Whether the line break at `i` ends the value, or the type, before it.
+  const isEnd = (i) => {
+    if (inBrackets(i) || is.ends === "never") return false;
+    if (is.ends === "always") return true;
+    const [b, a] = [back(i), on(i)];
+    if (!finishes(b) || (v(b) === "?" && lang !== "ruby")) return false;
+    // A sign that starts the next line can carry it on.
+    if (lang === "ruby" || lang === "go") return !(ACCESS.has(v(a)) || v(a) === "&&" || v(a) === "||");
+    return !(SIGNS_ON.has(v(a)) || (list[a]?.k === "string" && is.js) || (isWord(a) && /^(?:in|instanceof|as|is)$/.test(list[a].v)));
+  };
+  // What is from `from` to `to`, or null where that is no whole value: nothing, or one that stops at a sign.
+  const whole = (from, to) => {
+    const last = back(to);
+    return last >= from && finishes(last) ? list.slice(from, to) : null;
+  };
+
   // The value that starts at `i`, given by the sign at `op`.
   const valueFrom = (i, op, commas) => {
     const from = i;
-    const bracketed = inBrackets(op);
     // `if name := f(); ok {` and `if let Some(name) = b {`: the block after it is not the value.
     const headed = ["go", "rust"].includes(lang) && before(op).some((t) => t.k === "word" && /^(?:if|for|switch|while)$/.test(t.v));
-    const first = list[on(i - 1)];
-    if (first?.k === "word" && LONG[lang]?.has(first.v)) return null;
     for (; i < list.length; i++) {
       if (list[i].k === "line") {
-        if (bracketed || is.ends === "never" || i === from) continue;
-        const [b, a] = [back(i), on(i)];
-        // A sign that ends the line, or one that starts the next, carries the value on.
-        const more = b >= from && v(b) && SIGNS_ON.has(v(b)) && !(lang === "ruby" && v(b) === "?");
-        const goes = is.ends !== "always" && (lang === "ruby" || lang === "go" ? ACCESS.has(v(a)) || v(a) === "&&" || v(a) === "||" : SIGNS_ON.has(v(a)) || (list[a]?.k === "string" && is.js) || (isWord(a) && /^(?:in|instanceof|as|is)$/.test(list[a].v)));
-        if (more || goes) continue;
-        // Ruby's `do`, and a word that goes on with the value.
-        if (lang === "kotlin" && isWord(a, "else")) return null;
+        if (!isEnd(i)) continue;
+        // A word that goes on with the value.
+        if (lang === "kotlin" && isWord(on(i), "else")) return null;
         break;
       }
       if (v(i) === ";" || (headed && v(i) === "{") || (v(i) === "," && !commas) || (list[i].other != null && list[i].other < from)) break;
       if (lang === "ruby" && isWord(i, "do")) return null;
+      if (isWord(i) && LONG[lang]?.has(list[i].v) && !operand(back(i))) return null;
       if (list[i].other > i) i = list[i].other;
     }
-    return list.slice(from, i);
+    return whole(from, i);
   };
   // Everything from the start of the statement, or of the bracket around it, to `i`.
   const before = (i) => {
@@ -467,15 +497,24 @@ export function givenTo(name, list, lang) {
     const a = on(j);
     if (ASSIGNS.has(v(a))) return a;
     const from = list[j].other < j ? list[j].other : j;
-    if ((is.typed && v(a) === ":") || (lang === "go" && (isWord(a) || v(a) === "*" || v(a) === "[") && list[a - 1]?.k !== "line"))
+    if ((is.typed && v(a) === ":") || (lang === "go" && (isWord(a) || v(a) === "*" || v(a) === "[") && list[a - 1]?.k !== "line")) {
+      // `Map<K, V>`
+      let angles = 0;
       for (let x = v(a) === ":" ? a + 1 : a; x < list.length; x++) {
-        if (list[x].k === "line" || [",", ";", "{"].includes(v(x)) || (list[x].other != null && list[x].other < x)) break;
+        if (list[x].k === "line") {
+          // `case name:` has the next statement after it.
+          if (isEnd(x) || (back(x) === a && before(j).some((t) => t.k === "word" && t.v === "case"))) break;
+          continue;
+        }
+        angles += { "<": 1, ">": -1, ">>": -2, ">>>": -3 }[v(x)] || 0;
+        if ((v(x) === "," && angles <= 0) || v(x) === ";" || (list[x].other != null && list[x].other < x)) break;
         if (v(x) === "=") return x;
         if (list[x].other > x) x = list[x].other;
       }
+    }
     if (is.commas && v(a) === "," && !["(", "["].includes(v(within))) {
       let x = a;
-      while (inTarget(x) && list[x].k !== "line" && !(list[x].other < from)) x = list[x].other > x ? list[x].other + 1 : x + 1;
+      while (inTarget(x) && !(list[x].k === "line" && isEnd(x)) && !(list[x].other < from)) x = list[x].other > x ? list[x].other + 1 : x + 1;
       if (ASSIGNS.has(v(x))) return x;
     }
     return -1;
@@ -549,10 +588,12 @@ export function givenTo(name, list, lang) {
       if (isWord(x, "in") || isWord(x, "of") || v(x) === ":") {
         const from = x + 1;
         for (x = from; x < list.length; x++) {
-          if (v(x) === "{" || v(x) === ";" || list[x].other < from || (list[x].k === "line" && !inBrackets(x)) || (lang === "python" && v(x) === ":") || isWord(x, "do")) break;
+          if (v(x) === "{" || v(x) === ";" || list[x].other < from || (list[x].k === "line" && isEnd(x)) || (lang === "python" && v(x) === ":") || isWord(x, "do")) break;
           if (list[x].other > x) x = list[x].other;
         }
-        out.push(list.slice(from, x));
+        const value = whole(from, x);
+        if (!value) return null;
+        out.push(value);
         continue;
       }
     }

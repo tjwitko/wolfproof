@@ -12,7 +12,7 @@
 // Calls and request data are searched for with the rules' own patterns and without following data, which has
 // no such limit.
 
-import { givenTo, namesOf, wordsOf } from "./given-to.mjs";
+import { givenTo, isGiven, namesOf, wordsOf } from "./given-to.mjs";
 import { charOffset, LANG_OF_EXT, SEP } from "./sast-hops.mjs";
 import { builtSteps, lostBy, readInPart, skippedSpans, skippedText, WARNING } from "./sast-lost.mjs";
 import path from "path";
@@ -269,18 +269,20 @@ export function leftAt(value, params, scope, lang = "javascript") {
   const list = readAs(scope, lang);
   if (!at || !list) return "open";
   const names = namesOf(at);
-  if (!known(names.values) || !known(names.receivers)) return "open";
+  // A function that was itself given to the code can give back anything.
+  const gives = (called) => [...called].some((n) => !params.has(n) && isGiven(n, list, lang));
+  if (!known(names.values) || !known(names.receivers) || gives(names.called)) return "open";
   let maybe = false;
   // Those it is given, and those these are given in turn.
-  const asked = new Set([...names.values, ...names.receivers]);
+  const asked = new Set([...names.values, ...names.receivers, ...names.called].filter((n) => params.has(n)));
   for (const name of asked) {
     const given = givenTo(name, list, lang);
     if (!given) return "open";
     for (const part of given) {
       const from = namesOf(part);
-      if (!known(from.values)) return "open";
+      if (!known(from.values) || gives(from.called)) return "open";
       if (!known(from.receivers)) maybe = true;
-      for (const n of [...from.values, ...from.receivers]) if (params.has(n)) asked.add(n);
+      for (const n of [...from.values, ...from.receivers, ...from.called]) if (params.has(n)) asked.add(n);
     }
   }
   return maybe ? "maybe" : "none";
