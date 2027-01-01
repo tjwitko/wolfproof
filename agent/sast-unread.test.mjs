@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { readJs } from "./js-functions.mjs";
-import { hasEscapedName, leftAt, linesHeld, nameless, namesIn, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
+import { hasEscapedName, leftAt, linesHeld, nameless, rulesFor, searchRules, unreadAdvisory, unreadIn, waysOf, wordsHeld } from "./sast-unread.mjs";
 import { builtSteps, WARNING } from "./sast-lost.mjs";
 import { LANG_OF_EXT, loadRules, loadTaintRules, summaryRules } from "./sast-hops.mjs";
 import { setting } from "../lib/settings.mjs";
@@ -186,21 +186,6 @@ test("rules with one list share one search, and the search says whose it was", (
   assert.equal(new Set(rules.map((r) => r.id)).size, rules.length);
 });
 
-test("the names in a value, without its properties, functions, words and strings", () => {
-  const both = (t) => { const { values, receivers } = namesIn(t); return [[...values].sort(), [...receivers].sort()]; };
-  assert.deepEqual(both('"return " + b'), [["b"], []]);
-  assert.deepEqual(both("a.b.c + d(e)"), [["a", "e"], []]);
-  assert.deepEqual(both("$.trim(x)"), [["x"], ["$"]]);
-  assert.deepEqual(both("`ls ${dir}`"), [["dir"], []]);
-  const nested = both("`ls ${dir + `/${name}`}`")[0];
-  assert.ok(nested.includes("dir") && nested.includes("name"), "one in another");
-  assert.ok(both('f"ls {name}"')[0].includes("name"));
-  assert.ok(both('"ls $name"')[0].includes("name"));
-  assert.deepEqual(both('"ls #{name}"'), [["name"], []]);
-  assert.deepEqual(both("[...more, null]"), [["more"], []]);
-  assert.deepEqual(both("this.cmd"), [["this"], []]);
-});
-
 test("a call is read to its end only where all its value is made of was reported", () => {
   const p = (...n) => new Set(n);
   const scope = "function run(cmd, opts) { exec(cmd); }";
@@ -217,6 +202,16 @@ test("a call is read to its end only where all its value is made of was reported
   assert.equal(leftAt("cmd", p("cmd"), "[cmd] = last; exec(cmd)"), "open");
   assert.equal(leftAt("cmd", p("cmd"), "for (cmd of last) exec(cmd)"), "open");
   assert.equal(leftAt("cmd", p("cmd"), "if (cmd === last) exec(cmd)"), "none", "a comparison gives it nothing");
+  assert.equal(leftAt("cmd", p("cmd", "opts"), "cmd = opts; opts = last; exec(cmd)"), "open", "given by way of another that was reported");
+  assert.equal(leftAt("cmd", p("cmd", "opts"), "cmd = opts; opts = 'a'; exec(cmd)"), "none");
+  assert.equal(leftAt("cmd", p("cmd", "opts"), "cmd = opts.join(' '); opts = last; exec(cmd)"), "open");
+  assert.equal(leftAt("other.join(cmd)", p("cmd"), ""), "open", "another name at the call, though only a method is called on it");
+  assert.equal(leftAt("cmd.replace(/'/g, '') + last + 'a'", p("cmd"), ""), "open", "a quote in a regular expression starts no string");
+  assert.equal(leftAt("'ls ' . $last", p("$cmd"), "", "php"), "open", "PHP's point joins two strings, and is not before a property");
+  assert.equal(leftAt("'ls ' . $cmd", p("$cmd"), "system('ls ' . $cmd);", "php"), "none");
+  assert.equal(leftAt("cmd", p("cmd"), "cmd = 'a; exec(cmd)"), "open", "a source that cannot be followed");
+  assert.equal(leftAt("cmd'", p("cmd"), "exec(cmd)"), "open");
+  assert.equal(leftAt("cmd", p("cmd"), "exec(cmd)", "cobol"), "open", "a language it does not read");
 });
 
 const haveSemgrep = spawnSync("semgrep", ["--version"], { env: { ...process.env, SEMGREP_ENABLE_VERSION_CHECK: "0" } }).status === 0;
@@ -335,6 +330,7 @@ scanner("a call is open unless all its value is made of was reported, in any of 
     ["nothing was reported", "function run(c) {\n  exec(c);\n}\n", [], [3]],
     ["its one parameter was", "function run(c) {\n  exec(c);\n}\n", [{ call: "c", param: "c" }], []],
     ["its one parameter was, in a template string", "function run(c) {\n  exec(`ls -l ${c}`);\n}\n", [{ call: "`ls -l ${c", param: "c" }], []],
+    ["its one parameter was, and another function's of that name is given something else", "function run(c) {\n  exec(c);\n}\nfunction go(c) {\n  c = other;\n}\n", [{ call: "c", param: "c" }], []],
     ["one of two", "function run(c, d) {\n  exec(c + d);\n}\n", [{ call: "c + d", param: "c" }], [3]],
     ["an outer function's parameter, in a callback", "function run(c) {\n  each((x) => {\n    exec(c + x);\n  });\n}\n", [{ call: "c + x", param: "x" }], [4]],
     ["an outer function's parameter, given something else outside the callback", "function run(c) {\n  c = other;\n  each((x) => {\n    exec(c);\n  });\n}\n", [{ call: "c", param: "c" }], [5]],
@@ -364,6 +360,14 @@ scanner("a call given only a string is not open, and one given a string made of 
       const lines = (follows) => ask.leftIn(at(`run${i}.js`), { base, follows, here: sources.has(base) }, calls.get(base) || [], []).stop.map((c) => c.line);
       assert.deepEqual([lines(false), lines(true)], open ? [[3], [3]] : [[], []], `${Object.keys(values)[i]} ${JSON.stringify(calls.get(base))}`);
     });
+  });
+});
+
+test("a call whose value cannot be read is not taken for one given only a string", () => {
+  const text = 'var q = Request.Query["q"];\nProcess.Start("sh", """"ls"""" + q);\nProcess.Start("sh", "ls");\n';
+  asked({ "run.cs": text }, (ask, { at }) => {
+    const calls = ['""""ls"""" + q', '"ls"'].map((v, i) => ({ start: text.lastIndexOf(v), end: text.lastIndexOf(v) + v.length, line: i + 2 }));
+    assert.deepEqual(ask.leftIn(at("run.cs"), { base: "csharp-command-injection", follows: false, here: true }, calls, []).stop.map((c) => c.line), [2]);
   });
 });
 

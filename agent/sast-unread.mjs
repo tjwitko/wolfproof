@@ -12,6 +12,7 @@
 // Calls and request data are searched for with the rules' own patterns and without following data, which has
 // no such limit.
 
+import { givenTo, namesOf, wordsOf } from "./given-to.mjs";
 import { charOffset, LANG_OF_EXT, SEP } from "./sast-hops.mjs";
 import { builtSteps, lostBy, readInPart, skippedSpans, skippedText, WARNING } from "./sast-lost.mjs";
 import path from "path";
@@ -242,8 +243,6 @@ export const hasEscapedName = (code) => new RegExp(`[\\w$]${ESCAPE.source}|${ESC
 // Whether all that could reach a dangerous call was reported
 // ---------------------------------------------------------------------------------------------
 
-const WORDS = new Set("true false null undefined None nil True False new typeof await void in of instanceof not and or if else return NULL nullptr".split(" "));
-
 /** `text` without what its strings say, but for the values they are given: `${x}`, `#{x}`, `{x}` and `$x`. */
 function withoutStrings(text) {
   return text.replace(/"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`/g, (s) => {
@@ -255,70 +254,48 @@ function withoutStrings(text) {
 }
 
 /**
- * The names a value is made of: `values`, and `receivers`, those a method is only called on, as `$` in
- * `$.trim(x)`. A property's name and a function's own are neither.
- */
-export function namesIn(text) {
-  const code = withoutStrings(text);
-  const values = new Set();
-  const receivers = new Set();
-  for (const m of code.matchAll(/(?<![\w$])[\p{L}_$][\p{L}\w$]*/gu)) {
-    const before = code.slice(Math.max(0, m.index - 3), m.index);
-    if ((/\.\s?$/.test(before) && !before.endsWith("...")) || /->$|::$/.test(before)) continue;
-    if (WORDS.has(m[0])) continue;
-    const after = code.slice(m.index + m[0].length, m.index + m[0].length + 400);
-    if (/^\s*\(/.test(after)) continue;
-    (/^(?:\s*(?:\?\.|\.|->|::)\s*[\p{L}\w$]+)+\s*\(/u.test(after) ? receivers : values).add(m[0]);
-  }
-  return { values, receivers };
-}
-
-/** What is assigned to `name` in `text`, or null where that cannot be told from the text. */
-function assignedTo(name, text) {
-  const n = escape(name);
-  if (new RegExp(`[[{][^[\\]{}()]{0,500}(?<![\\w$.])${n}(?![\\w$])[^[\\]{}()]{0,500}[\\]}]\\s*=(?![=>])`).test(text)) return null;
-  const out = [];
-  for (const m of text.matchAll(new RegExp(`(?<![\\w$.])${n}\\s*(?:(?:[-+*/%&|^.]|<<|>>>?|\\*\\*|&&|\\|\\||\\?\\?|:)?=(?![=>])|\\s(?:of|in)\\s)`, "g"))) {
-    const from = m.index + m[0].length;
-    let depth = 0;
-    let to = from;
-    for (; to < text.length; to++) {
-      const ch = text[to];
-      if ("([{".includes(ch)) depth++;
-      else if (")]}".includes(ch) && --depth < 0) break;
-      else if (depth === 0 && (ch === ";" || ch === ",")) break;
-      else if (depth === 0 && ch === "\n" && text.slice(from, to).trim() && !/[-+*/%&|^.,=?:(<>]\s*$/.test(text.slice(from, to))) break;
-      else if (to - from > 5000) return null;
-    }
-    out.push(text.slice(from, to));
-  }
-  return out;
-}
-
-/**
  * What a rule for helpers left unread at one dangerous call: "none", "maybe" or "open". `value` is the text
  * at the call, `params` the parameters it was reported for there, `scope` the text of the function, or of the
  * file where that is not known.
  *
  * A function around the call, however far out, or a variable outside all of them shows as a name in the value,
- * or in what is assigned to one. "maybe" is where such a name is only what a method is called on.
+ * or in what is given to one. "maybe" is where such a name is only what a method is called on. "none" is only for
+ * where that could be told of every mention of every name (given-to.mjs), in `lang`, the language of both.
  */
-export function leftAt(value, params, scope) {
+export function leftAt(value, params, scope, lang = "javascript") {
   if (!params.size) return "open";
   const known = (names) => [...names].every((n) => params.has(n));
-  const at = namesIn(value);
-  if (!known(at.values) || !known(at.receivers)) return "open";
+  const at = readAs(value, lang);
+  const list = readAs(scope, lang);
+  if (!at || !list) return "open";
+  const names = namesOf(at);
+  if (!known(names.values) || !known(names.receivers)) return "open";
   let maybe = false;
-  for (const name of [...at.values, ...at.receivers]) {
-    const given = assignedTo(name, scope);
+  // Those it is given, and those these are given in turn.
+  const asked = new Set([...names.values, ...names.receivers]);
+  for (const name of asked) {
+    const given = givenTo(name, list, lang);
     if (!given) return "open";
-    for (const text of given) {
-      const from = namesIn(text);
+    for (const part of given) {
+      const from = namesOf(part);
       if (!known(from.values)) return "open";
       if (!known(from.receivers)) maybe = true;
+      for (const n of [...from.values, ...from.receivers]) if (params.has(n)) asked.add(n);
     }
   }
   return maybe ? "maybe" : "none";
+}
+
+// The functions of a file are asked about many times over.
+const lastRead = new Map();
+function readAs(text, lang) {
+  const key = `${lang} ${text}`;
+  const had = lastRead.get(key);
+  if (had !== undefined) return had;
+  const list = wordsOf(text, lang);
+  if (lastRead.size > 15) lastRead.delete(lastRead.keys().next().value);
+  lastRead.set(key, list);
+  return list;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -472,8 +449,9 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     const said = new Map();
     for (const x of results) (said.get(at(x)) || said.set(at(x), new Set()).get(at(x))).add(String(x.extra?.message || "").split(SEP)[2]);
     const text = textOf(file);
+    const lang = LANG_OF_EXT[path.extname(file)];
     // Nothing reaches a call that is given only strings and numbers.
-    const varies = calls.filter((c) => text == null || c.start == null || /[\p{L}_$]/u.test(withoutStrings(valueOf(text, c))));
+    const varies = calls.filter((c) => text == null || c.start == null || (readAs(valueOf(text, c), lang)?.some((x) => x.k === "word") ?? true));
     if (!follows) {
       const unsaid = varies.filter((c) => !said.has(`${c.start}:${c.end}`));
       return here ? { stop: unsaid, note: [] } : { stop: [], note: unsaid };
@@ -482,7 +460,7 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     const maybe = [];
     for (const c of varies) {
       const params = said.get(`${c.start}:${c.end}`) || new Set();
-      const how = !params.size || text == null ? "open" : leftAt(valueOf(text, c), params, scopeOf(file, text, charOffset(text, c.start), params));
+      const how = !params.size || text == null ? "open" : leftAt(valueOf(text, c), params, scopeOf(file, text, charOffset(text, c.start), params), lang);
       if (how !== "none") (how === "open" ? open : maybe).push(c);
     }
     if (open.length && inProject(base)) return { stop: open, note: maybe };
@@ -497,10 +475,12 @@ export function unreadIn({ taint, files, aside = [], unsearched = [], partRead =
     return open ? value + (/^\s*\}?`/.exec(text.slice(end, end + 200))?.[0] || "") : value;
   }
 
+  const takes = (param, name) => readAs(param, "javascript")?.some((x) => x.k === "word" && x.v === name);
+
   // The functions around the call that have those parameters, or the whole file where that is not known.
   function scopeOf(file, text, at, params) {
     const around = (scriptOf(file)?.functions || []).filter((f) => f.from <= at && at < f.to);
-    const named = [...params].map((p) => around.filter((f) => f.params.some((q) => namesIn(q).values.has(p))).sort((a, b) => a.to - a.from - (b.to - b.from))[0]);
+    const named = [...params].map((p) => around.filter((f) => f.params.some((q) => takes(q, p))).sort((a, b) => a.to - a.from - (b.to - b.from))[0]);
     return named.every(Boolean) ? named.map((f) => text.slice(f.from, f.to)).join("\n;") : text;
   }
 

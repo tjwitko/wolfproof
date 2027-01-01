@@ -1632,6 +1632,14 @@ function given() {
   return out;
 }
 
+// A helper semgrep reports with the parameter its call is given, and that gives it something else as well: in the
+// first pass, and one that passes its own on to it, in a helper pass. `request.args` is in another file.
+const GIVEN_MORE = {
+  FIRST: (more) => `import os\ndef helper(cmd):\n    ${more}\n    os.system(cmd)\n`,
+  HOP: (more) => `def wrap(c):\n    ${more}\n    helper(c)\n# HOP_SUMMARY\n`,
+};
+const WAYS_IN = ["NAME = last", "NAME.x = last", "NAME['x'] = last", "x, NAME = last", "(x, (y, NAME)) = last", "NAME: str = last", "NAME = 'a' \\\n      + last", "for x, NAME in last: pass", "with last as NAME: pass"];
+
 // What v1.26.2 (commit 578477f) says in each: its own output, made by running `given` with its code.
 const IN_1_26_2 = {
   LATE_FIRST: "stops stops stops",
@@ -1667,6 +1675,23 @@ test("whatever way semgrep gives up on a file, no less is said of it than v1.26.
     if (byChoice[word]) assert.equal(now[word], byChoice[word], word);
     else now[word].split(" ").forEach((is, i) => assert.ok(rank.indexOf(is) >= rank.indexOf(was.split(" ")[i]), `${word}: ${now[word]}, and was ${was}`));
   }
+});
+
+test("a file whose results semgrep dropped, and that it stops early in when it reads it again, is named as v1.26.2 named it", () => {
+  // Which of the files, one for each of `ways`, are not named in a line the run stops for.
+  const unnamed = (pass, ways, word) => {
+    const name = pass === "HOP" ? "c" : "cmd";
+    const files = Object.fromEntries(ways.map((more, i) => [`a${i}.py`, `${GIVEN_MORE[pass](more.replaceAll("NAME", name))}# ${word} AT_ARGUMENT\n`]));
+    const r = stopped({ "view.py": VIEW, ...(pass === "HOP" ? { "lib.py": DEFINES } : {}), ...files });
+    return ways.filter((_, i) => !r.lines.some((l) => new RegExp(`(?<![\\w/])a${i}\\.py`).test(l)));
+  };
+  // v1.26.2 named every such file, whatever is in it.
+  assert.deepEqual(unnamed("FIRST", WAYS_IN.slice(1, 3), "MANY_FIRST SLOW_FIRST"), []);
+  assert.deepEqual(unnamed("HOP", WAYS_IN.slice(1, 3), "MANY_HOP SLOW_TOO"), []);
+  // It said nothing of one semgrep did not drop.
+  assert.deepEqual(unnamed("FIRST", WAYS_IN, "SLOW_FIRST"), []);
+  // Where nothing else is given to it, what was read is all there is.
+  assert.deepEqual(unnamed("FIRST", ["NAME = NAME.strip()"], "SLOW_FIRST"), ["NAME = NAME.strip()"]);
 });
 
 test("the search for request data does not use up the time for scanning files again", () => {
