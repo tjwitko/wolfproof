@@ -1577,7 +1577,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
           }
           return doc;
         };
-        const read = (these) => {
+        const readCalls = (these) => {
           const doc = look(these, chunk);
           for (const f of these) cut.set(f, stillCut(cut.get(f), doc, f));
         };
@@ -1586,9 +1586,9 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
         early.lookForCalls([...cut.keys()], asked);
         const reach = (f, others) => early.judgeCalls(f, unitsIn(f), (unit) => foundFor(f, unit), () => cut.get(f), false, others).size > 0;
         const again = [...cut.keys()].filter((f) => reach(f));
-        if (again.length) read(again);
+        if (again.length) readCalls(again);
         for (const f of cut.keys()) {
-          if (again.includes(f) && cut.get(f).size && reach(f)) read([f]);
+          if (again.includes(f) && cut.get(f).size && reach(f)) readCalls([f]);
           const at = cut.get(f);
           if (!at.size) continue;
           let others = null;

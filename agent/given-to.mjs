@@ -356,8 +356,9 @@ const UNSURE = {
   php: /<\?(?!php(?![\w])|=)/i,
   // `"`, `'`, `*`, `/`, `\` and the line breaks, written as Java reads them before all else.
   java: /\\u+00(?:2[27aAfF]|5[cC]|0[aAdD])/,
-  javascript: /<!--|^[ \t]*-->/m,
-  typescript: /<!--|^[ \t]*-->/m,
+  // The start of an HTML comment, in a form Semgrep's own parser does not take for one in this file.
+  javascript: /<!-{2}|^[ \t]*-->/m,
+  typescript: /<!-{2}|^[ \t]*-->/m,
 };
 const MOST_READ_FOR_COMMENTS = 2 * 1024 * 1024;
 
