@@ -34,7 +34,8 @@
 // reasons that are not a rule change, and that difference is exactly what reads as one.
 //
 // An app may list under `notChecked` what is known not to be checked in it: the start of each line, with
-// the file and the reason (not-checked.mjs). Any other such line is still something not measured.
+// the file and the reason (not-checked.mjs). Any other such line is still something not measured. A line with
+// `countMayVary` is known with any count of functions. The lines are printed whole, as this run said them.
 //
 // Exit: 0 every app matches, 1 a count moved, 3 something could not be measured.
 import { readFileSync, rmSync, writeFileSync } from "fs";
@@ -43,7 +44,7 @@ import { fileURLToPath } from "url";
 
 import { LIMITS, sastScan } from "../agent/sast.mjs";
 import { checkout, existing } from "./fetch.mjs";
-import { notChecked } from "./not-checked.mjs";
+import { asSaid, notChecked } from "./not-checked.mjs";
 import { toolchain, toolchainDrift } from "../lib/toolchain.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -161,7 +162,7 @@ for (const app of manifest.apps) {
     incomplete++;
     continue;
   }
-  if (scan.couldNotRun) console.log(`  as expected, not all checked in ${app.name}: ${app.notChecked.join(" ")}`);
+  if (scan.couldNotRun) console.log(asSaid(app.name, scan.couldNotRun));
   const got = count(scan);
   findingsAt[app.name] = scan.findings.filter((f) => f.blocking).map((f) => `${f.rule} ${f.at}`);
   if (UPDATE) {

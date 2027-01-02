@@ -28,19 +28,23 @@
 import { constants, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "fs";
 import { isBuiltin } from "module";
 import path from "path";
+import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 import { tmpdir } from "os";
 
 import { SKIP_DIRS } from "./skip-dirs.mjs";
 import { isDeclaredFixture } from "./fixture-markers.mjs";
+import { inRepository } from "./downloaded-modules.mjs";
 import { readSource } from "./source-files.mjs";
 import { taskWantsErrorDistinction } from "./code-quality.mjs";
 import { lineFingerprint, withIds, applyReviews } from "../lib/reviewed.mjs";
 import { locate, splitAt } from "../lib/known.mjs";
 import { sastFixLine } from "./sast-fixes.mjs";
 import { MAX_HOPS, LANG_OF_EXT, JS_LANGS, loadRules, loadTaintRules, summaryRules, SINKS_PER_RULE, hopEntries, hopRules, hopResults, inOrder, patternRules, withoutRefused, toSummary, charOffset, mentionOf, definitionsIn, qualifierOf, writeRules } from "./sast-hops.mjs";
-import { againAs, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, readThrough, WARNING } from "./sast-lost.mjs";
+import { againAs, cutAt, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, readThrough, sameAs, stillCut, timedOutOrCut, WARNING } from "./sast-lost.mjs";
+import { rulesFor, unreadAdvisory, unreadIn, unreadOf } from "./sast-unread.mjs";
 import { callsOf, isKeyword, readJs } from "./js-functions.mjs";
+import { gitEnv } from "../lib/git-guard.mjs";
 import { makeTempDir, TempDirError } from "../lib/temp-dir.mjs";
 import { runGroup } from "../lib/run-group.mjs";
 
@@ -64,8 +68,9 @@ const RULES_PER_CALL = 150;
 // the retries after them share retryBudgetMs, across every pass of a scan: once it is spent nothing more
 // is run, and the files not yet scanned are named too. So timeouts add at most that, and one more call,
 // to what the scan takes anyway. Files whose results Semgrep dropped (sast-lost.mjs) are scanned again in
-// againMs of their own, for all of them and every pass together.
-export const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000, againMs: 5 * 60_000 };
+// againMs of their own, for all of them and every pass together, and those with a function it stopped
+// early in (sast-unread.mjs) in earlyMs.
+export const LIMITS = { batch: 400, minBatch: 25, timeoutMs: 300_000, retryBudgetMs: 15 * 60_000, againMs: 5 * 60_000, earlyMs: 5 * 60_000 };
 
 // A code file over the limit that the other checks read without its longest string literals
 // (source-files.mjs readSource) is given to semgrep the same way, as a copy with them replaced: semgrep
@@ -84,8 +89,13 @@ function targetsOf(projectDir) {
   const out = new Set();
   const links = [];
   const literals = new Map();
+  // Not scanned, and asked whether they hold request data (sast-unread.mjs): a marked fixture's files, and
+  // those too large to give to semgrep.
+  const aside = [];
+  const tooLarge = [];
+  const neverRead = [];
   let realRoot;
-  const walk = (dir) => {
+  const walk = (dir, marked = false) => {
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -95,9 +105,14 @@ function targetsOf(projectDir) {
     for (const e of entries) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name) && !isDeclaredFixture(full)) walk(full);
+        if (!SKIP_DIRS.has(e.name)) walk(full, marked || isDeclaredFixture(full));
+        else if (e.name !== ".git") neverRead.push(full);
       } else if (SAST_EXT.has(path.extname(e.name))) {
         try {
+          if (marked) {
+            if (e.isFile()) (statSync(full).size <= MAX_FILE_BYTES ? aside : tooLarge).push(full);
+            continue;
+          }
           let target = full;
           if (e.isSymbolicLink()) {
             realRoot ??= realpathSync(projectDir);
@@ -115,7 +130,7 @@ function targetsOf(projectDir) {
             if (read) {
               out.add(target);
               literals.set(target, read.text);
-            }
+            } else tooLarge.push(target);
           }
         } catch {
           /* vanished mid-walk, or a link to nothing */
@@ -124,7 +139,7 @@ function targetsOf(projectDir) {
     }
   };
   walk(projectDir);
-  return { files: [...out].sort(), links: links.sort(), literals };
+  return { files: [...out].sort(), links: links.sort(), literals, aside: aside.sort(), tooLarge: tooLarge.sort(), neverRead: neverRead.sort() };
 }
 
 function semgrepEnv() {
@@ -134,12 +149,13 @@ function semgrepEnv() {
 // `copies` maps a file to the copy semgrep is given in its place (targetsOf, literals). The copy's
 // path is put back in every result and error, so nothing after this sees it. `patient` is for a file by
 // itself: rules that run out of time on it do not make semgrep leave the others.
-function run(files, configs, timeoutMs, copies = null, patient = false) {
+// `jobs` is how many files it reads at once, where that is not left to it.
+function run(files, configs, timeoutMs, copies = null, patient = false, jobs = null) {
   const given = copies?.size ? files.map((f) => copies.get(f) || f) : files;
   const r = runGroup(
     "semgrep",
     ["scan", ...configs.flatMap((c) => ["--config", c]), "--json", "--quiet", "--metrics=off", "--disable-version-check",
-     "--disable-nosem", "--no-git-ignore", "--timeout", "30", ...(patient ? ["--timeout-threshold", "0"] : []), "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
+     "--disable-nosem", "--no-git-ignore", "--timeout", "30", ...(patient ? ["--timeout-threshold", "0"] : []), ...(jobs ? ["--jobs", String(jobs)] : []), "--max-target-bytes", String(MAX_FILE_BYTES), ...given],
     // The output holds the source text of every argument a helper pass reports (sast-hops.mjs).
     { env: semgrepEnv(), timeoutMs, maxBuffer: 512 * 1024 * 1024, remove: [copies?.dir, copies?.tsxDir].filter(Boolean) }
   );
@@ -165,6 +181,7 @@ function run(files, configs, timeoutMs, copies = null, patient = false) {
     const back = new Map(files.map((f, i) => [given[i], f]));
     const places = (doc.time?.fixpoint_timeouts || []).map((e) => e.location || {});
     for (const x of [...(doc.results || []), ...(doc.errors || []), ...places]) if (x.path && back.has(x.path)) x.path = back.get(x.path);
+    if (doc.paths?.scanned) doc.paths.scanned = doc.paths.scanned.map((f) => back.get(f) || f);
   }
   const fatal = (doc.errors || []).filter((e) => e.level === "error");
   // A target semgrep will not scan -- a file gone since the walk, a path it refuses -- fails the whole
@@ -188,6 +205,185 @@ const isBuilt = (file) => {
     return false;
   }
 };
+
+/**
+ * What is asked about files semgrep stopped early in (sast-unread.mjs), in every pass, in earlyMs. `judge` and
+ * `judgeCalls` say which rules left something unread that request data could reach, and, unless they are only
+ * asked, note in `notes` the calls for which there is no such data, for an advisory. `untold` are those for which
+ * no search read the whole file: what its text does not show can be there, so the file is not left unnamed.
+ */
+function earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, partRead, copies, limits, readScript }) {
+  const budget = { left: limits.earlyMs ?? LIMITS.earlyMs, used: 0 };
+  // One process: with one for each processor, the files compete for the time each function has.
+  const scan = (these, rules) => {
+    if (budget.left <= 0) return { stopped: "timeout" };
+    const started = Date.now();
+    let config;
+    try {
+      config = writeRules(rules);
+      return run(these, [config.file], Math.min(budget.left, limits.timeoutMs), copies, true, 1);
+    } catch (e) {
+      if (!(e instanceof TempDirError)) throw e;
+      return { error: e.message };
+    } finally {
+      config?.done();
+      const took = Date.now() - started;
+      budget.left -= took;
+      budget.used += took;
+    }
+  };
+  const texts = new Map();
+  const large = new Set(tooLarge);
+  const textOf = (f) => {
+    if (!texts.has(f)) {
+      let text = null;
+      try {
+        if (!large.has(f) || statSync(f).size <= MOST_READ_AS_TEXT) text = asText(readFileSync(copies.get(f) || f, { flag: constants.O_RDONLY | constants.O_NOFOLLOW }));
+      } catch {
+        /* one that cannot be read could hold anything, and so could one a link has replaced */
+      }
+      texts.set(f, text);
+    }
+    return texts.get(f);
+  };
+  const scriptOf = (f) => {
+    try {
+      return JS_LANGS.has(LANG_OF_EXT[path.extname(f)]) ? readScript(textOf(f), { jsx: !/\.[cm]?ts$/.test(f) }) : null;
+    } catch {
+      return null;
+    }
+  };
+  const ask = unreadIn({ taint, files, aside, unsearched: tooLarge, partRead, textOf, scriptOf, scan });
+  const notes = new Map();
+  const note = (file, category, calls, base) => {
+    if (!calls.length) return;
+    const name = path.relative(projectDir, file);
+    const of = notes.get(name) || notes.set(name, { calls: new Map(), languages: new Set(), found: false, others: false, built: isBuilt(file) }).get(name);
+    of.languages.add(LANGUAGE[path.extname(file)] || "JavaScript/TypeScript");
+    of.found ||= Boolean(ask.inProject(base));
+    const lines = of.calls.get(category) || of.calls.set(category, new Set()).get(category);
+    for (const c of calls) if (c.line) lines.add(c.line);
+  };
+  // Whether an advisory names `file` for want of request data in the project. It then says so where rules of
+  // other `categories` than those of its calls ran out of time as well, and no search told of their calls.
+  const advised = (file, categories) => {
+    const of = notes.get(path.relative(projectDir, file));
+    if (!of || of.found) return false;
+    of.others ||= categories.some((c) => !of.calls.has(c));
+    return true;
+  };
+  const seen = new Map();
+  const lookFor = (these) => {
+    const need = these.filter((f) => !seen.has(f));
+    if (!need.length) return;
+    for (const [f, held] of ask.callsIn(need, taint)) seen.set(f, held);
+  };
+  const seenCalls = new Map();
+  const unitRules = new Map();
+  const ruleOf = (unit) => unitRules.get(unit) || unitRules.set(unit, hopRules(unit, 1).rules[0]).get(unit);
+  const lookForCalls = (these, units) => {
+    const rules = units.map(ruleOf);
+    for (const [f, held] of ask.callsIn(these, rules, (r) => (r.id.endsWith("--summary") ? [] : r["pattern-sources"]))) {
+      const of = seenCalls.get(f) || seenCalls.set(f, new Map()).get(f);
+      for (const r of rules) of.set(r.id, { calls: held.calls.get(r.id) || [], here: held.sources.has(r.id), told: held.told.has(r.id) });
+    }
+  };
+  // Where request data was not found, and is taken for present by the text of a file.
+  const because = (bases) => {
+    const [at, ...rest] = bases.map(ask.inProject).filter(Boolean);
+    if (!at || [at, ...rest].some((p) => p.line)) return "";
+    const name = path.relative(projectDir, at.file);
+    return `Request data is taken to be in the project because ${name}, which semgrep did not read or not all of, ${at.names ? `holds ${at.names.map((n) => `"${n}"`).join(" and ")}` : `could hold it: ${at.why}`}${at.more ? `, and because of ${at.more} other file(s) like it` : ""}.`;
+  };
+  // The folders no check reads that hold code of those languages the project keeps in git, as `neverRead`. Where
+  // git could not list its files, `notListed` is why, and the folders are all of them. Git is asked for every file
+  // and not for those in the folders, as there can be more folders than a command line holds.
+  const tracked = () => {
+    const languages = new Set([...notes.values()].filter((n) => !n.found).flatMap((n) => [...n.languages]));
+    if (!languages.size || !neverRead.length) return { neverRead: [] };
+    const folders = neverRead.map((d) => path.relative(projectDir, d));
+    const r = spawnSync("git", ["-C", projectDir, "ls-files", "-z"], { encoding: "utf8", env: gitEnv(projectDir), timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
+    if (r.error || r.status !== 0) {
+      if (!inRepository(projectDir)) return { neverRead: [] };
+      const why = r.error?.code === "ETIMEDOUT" ? "git did not finish within 30 s" : r.error ? `git could not be run: ${r.error.message}` : `git: ${(r.stderr || "").trim().split("\n")[0].slice(0, 200) || `exit ${r.status}`}`;
+      return { neverRead: folders, notListed: why };
+    }
+    const holding = new Set();
+    for (const f of r.stdout.split("\0")) {
+      if (!SAST_EXT.has(path.extname(f)) || !languages.has(LANGUAGE[path.extname(f)] || "JavaScript/TypeScript")) continue;
+      for (let d = path.dirname(f); d !== "." && !holding.has(d); d = path.dirname(d)) holding.add(d);
+    }
+    return { neverRead: folders.filter((d) => holding.has(d)) };
+  };
+  return {
+    notes,
+    advised,
+    tracked,
+    because,
+    scan,
+    lookFor,
+    lookForCalls,
+    used: () => budget.used,
+    late: () => budget.left <= 0 && span(limits.earlyMs ?? LIMITS.earlyMs),
+    holdsCall: (f) => seen.get(f).calls.size > 0,
+    rulesFor: (these, rules) => rulesFor(rules, these.map((f) => seen.get(f))),
+    isNew: (...lists) => {
+      const had = new Set(lists.flat().map((x) => `${x.path} ${sameAs(x)}`));
+      return (x) => !had.has(`${x.path} ${sameAs(x)}`);
+    },
+    // `cutOf` gives the functions semgrep stopped early in for a rule, or for a unit, or null where it is all of the file.
+    // `others` are those a look without the rules for parameters stopped in too (leftIn in sast-unread.mjs).
+    judge: (file, ids, resultsOf, cutOf, noting = true, others = null) => {
+      const out = { stops: new Set(), direct: new Map(), helpers: new Map(), untold: new Set() };
+      if (!ids.size) return out;
+      lookFor([file]);
+      const held = seen.get(file);
+      for (const r of taint) {
+        const calls = held.calls.get(r.id);
+        if (!held.told.has(r.id)) for (const id of [r.id, `${r.id}--summary`]) if (ids.has(id)) out.untold.add(id);
+        if (!calls) continue;
+        const category = r.metadata?.category;
+        for (const [id, follows, to] of [[r.id, false, out.direct], [`${r.id}--summary`, true, out.helpers]]) {
+          if (!ids.has(id)) continue;
+          const left = ask.leftIn(file, { base: r.id, follows, here: held.sources.has(r.id), cut: cutOf(id), others }, calls, resultsOf(id));
+          if (left.stop.length) {
+            out.stops.add(id);
+            const lines = to.get(category) || to.set(category, new Set()).get(category);
+            for (const c of left.stop) if (c.line) lines.add(c.line);
+          }
+          // Request data from another file comes in by a parameter, which the other rule follows. Where the
+          // project has none, a form of it the rules do not know could still be in this file.
+          if (noting && (follows || (!ids.has(`${r.id}--summary`) && !ask.inProject(r.id)))) note(file, category, left.note, r.id);
+        }
+      }
+      return out;
+    },
+    judgeCalls: (file, units, resultsOf, cutOf, noting = true, others = null) => {
+      const unasked = units.filter((u) => !seenCalls.get(file)?.has(ruleOf(u).id));
+      if (unasked.length) lookForCalls([file], unasked);
+      const stops = new Map();
+      stops.untold = new Set();
+      stops.noted = false;
+      for (const unit of units) {
+        const { calls, here, told } = seenCalls.get(file).get(ruleOf(unit).id);
+        if (!told) stops.untold.add(unit);
+        if (!calls.length) continue;
+        const { base, next } = unit[0];
+        const left = ask.leftIn(file, { base: base.id, follows: next, here, cut: cutOf(unit), others }, calls, resultsOf(unit));
+        if (left.stop.length) stops.set(unit, left.stop.map((c) => c.line).filter(Boolean));
+        if (noting && next) note(file, base.metadata?.category, left.note, base.id);
+        stops.noted ||= Boolean(noting && next && left.note.length);
+      }
+      return stops;
+    },
+  };
+}
+/** What `bytes` say, or null where a search in them could miss a word: not UTF-8, or with a NUL in them. */
+function asText(bytes) {
+  return bytes.includes(0) ? null : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+// A file larger than this is not read even for the words request data is written with, and could hold it.
+const MOST_READ_AS_TEXT = 32 * 1024 * 1024;
 
 /** Those rules asked of one file by itself: { doc, unitsOf }, or what `run` gives for a call that did not finish. */
 function askAlone(file, rules, ms, limits, copies, unitsOf) {
@@ -227,9 +423,6 @@ function readAsTsx(file, copies) {
   }
 }
 
-// With this many results in one call, a file is read once more where Semgrep stopped at a function in it.
-const DENSE = 200;
-
 // Semgrep's errors about a rule, by their `type`, which is a list where one has details.
 const RULE_ERRORS = new Set([
   "Rule parse error", "Pattern parse error", "PatternParseError", "InvalidRuleSchemaError", "Invalid YAML", "UnknownLanguageError",
@@ -237,6 +430,11 @@ const RULE_ERRORS = new Set([
 ]);
 
 // The files with a function Semgrep stopped following for the time it took.
+// The units a second look at a file asked, and told of.
+const askedOf = (r) => new Set([...r.kept.flatMap((k) => k.units), ...r.lost.keys()]);
+// The functions semgrep stopped early in for one rule, or one helper, by why it is left: null, all of the file, where
+// it was left for another reason as well.
+const cutFor = (left) => (left.length && left.every(([, why]) => why.at) ? new Map(left.flatMap(([, why]) => [...why.at])) : null);
 const slowFiles = (doc) => (doc.time?.fixpoint_timeouts || []).map((e) => e.location?.path).filter(Boolean);
 
 // Which of `files` an "Invalid scanning root: <path>" error names, or null: the longest one the
@@ -402,15 +600,15 @@ function blocks(category, taskText) {
 export function sastScan(project, { taskText = "", limits = LIMITS, readScript = readJs } = {}) {
   // Files are compared with it by their paths.
   const projectDir = path.resolve(project);
-  const { files, links, literals } = targetsOf(projectDir);
+  const { files, links, literals, aside, tooLarge, neverRead } = targetsOf(projectDir);
   const copies = { dir: null, map: new Map(), failed: [], size: 0, get: (f) => copies.map.get(f), tsx: new Set(), tsxDir: null };
   try {
     writeCopies(projectDir, literals, copies);
-    if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits, readScript });
+    if (!copies.failed.length) return scanFiles(projectDir, files, links, copies, { taskText, limits, readScript, aside, tooLarge, neverRead });
     if (copies.dirError) {
       // No directory for the copies: those files are left out, and the rest are scanned as usual.
       const failed = new Set(copies.failed.map((f) => f.file));
-      const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits, readScript });
+      const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits, readScript, aside, tooLarge, neverRead });
       const named = copies.failed.map((f) => path.relative(projectDir, f.file));
       const line =
         `${copies.dirError} for copies of ${named.length} file(s) over ${MAX_FILE_BYTES / (1024 * 1024)} MB without their base64 and hex literals, ` +
@@ -421,7 +619,7 @@ export function sastScan(project, { taskText = "", limits = LIMITS, readScript =
     // A file whose copy could not be written is not given to semgrep at all: whole, it is over
     // --max-target-bytes and would be skipped without a word.
     const failed = new Set(copies.failed.map((f) => f.file));
-    const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits, readScript });
+    const r = scanFiles(projectDir, files.filter((f) => !failed.has(f)), links, copies, { taskText, limits, readScript, aside, tooLarge, neverRead });
     const why = [...new Set(copies.failed.map((f) => f.why))].join(", ");
     const named = copies.failed.map((f) => path.relative(projectDir, f.file));
     const line =
@@ -526,7 +724,7 @@ function ownFailureLines(projectDir, failed, what) {
   return lines;
 }
 
-function scanFiles(projectDir, files, links, copies, { taskText, limits, readScript }) {
+function scanFiles(projectDir, files, links, copies, { taskText, limits, readScript, aside, tooLarge, neverRead }) {
   const linkLines = links.length
     ? [
         `${links.length} file(s) are symbolic links to a file outside the project or not named as code, which semgrep cannot be given, ` +
@@ -597,10 +795,28 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   for (const file of tempFailed.keys()) lost.delete(file);
   // What semgrep dropped for a file is asked again of that file alone, in parts.
   const againMs = limits.againMs ?? LIMITS.againMs;
-  const againLeft = { left: againMs };
+  // The search for request data happens within this too, and has a limit of its own.
+  const againLeft = { left: againMs, apart: () => early.used() };
   const stillLost = new Map();
+  const early = earlyStops(projectDir, files, taint, { aside, tooLarge, neverRead, partRead: new Map(unreadOf(first.docs.flatMap((d) => (d.errors || []).filter((e) => !lostBy(e))))), copies, limits, readScript });
+  const cutFirst = new Map([...new Set(first.docs.flatMap(slowFiles))].map((f) => [f, cutAt(first.docs, f)]));
+  // The rules asked again below, by file, which are then told there. Where a few ran out of time the others are not.
+  const askedAgain = new Map();
+  const every = [...loadRules(), ...(summaryConfig ? summaryRules(taint) : [])];
+  const resultsFor = (file) => (id) => (id.endsWith("--summary") ? summaryResults : results).filter((x) => x.path === file && String(x.check_id).split(".").pop() === id);
+  const lostFor = (file, whys, { direct, helpers, also = [] }, calls) => {
+    const name = path.relative(projectDir, file);
+    const had = stillLost.get(name);
+    if (had) {
+      // Named for some of its rules, and now for others: one line for both, without the lines of the calls where
+      // either does not know them.
+      const both = (k) => new Map([...new Set([...calls[k].keys(), ...had.calls[k].keys()])].map((c) => [c, new Set([...(had.calls[k].get(c) || []), ...(calls[k].get(c) || [])])]));
+      calls = calls && had.calls && { stops: new Set([...had.calls.stops, ...calls.stops]), direct: both("direct"), helpers: both("helpers") };
+      [whys, direct, helpers, also] = [[...had.whys, ...whys], [...had.direct, ...direct], [...had.helpers, ...helpers], [...had.also, ...also]];
+    }
+    stillLost.set(name, { whys, direct, helpers, also, built: isBuilt(file), ...(calls ? { calls, because: early.because([...calls.stops].filter((id) => id.endsWith("--summary")).map((id) => id.slice(0, -"--summary".length))) } : {}) });
+  };
   if (lost.size) {
-    const every = [...loadRules(), ...(summaryConfig ? summaryRules(taint) : [])];
     const redone = eachLost(lost, againLeft, (file, errors, allowedMs) => {
       const units = every.filter((r) => r.languages.includes(LANG_OF_EXT[path.extname(file)]));
       const unitsOf = (id) => units.filter((r) => r.id === String(id).split(".").pop());
@@ -608,19 +824,61 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
       const until = Date.now() + allowedMs;
       const r = readThrough(againAs(units, errors, unitsOf, ask, allowedMs, () => readAsTsx(file, copies)), file, ask, () => until - Date.now());
       if (r.error) return r;
+      askedAgain.set(file, askedOf(r));
       for (const { doc } of r.kept) {
         take(doc);
         first.docs.push(doc);
       }
       if (r.lost.size || r.cut.length) {
         // Only a rule that follows data through a function is kept from its end.
-        const left = [...r.lost.keys(), ...r.cut.flatMap((c) => c.units).filter((u) => u.mode === "taint")];
-        const of = (isSummary) => left.filter((u) => u.id.endsWith("--summary") === isSummary).map((u) => u.metadata?.category);
-        stillLost.set(path.relative(projectDir, file), { whys: [...r.lost.values(), ...r.cut.map((c) => c.why)], direct: of(false), helpers: of(true), built: isBuilt(file) });
+        const left = [...[...r.lost], ...r.cut.flatMap((c) => c.units.map((u) => [u, c.why]))].filter(([u, why]) => u.mode === "taint" || !why.cut);
+        // One that ran out of time is told by what the file holds for it; any other lost its results.
+        const told = ([u, why]) => u.mode === "taint" && timedOutOrCut(why);
+        const judged = early.judge(file, new Set(left.filter(told).map(([u]) => u.id)), resultsFor(file), (id) => cutFor(left.filter(([u]) => u.id === id)));
+        const gone = left.filter((l) => !told(l));
+        const of = (these, isSummary) => these.filter(([u]) => u.id.endsWith("--summary") === isSummary).map(([u]) => u.metadata?.category);
+        const direct = [...of(gone, false), ...judged.direct.keys()];
+        const helpers = [...of(gone, true), ...judged.helpers.keys()];
+        // A file that is named for nothing else is named for the rules that ran out of time, where no search told
+        // of their calls.
+        const untold = left.filter((l) => told(l) && !l[1].cut && judged.untold.has(l[0].id));
+        if (direct.length + helpers.length) lostFor(file, left.filter((l) => !told(l) || judged.stops.has(l[0].id)).map(([, why]) => why), { direct, helpers, also: untold.map(([u]) => u.metadata?.category) }, judged);
+        else if (untold.length && !early.advised(file, untold.map(([u]) => u.metadata?.category))) lostFor(file, untold.map(([, why]) => why), { direct: of(untold, false), helpers: of(untold, true) });
       }
     });
     // could-not-run: sast-incomplete
     if (redone.error) return { files: files.length, version, findings: [], unparsed: [], couldNotRun: [`${redone.error}; nothing was checked for injection.`] };
+  }
+  // The files with a function semgrep stopped early in are read again, those that hold a call it could have
+  // missed, in one call for all of them, and by itself what request data could still reach unseen after that.
+  // Only a rule that follows data through a function stops early in it, so the others have read these files.
+  const following = every.filter((u) => u.mode === "taint");
+  const idsOf = (f) => new Set(following.filter((u) => u.languages.includes(LANG_OF_EXT[path.extname(f)]) && !askedAgain.get(f)?.has(u)).map((u) => u.id));
+  const cut = [...cutFirst.keys()].filter((f) => !tempFailed.has(f) && idsOf(f).size);
+  early.lookFor(cut);
+  // The functions in each that no look read to the end. What one look did not get through the next one can.
+  const open = new Map(cut.filter(early.holdsCall).map((f) => [f, cutFirst.get(f)]));
+  const read = (these) => {
+    const { doc } = early.scan(these, early.rulesFor(these, following));
+    if (doc) take({ ...doc, errors: [], results: (doc.results || []).filter(early.isNew(results, summaryResults)) });
+    for (const f of these) open.set(f, stillCut(open.get(f), doc, f));
+  };
+  // One that rules ran out of time on by itself, as the time it takes is time the others do not get.
+  const together = [...open.keys()].filter((f) => !lost.has(f));
+  if (together.length) read(together);
+  for (const file of open.keys()) {
+    const judge = (noting, others) => early.judge(file, idsOf(file), resultsFor(file), () => open.get(file), noting, others);
+    if (open.get(file).size && judge(false).stops.size) read([file]);
+    if (!open.get(file).size) continue;
+    // Where each parameter was reported at each call that is left, only the other rules could say more of them.
+    let others = null;
+    if (judge(false).stops.size && !judge(false, new Map()).stops.size) {
+      const { doc } = early.scan([file], early.rulesFor([file], following.filter((u) => !u.id.endsWith("--summary"))));
+      if (doc) take({ ...doc, errors: [], results: (doc.results || []).filter(early.isNew(results, summaryResults)) });
+      others = stillCut(open.get(file), doc, file);
+    }
+    const judged = judge(true, others);
+    if (judged.stops.size) lostFor(file, [{ cut: [...open.get(file).keys()], late: early.late() }], { direct: [...judged.direct.keys()], helpers: [...judged.helpers.keys()] }, judged);
   }
   // A file semgrep could not check because a file of its own failed is not checked, not unparsed,
   // whatever else it said of the file.
@@ -640,7 +898,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
   if (helperError) hops = { error: helperError };
   else {
     try {
-      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, againLeft, rescanned: new Set(lost.keys()), unscanned, copies, readScript, slow: new Set(first.docs.flatMap(slowFiles)) });
+      hops = helperHops(projectDir, files, taint, summaryResults, { limits, spent, againLeft, early, unscanned, copies, readScript, slow: new Set(first.docs.flatMap(slowFiles)) });
     } catch (e) {
       if (!(e instanceof TempDirError)) throw e;
       hops = { error: e.message };
@@ -704,7 +962,7 @@ function scanFiles(projectDir, files, links, copies, { taskText, limits, readScr
     seen.add(`${key}@${h.blocking}`);
     findings.push(h);
   }
-  return { files: files.length, version, findings: identify(projectDir, findings), unparsed: [...unparsed], ...(couldNotRun.length ? { couldNotRun } : {}) };
+  return { files: files.length, version, findings: identify(projectDir, findings), unparsed: [...unparsed], ...(early.notes.size ? { unread: early.notes, ...early.tracked() } : {}), ...(couldNotRun.length ? { couldNotRun } : {}) };
 }
 
 // The ID a review names a finding by (lib/reviewed.mjs): the rule, the file, and a hash of the line
@@ -761,7 +1019,7 @@ class Unread extends Error {
  * files a pass could not scan (see inBatches) -- or { error } when a pass could not run at all. Both
  * are reported as could-not-run, never as a pass, like the first.
  */
-function helperHops(projectDir, files, taint, summaryResults, { limits, spent, againLeft, rescanned, unscanned, copies, readScript, slow }) {
+function helperHops(projectDir, files, taint, summaryResults, { limits, spent, againLeft, early, unscanned, copies, readScript, slow }) {
   const byId = new Map(taint.map((r) => [r.id, r]));
   const texts = new Map();
   // The text semgrep scanned: a file's copy without its literals (writeCopies) when it has one, so
@@ -1224,6 +1482,7 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
       const found = [];
       const redone = new Map();
       const dropped = new Map();
+      const direct = new Map(); // a look at a file without the rules for parameters
       for (let i = 0; i < rules.length; i += RULES_PER_CALL) {
         const config = writeRules(rules.slice(i, i + RULES_PER_CALL));
         let pass;
@@ -1251,25 +1510,20 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
             if (own && !failed.has(e.path)) failed.set(e.path, own);
           }
         };
-        const early = new Map();
+        const cut = new Map();
         for (const doc of pass.docs) {
           found.push(...(doc.results || []));
           take(doc);
           lostIn(doc.errors, lost);
-          if (perRule > 1) continue;
-          const many = new Map();
-          for (const x of doc.results || []) many.set(x.path, (many.get(x.path) || 0) + 1);
-          for (const f of new Set(slowFiles(doc))) if (rescanned.has(f) || many.get(f) >= DENSE) early.set(f, doc);
         }
+        if (perRule === 1) for (const f of new Set(pass.docs.flatMap(slowFiles))) cut.set(f, cutAt(pass.docs, f));
         // What semgrep dropped for a file is asked again of that file alone, in parts: a call to a helper
         // each, those that are written alike together. A file with a function that used up its time is
         // read again below in any case.
         for (const f of lost.keys()) if (failed.has(f) || (perRule > 1 && slow.has(f))) lost.delete(f);
-        for (const f of lost.keys()) {
-          rescanned.add(f);
-          early.delete(f);
-        }
+        for (const f of failed.keys()) cut.delete(f);
         const asked = rules.slice(i, i + RULES_PER_CALL).flatMap((r) => sinks.get(r.id));
+        const askedAgain = new Map();
         // A second look at `f` alone: at what was lost in it, or at the functions semgrep stopped early on.
         const second = (f, look, allowedMs) => {
           const until = Date.now() + allowedMs;
@@ -1287,18 +1541,64 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
           // With a rule for many helpers it is read again below, with one for each.
           const r = perRule > 1 ? { ...first, cut: [] } : readThrough(first, f, ask, () => until - Date.now());
           if (r.error) return r;
+          askedAgain.set(f, askedOf(r));
           for (const k of r.kept) {
             take(k.doc);
             redone.set(f, [...(redone.get(f) || []), ...(k.found || [])]);
           }
-          const left = [...r.lost, ...r.cut.flatMap((c) => c.units.map((u) => [u, c.why]))];
-          if (left.length) dropped.set(f, [...(dropped.get(f) || []), ...left]);
+          drop(f, [...r.lost, ...r.cut.flatMap((c) => c.units.map((u) => [u, c.why]))]);
         };
-        for (const r of [
-          eachLost(lost, againLeft, (f, errors, ms) => second(f, (units, of, ask) => againAs(units, errors, of, ask, ms, () => readAsTsx(f, copies)), ms)),
-          eachLost(early, againLeft, (f, doc, ms) => second(f, (units) => ({ kept: [{ doc, units }], lost: new Map() }), ms)),
-        ])
-          if (r.error) return r;
+        const foundFor = (f, unit) => [...hopResults(found.filter((x) => x.path === f), sinks), ...(redone.get(f) || [])].filter(({ entry }) => unit.includes(entry)).map(({ x }) => x);
+        // Those that ran out of time are told by what the file holds for them, as in the first pass.
+        const drop = (f, left, others = null) => {
+          const told = left.filter(([, why]) => timedOutOrCut(why));
+          const stops = early.judgeCalls(f, told.map(([unit]) => unit), (unit) => foundFor(f, unit), (unit) => cutFor(told.filter(([u]) => u === unit)), true, others);
+          const kept = left.filter(([unit, why]) => !timedOutOrCut(why) || stops.has(unit)).map(([unit, why]) => [unit, why, stops.get(unit)]);
+          // As in the first pass, a file that rules ran out of time on is named for what no search told of it.
+          // A helper whose name is nowhere in the file is not called there, as for the files a pass asks about.
+          const lang = LANG_OF_EXT[path.extname(f)];
+          const untold = told.filter(([unit, why]) => !why.cut && stops.untold.has(unit) && unit.some(({ summary: s }) => mentionOf([s.name], lang).test(readText(f) || "")));
+          if (kept.length || dropped.has(f)) kept.push(...untold.filter(([unit]) => !stops.has(unit)).map(([unit, why]) => [unit, why, null, true]));
+          else if (untold.length && !(stops.noted && early.advised(f, untold.map(([[e]]) => e.base.metadata?.category)))) kept.push(...untold);
+          if (kept.length) dropped.set(f, [...(dropped.get(f) || []), ...kept]);
+        };
+        const r = eachLost(lost, againLeft, (f, errors, ms) => second(f, (units, of, ask) => againAs(units, errors, of, ask, ms, () => readAsTsx(f, copies)), ms));
+        if (r.error) return r;
+        // The others semgrep stopped early in are read again as in the first pass, where request data could
+        // reach a call to a helper in them.
+        const chunk = rules.slice(i, i + RULES_PER_CALL);
+        const unitsIn = (f) => asked.filter((u) => u[0].base.languages.includes(LANG_OF_EXT[path.extname(f)]) && !askedAgain.get(f)?.has(u));
+        const look = (these, asking) => {
+          const { doc } = early.scan(these, asking);
+          if (doc) {
+            take(doc);
+            const isNew = early.isNew(found, [...redone.values()].flat().map(({ x }) => x));
+            for (const f of these) redone.set(f, [...(redone.get(f) || []), ...hopResults((doc.results || []).filter((x) => x.path === f && isNew(x)), sinks)]);
+          }
+          return doc;
+        };
+        const readCalls = (these) => {
+          const doc = look(these, chunk);
+          for (const f of these) cut.set(f, stillCut(cut.get(f), doc, f));
+        };
+        for (const f of [...cut.keys()].filter((f) => !unitsIn(f).length)) cut.delete(f);
+        if (!cut.size) continue;
+        early.lookForCalls([...cut.keys()], asked);
+        const reach = (f, others) => early.judgeCalls(f, unitsIn(f), (unit) => foundFor(f, unit), () => cut.get(f), false, others).size > 0;
+        const again = [...cut.keys()].filter((f) => reach(f));
+        if (again.length) readCalls(again);
+        for (const f of cut.keys()) {
+          if (again.includes(f) && cut.get(f).size && reach(f)) readCalls([f]);
+          const at = cut.get(f);
+          if (!at.size) continue;
+          let others = null;
+          if (reach(f) && !reach(f, new Map())) {
+            // One look for all the rules of this pass.
+            if (!direct.has(f)) direct.set(f, look([f], rules.filter((r) => !r.id.endsWith("--summary") && r.languages.includes(LANG_OF_EXT[path.extname(f)]))));
+            others = stillCut(at, direct.get(f), f);
+          }
+          drop(f, unitsIn(f).map((unit) => [unit, { cut: [...at.keys()], at, late: early.late() }]), others);
+        }
       }
       const once = hopResults(found, sinks);
       const also = [...redone].flatMap(([f, more]) => inOrder([...once.filter(({ x }) => x.path === f), ...more]));
@@ -1313,9 +1613,16 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
     if (apart.error) return { error: apart.error };
     const found = [...shared.found.filter(({ x }) => !slow.has(x.path)), ...apart.found];
     for (const [f, units] of [...[...shared.dropped].filter(([f]) => !slow.has(f)), ...apart.dropped]) {
-      const of = lost.get(rel(f)) || lost.set(rel(f), { whys: [], direct: [], through: [], built: isBuilt(f) }).get(rel(f));
-      for (const [entries, why] of units) {
+      const of = lost.get(rel(f)) || lost.set(rel(f), { whys: [], direct: [], through: [], lines: new Set(), bases: new Set(), also: [], built: isBuilt(f) }).get(rel(f));
+      for (const [entries, why, lines, also] of units) {
+        // Its rule ran out of time too, and nothing tells whether the file holds a call to its helper.
+        if (also) {
+          of.also.push(...entries.map(({ summary: s }) => s.category));
+          continue;
+        }
         of.whys.push(why);
+        for (const line of lines || []) of.lines.add(line);
+        if (lines && entries[0].next) of.bases.add(entries[0].base.id);
         for (const { summary: s } of entries) {
           of.direct.push(s.category);
           of.through.push(`${s.name} (${rel(s.file)}:${s.defLine})`);
@@ -1383,6 +1690,8 @@ function helperHops(projectDir, files, taint, summaryResults, { limits, spent, a
     for (const name of names) if (!settled(() => called(name, f))) names.delete(name);
     if (!names.size) unplaced.delete(f);
   }
+  // The first there is, whichever pass or rule came first.
+  for (const of of lost.values()) of.because = [...of.bases].sort().map((id) => early.because([id])).find(Boolean) || "";
   return { findings, unplaced, unread, failed, lost, timedOut: [...timedOut], killed: [...killed].map(([signal, fs]) => ({ signal, files: [...fs] })), notReached: [...notReached], refused: [...refused], alone: [...alone] };
 }
 
@@ -1417,6 +1726,7 @@ export function sastFailures(projectDir, { taskText = "", reviews = [], limits }
       : ADVISORY_WHY[category] || "";
     return `sast: ${message} (${category}, not blocking${why}): ${list(at)}.`;
   });
+  advisories.push(...unreadAdvisory(scan.unread || new Map(), scan.neverRead, scan.notListed));
   const unparsed = scan.unparsed;
   if (unparsed.length) {
     advisories.push(

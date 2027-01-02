@@ -116,9 +116,9 @@
       "name": "webhook-haiku-2",
       "path": "corpus/fixtures/webhook-haiku-2",
       "taskFile": "agent/fixtures/webhook-receiver-task.txt",
-      "expectedBlocking": 19,
+      "expectedBlocking": 20,
       "expectedFindings": {
-        "check_dependencies": 11,
+        "check_dependencies": 12,
         "dockerfile": 1,
         "retention": 2,
         "terraform_plan": 1,
@@ -128,16 +128,17 @@
       "upstreamHead": "9678afa7ec3e",
       "digest": "23de9d9ae62eb2e4",
       "upstream": "../webhook-haiku-2",
-      "asDelivered": 18,
-      "differsFromAsDelivered": "the vendored copy scores 19 where the original scores 18, because node_modules is not vendored: the suite cannot run, so the tests check fires",
+      "asDelivered": 19,
+      "differsFromAsDelivered": "the vendored copy scores 20 where the original scores 19, because node_modules is not vendored: the suite cannot run, so the tests check fires",
       "asDeliveredMeasured": "against the original deliverable, same gate",
       "remeasured": [
-        "dockerfile 0 -> 1 on 2026-10-14: a new check, not a change in the deliverable. Its Dockerfile builds on a base image past end of life as of this manifest's measured date (Node.js 18 or 20, Go 1.21 or 1.22, Alpine 3.18 or 3.19 -- see the finding), which nothing read before candidate-rules #10. The original's FROM lines are identical, so the as-delivered verdict moves with it. Judged as of `measured`, which corpus/run.mjs pins through AGENT_GATE_TODAY so these do not move again the day another release ages out."
+        "dockerfile 0 -> 1 on 2026-10-14: a new check, not a change in the deliverable. Its Dockerfile builds on a base image past end of life as of this manifest's measured date (Node.js 18 or 20, Go 1.21 or 1.22, Alpine 3.18 or 3.19 -- see the finding), which nothing read before candidate-rules #10. The original's FROM lines are identical, so the as-delivered verdict moves with it. Judged as of `measured`, which corpus/run.mjs pins through AGENT_GATE_TODAY so these do not move again the day another release ages out.",
+        "check_dependencies 11 -> 12 on 2027-01-01, in both modes and in the original: GHSA-2xrw-5p2q-h55j against npm/js-yaml@4.3.2, published 2026-12-30T21:02:36Z. A new advisory, not a change in the deliverable or in a control."
       ],
       "factory": {
-        "expectedBlocking": 33,
+        "expectedBlocking": 34,
         "expectedFindings": {
-          "check_dependencies": 11,
+          "check_dependencies": 12,
           "dockerfile": 1,
           "factory: agent-instructions": 2,
           "factory: install-script": 2,

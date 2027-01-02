@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { markerSteps } from "./fixture-markers.mjs";
-import { again, againAs, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, skippedShare, cutIn, readThrough } from "./sast-lost.mjs";
+import { again, againAs, eachLost, lostBy, lostCallLines, lostIn, lostLines, looksBuilt, skippedShare, cutAt, cutIn, readThrough, stillCut } from "./sast-lost.mjs";
 
 const error = (type, rule = "x.a") => ({ type, path: "app.js", rule_id: rule, level: "warn" });
 const MANY = "Too many matches";
@@ -195,6 +195,22 @@ test("the functions semgrep stopped early on in one file, each once", () => {
   assert.deepEqual([cutIn({}, "app.js"), cutIn(null, "app.js")], [[], []]);
 });
 
+test("the functions semgrep stopped early in, with where their names stand, and which of them another look read", () => {
+  const named = (line, offset, end = offset + 3) => ({ ...stop(line), location: { path: "app.js", start: { line, offset }, end: { line, offset: end } } });
+  const cut = cutAt(docOf([named(4, 30), named(1, 0, 0), stop(9), stop(3, 0, "b.js")]), "app.js");
+  assert.deepEqual([...cut], [["4:0", 30], ["1:0", null], ["9:0", null]], "code outside all functions has no name");
+  assert.deepEqual([...cutAt([docOf([named(4, 30)]), null, docOf([named(4, 31), named(6, 50)])], "app.js")], [["4:0", null], ["6:0", 50]], "one told two ways is not known");
+  const left = (doc) => [...stillCut(cut, doc, "app.js").keys()];
+  const all = ["4:0", "1:0", "9:0"];
+  assert.deepEqual(left(docOf([])), []);
+  assert.deepEqual(left(docOf([named(4, 30), named(7, 70)])), ["4:0"], "one that only the later look stopped in was read before");
+  assert.deepEqual(left(null), all, "no second look");
+  for (const errors of [[error(MANY)], [error("Timeout", "x.a")], [error("Syntax error")], [{ type: "Timeout", level: "warn" }]]) assert.deepEqual(left({ ...docOf([]), errors }), all, `it did not read the file: ${JSON.stringify(errors)}`);
+  assert.deepEqual(left({ ...docOf([]), errors: [error(["PartialParsing", []]), { ...error(MANY), path: "b.js" }] }), [], "what is said of a part no look can read, or of another file");
+  assert.deepEqual(left({ ...docOf([]), paths: { scanned: ["b.js"] } }), all, "it does not say that it read the file");
+  assert.deepEqual(left({ ...docOf([]), paths: { scanned: ["app.js"] } }), []);
+});
+
 test("what semgrep stopped early on is read once more, and only what both scans stopped at is left", () => {
   const read = (first, ask, left = () => 1000) => {
     const asked = [];
@@ -204,8 +220,8 @@ test("what semgrep stopped early on is read once more, and only what both scans 
   assert.deepEqual(read(docOf([], [1]), null), { asked: [], offsets: [1], cut: [] }, "read to its end");
   assert.deepEqual(read(docOf([stop(1)], [1]), { doc: docOf([], [1, 2]) }), { asked: [["ab", 1000]], offsets: [1, 2], cut: [] });
   // Found by one scan and not the other, and a rule's id has the name of a temporary directory in it.
-  assert.deepEqual(read(docOf([stop(1), stop(5)], [1, 2]), { doc: docOf([stop(5), stop(8)], [2, 3], "two") }), { asked: [["ab", 1000]], offsets: [1, 2, 3], cut: [{ units: ["a", "b"], why: { cut: ["5:0"], late: false } }] });
-  const left = (late) => [{ units: ["a", "b"], why: { cut: ["1:0"], late } }];
+  assert.deepEqual(read(docOf([stop(1), stop(5)], [1, 2]), { doc: docOf([stop(5), stop(8)], [2, 3], "two") }), { asked: [["ab", 1000]], offsets: [1, 2, 3], cut: [{ units: ["a", "b"], why: { cut: ["5:0"], at: new Map([["5:0", null]]), late: false } }] });
+  const left = (late) => [{ units: ["a", "b"], why: { cut: ["1:0"], at: new Map([["1:0", null]]), late } }];
   assert.deepEqual(read(docOf([stop(1)], [1]), null, () => 0), { asked: [], offsets: [1], cut: left(true) }, "no time for it");
   assert.deepEqual(read(docOf([stop(1)], [1]), { stopped: "timeout" }).cut, left(true));
   assert.deepEqual(read(docOf([stop(1)], [1]), { stopped: "SIGKILL" }).cut, left(false));
@@ -247,6 +263,14 @@ test("each file gets an equal part of the time that is left, and never less than
   assert.deepEqual(allowed, [10, 10, 20]);
   assert.ok(left <= 2000);
   assert.deepEqual(shares(3000, 2000, { a: 1800 })[0], [20, 12, 12], "the least, or what there is");
+  // What has a limit of its own is not taken off this one.
+  let used = 500;
+  const spent = { left: 3000, apart: () => used };
+  eachLost(lost, spent, () => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    used += 200;
+  });
+  assert.ok(spent.left > 2700 && spent.left <= 3000, String(spent.left));
   eachLost(lost, { left: 1000 }, (file, errors, ms) => void assert.ok(Number.isInteger(ms), `${ms}: a time limit has to be whole`), 0);
   assert.deepEqual(eachLost(lost, { left: 1 }, () => ({ error: "x" })), { error: "x" });
 });
@@ -341,4 +365,31 @@ test("after ten files the rest are told a group at a time, each with its reason 
   assert.ok(last[0].includes(": d10/a.js, d12/a.js. ") && last[0].endsWith(BUILT(["d10/a.js", "d12/a.js"])), last[0]);
   assert.ok(last[1].includes(": d11/a.js. ") && last[1].endsWith(SPLIT), last[1]);
   assert.equal(last[0].split("Warning: ").length, 2, "said once");
+});
+
+test("a line is the same whatever order its kinds, files, helpers and line numbers were noted in", () => {
+  const whys = [{ why: "Timeout" }, { why: "SIGKILL" }, { cut: ["9:1", "4:2", "30:1"] }];
+  const some = ["path traversal", "a kind of its own", "SSRF", "command injection", "another"];
+  const lines = (n) => new Map(some.map((c, i) => [c, new Set([30 + i, 4, 100, n])]));
+  const of = (turn) => ({
+    whys: turn(whys), direct: turn(some.slice(0, 3)), helpers: turn(some.slice(1, 4)), built: false, also: turn([...some, "code injection", "SQL injection", "new", "kind"]),
+    calls: { direct: new Map(turn([...lines(7)]).map(([c, l]) => [c, new Set(turn([...l]))])), helpers: new Map(turn([...lines(8)])) },
+    through: turn(["run (b.js:2)", "run (a.js:10)", "go (c.js:1)", "a (z.js:1)", "b (z.js:2)", "c (z.js:3)"]), lines: new Set(turn([12, 3, 101])),
+  });
+  const files = Array.from({ length: 14 }, (_, i) => `f${i}.js`);
+  const all = (turn) => new Map(turn(files).map((f) => [f, of(turn)]));
+  const [ahead, back] = [(x) => [...x], (x) => [...x].reverse()];
+  for (const told of [lostLines, lostCallLines]) assert.deepEqual(told(all(back), "5 minutes"), told(all(ahead), "5 minutes"));
+});
+
+test("a line names the kinds of calls whose rules ran out of time without anything telling of them", () => {
+  const l = { whys: [{ why: "Timeout" }], direct: ["SSRF"], built: false };
+  const said = (also, more = {}) => lostLines(new Map([["a.js", { ...l, helpers: ["path traversal"], also, ...more }]]), "5 minutes")[0];
+  assert.match(said(["SQL injection", "command injection", "SSRF", "path traversal", "SQL injection"], { because: "Because." }), /May be missed: SSRF .*\. That may not be all: rules for command injection and SQL injection ran out of time there as well, so calls of those kinds may be unread too\. Because\. To fix: /);
+  assert.match(said(["code injection"]), /rules for code injection ran out of time there as well, so calls of that kind may be unread too\./);
+  assert.match(said(["SQL injection", "command injection", "code injection"]), /rules for command injection, SQL injection and code injection ran/);
+  for (const also of [undefined, [], ["SSRF", "path traversal"]]) assert.doesNotMatch(said(also), /That may not be all/);
+  const calls = (also) => lostCallLines(new Map([["a.js", { ...l, through: ["run (lib.js:2)"], also }]]), "5 minutes")[0];
+  assert.match(calls(["SQL injection"]), /through run \(lib\.js:2\)\. That may not be all: rules for SQL injection ran/);
+  assert.doesNotMatch(calls(["SSRF"]), /That may not be all/);
 });

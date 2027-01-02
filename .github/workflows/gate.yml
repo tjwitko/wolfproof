@@ -200,8 +200,14 @@ jobs:
         # 993s (1,462 tests), 4bff3ba 1,154s (1,468), 240a874 1,363s and 9ccb5f3 1,479s (1,531), and
         # 6965ed9 and 46a385c killed at 1500 on main. The limit became 3000: 1.7 times 1,479s is
         # 2,514s. Raise it again when the `tests` line passes 2,000s.
+        # Measured 1 January, from the `tests` line of 448bebc: 2,866s (2,330 tests), 134s short of the
+        # limit. agent/sast-cut.test.mjs, which came after it, takes about 780s when run
+        # alone; files run side by side, so it adds less than that. The limit became 6000, about twice
+        # that reading.
+        # It is there to stop a suite that hangs. Look again when the `tests` line passes 4,000s, and make
+        # the suite faster before raising this once more.
         env:
-          WOLFPROOF_TEST_TIMEOUT: "3000"
+          WOLFPROOF_TEST_TIMEOUT: "6000"
         with:
           project: .
           task-file: .github/gate-task.txt
