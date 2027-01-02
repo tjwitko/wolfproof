@@ -38,5 +38,8 @@ export function notChecked(lines = [], expected = []) {
   return { other, gone: gone.map(textOf) };
 }
 
-/** What was said of each file, to the end of the reason: with the count of this run, not the manifest's. */
-export const asSaid = (lines) => lines.map((line) => line.split(AFTER)[0]).join(" ");
+/**
+ * What is printed of the lines that were expected: each whole, as this run said it. What is not compared, the
+ * count that may vary and what follows the reason, is there for whoever reads the log.
+ */
+export const asSaid = (app, lines) => [`  as expected, not all checked in ${app}:`, ...lines.map((line) => `      ${line}`)].join("\n");

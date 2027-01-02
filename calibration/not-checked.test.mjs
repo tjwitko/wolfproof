@@ -52,8 +52,11 @@ test("a mark the manifest gets wrong stops the run", () => {
     assert.throws(() => notChecked([direct("a.js")], [known]), /no count that may vary/);
 });
 
-test("the count printed is the one of this run", () => {
-  assert.equal(asSaid([direct("a.js", why.replace(" 1 ", " 7 ")) + rest, calls("b.js") + rest]), `${direct("a.js", why.replace(" 1 ", " 7 "))} ${calls("b.js")}`);
+test("an expected line is printed whole, with the count and the calls of this run", () => {
+  const more = `${calls("b.js")} May be missed: SSRF through f (c.js:1), in the calls on line 4, 9, 23. To fix: split it.`;
+  const seven = direct("a.js", why.replace(" 1 ", " 7 ")) + rest;
+  assert.deepEqual(notChecked([seven, more], [{ countMayVary: true, line: direct("a.js") }, calls("b.js")]), { other: [], gone: [] }, "none of it is compared");
+  assert.equal(asSaid("app", [seven, more]), `  as expected, not all checked in app:\n      ${seven}\n      ${more}`);
 });
 
 test("what the manifest expects is two lines of one file and one of each minified file beside it, each with its whole reason, and no other", () => {
@@ -64,7 +67,7 @@ test("what the manifest expects is two lines of one file and one of each minifie
     "ktor-samples": ["chat/src/backendMain/resources/js/chat.js", early, slow, ["client-mpp/jsApp/src/jsMain/resources/require.min.js", "fullstack-mpp/src/frontendMain/resources/require.min.js"]],
     bookstack: ["public/libs/tinymce/tinymce.min.js", slow, early, ["public/libs/tinymce/themes/silver/theme.min.js"]],
   };
-  const some = apps.filter((a) => a.notChecked);
+  const some = apps.filter((a) => a.notChecked && a.name !== "git"); // its lines are of another kind, and have a test below
   assert.deepEqual(some.map((a) => a.name).sort(), Object.keys(known).sort());
   // As the scan says them: of the file, and of its calls to helpers.
   const both = (file, ...whys) => {
@@ -95,4 +98,35 @@ test("what the manifest expects is two lines of one file and one of each minifie
     const more = say("app/other.js", why);
     assert.deepEqual(notChecked([...first, ...beside.flat(), ...more], expected), { other: more, gone: [] }, "beside the known ones");
   }
+});
+
+test("of git, the manifest expects the calls to helpers in three files, whichever calls they are, and nothing else", () => {
+  const { apps } = JSON.parse(readFileSync(new URL("manifest.json", import.meta.url), "utf8"));
+  const expected = apps.find((a) => a.name === "git").notChecked;
+  const at = { "apply.c": 4884, "dir.c": 1654, "transport.c": 152 };
+  // As the scan says them, with the calls it names after the reason.
+  const say = (file, cut, calls = [cut[0] + 9], lines = lostCallLines, why = { cut: cut.map((n) => `${n}:0`), late: false }) =>
+    lines(new Map([[file, { whys: [why], direct: ["path traversal"], helpers: ["path traversal"], through: ["f (a.c:1)"], lines: new Set(calls) }]]), "5 minutes");
+  const all = Object.entries(at).map(([file, line]) => say(file, [line]));
+  assert.equal(expected.length, 3);
+  assert.deepEqual(notChecked(all.flat(), expected), { other: [], gone: [] });
+  for (const [i, [file, line]] of Object.entries(at).entries()) {
+    const rest = all.filter((_, k) => k !== i).flat();
+    const more = say(file, [line], [line + 9, line + 20, line + 31]);
+    assert.notDeepEqual(more, all[i], "other calls are said");
+    assert.deepEqual(notChecked([...rest, ...more], expected), { other: [], gone: [] }, "more calls in the same function");
+    for (const said of [
+      say(file, [line, line + 900]),
+      say(file, [line + 1]),
+      say(`x/${file}`, [line]),
+      say(file, [line], [line + 9], lostLines),
+      say(file, [line], [line + 9], lostCallLines, { why: "Timeout", late: false }),
+      say(file, [line], [line + 9], lostCallLines, { cut: [`${line}:0`], late: true }),
+    ]) {
+      assert.equal(said.length, 1);
+      assert.deepEqual(notChecked([...rest, ...said], expected), { other: said, gone: [expected[i]] }, said[0]);
+    }
+  }
+  const other = say("builtin/am.c", [100]);
+  assert.deepEqual(notChecked([...all.flat(), ...other], expected), { other, gone: [] }, "another file");
 });

@@ -528,6 +528,12 @@
       "commit": "c51408889c3b372814bc20b9431c3b74d0d268eb",
       "language": "C/C++",
       "role": "clean",
+      "note": "Three long functions Semgrep stops early in. Each line below must match in its file, its count of functions, the line they start on and the reason. What a scan says after the reason is not compared: the calls it names, 3 in apply.c and 1 in each of the others when this was measured, can be more on a slower machine. Another file or another function is not expected.",
+      "notChecked": [
+        "calls to project helpers in apply.c were not all checked. Reason: semgrep stopped reading 1 function(s) in it early (at line 4884), and scanning the file again by itself did not help.",
+        "calls to project helpers in dir.c were not all checked. Reason: semgrep stopped reading 1 function(s) in it early (at line 1654), and scanning the file again by itself did not help.",
+        "calls to project helpers in transport.c were not all checked. Reason: semgrep stopped reading 1 function(s) in it early (at line 152), and scanning the file again by itself did not help."
+      ],
       "expected": {
         "files": 1007,
         "blocking": 0,
